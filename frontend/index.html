@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>نظام إدارة التصنيع الذكي | وحدات القياس</title>
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/base.css" />
+  <link rel="stylesheet" href="./css/layout.css" />
+  <link rel="stylesheet" href="./css/components.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <aside id="sidebar" class="sidebar" aria-label="القائمة الرئيسية"></aside>
+
+    <div class="main-wrapper">
+      <header id="topbar" class="topbar">
+        <div class="topbar-start">
+          <button
+            id="mobile-menu-btn"
+            type="button"
+            class="btn btn-ghost btn-icon mobile-only"
+            aria-label="فتح القائمة الجانبية"
+          >
+            ☰
+          </button>
+          <div>
+            <h1 id="page-title" class="topbar-title">وحدات القياس والتحويلات</h1>
+            <p id="page-subtitle" class="topbar-subtitle">
+              توحيد وحدات الشراء والتصنيع والبيع لضمان دقة التكلفة وكشف فروقات المخزون
+            </p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <span id="connection-badge" class="status-pill status-pill--neutral" title="حالة الاتصال بقاعدة البيانات">
+            <span class="status-dot"></span>
+            <span class="status-text">جاري التحقق...</span>
+          </span>
+        </div>
+      </header>
+
+      <main id="main-content" class="main-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+  <script>
+    (function () {
+      function showStartupError(badgeText, title, detail) {
+        var badge = document.getElementById("connection-badge");
+        var textNode = badge && badge.querySelector(".status-text");
+        if (badge && textNode) {
+          badge.className = "status-pill status-pill--error";
+          textNode.textContent = badgeText;
+        }
+        var main = document.getElementById("main-content");
+        if (main && !main.hasChildNodes()) {
+          var box = document.createElement("section");
+          box.className = "panel";
+          var body = document.createElement("div");
+          body.className = "empty-state";
+          var h = document.createElement("h2");
+          h.textContent = title;
+          var p = document.createElement("p");
+          p.textContent = detail;
+          body.appendChild(h);
+          body.appendChild(p);
+          box.appendChild(body);
+          main.appendChild(box);
+        }
+      }
+
+      if (window.location.protocol === "file:") {
+        showStartupError(
+          "افتح التطبيق عبر الخادم",
+          "لا يمكن تشغيل وحدات JavaScript عند فتح الملف مباشرة (file://)",
+          "المتصفحات تمنع تحميل ملفات ES Modules من القرص مباشرة. شغّل الخادم عبر ./scripts/start.sh ثم افتح الرابط: http://127.0.0.1:8090"
+        );
+        return;
+      }
+
+      setTimeout(function () {
+        if (!window.__MES_BOOTSTRAPPED__) {
+          showStartupError(
+            "تعذر تحميل الواجهة",
+            "لم يكتمل تحميل ملفات الواجهة الأمامية",
+            "تأكد من فتح التطبيق عبر http://127.0.0.1:8090 وأن جميع ملفات js/ متاحة دون أخطاء."
+          );
+        }
+      }, 4000);
+    })();
+  </script>
+</body>
+</html>

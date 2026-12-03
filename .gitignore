@@ -1,0 +1,16 @@
+# PocketBase runtime & binary
+backend/pocketbase
+backend/pb_data/
+backend/pb_data_test/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs & temporary files
+*.log
+/tmp/
