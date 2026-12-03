@@ -1,9 +1,33 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="industrial-teal">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f7fb" />
   <title>نظام إدارة التصنيع الذكي | وحدات القياس</title>
+  <script>
+    (function () {
+      var allowed = {
+        "industrial-teal": "#f4f7fb",
+        "executive-royal": "#f3f6fc",
+        "emerald-slate": "#f3f7f5",
+        "warm-sand": "#f8f5f0",
+        "midnight-dark": "#090d16",
+        "obsidian-amber": "#0c0b0e"
+      };
+      try {
+        var saved = localStorage.getItem("mes_theme");
+        if (saved && allowed[saved]) {
+          document.documentElement.setAttribute("data-theme", saved);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", allowed[saved]);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./css/tokens.css" />
   <link rel="stylesheet" href="./css/base.css" />
   <link rel="stylesheet" href="./css/layout.css" />
@@ -19,12 +43,18 @@
           <button
             id="mobile-menu-btn"
             type="button"
-            class="btn btn-ghost btn-icon mobile-only"
+            class="btn btn-secondary btn-icon mobile-only"
             aria-label="فتح القائمة الجانبية"
+            aria-expanded="false"
+            aria-controls="sidebar"
           >
-            ☰
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="4" x2="20" y1="12" y2="12"></line>
+              <line x1="4" x2="20" y1="6" y2="6"></line>
+              <line x1="4" x2="20" y1="18" y2="18"></line>
+            </svg>
           </button>
-          <div>
+          <div class="topbar-heading">
             <h1 id="page-title" class="topbar-title">وحدات القياس والتحويلات</h1>
             <p id="page-subtitle" class="topbar-subtitle">
               توحيد وحدات الشراء والتصنيع والبيع لضمان دقة التكلفة وكشف فروقات المخزون
@@ -33,6 +63,7 @@
         </div>
 
         <div class="topbar-actions">
+          <div id="theme-switcher-slot"></div>
           <span id="connection-badge" class="status-pill status-pill--neutral" title="حالة الاتصال بقاعدة البيانات">
             <span class="status-dot"></span>
             <span class="status-text">جاري التحقق...</span>

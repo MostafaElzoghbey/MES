@@ -1,49 +1,53 @@
 import { APP_CONFIG } from "../config.js";
 import { clearChildren, el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
 
 const NAV_SECTIONS = [
   {
     title: "البيانات التأسيسية",
     items: [
-      { id: "units", label: "وحدات القياس", icon: "⚖️", status: "live" },
-      { id: "items", label: "الأصناف والخامات", icon: "📦", status: "soon" },
-      { id: "warehouses", label: "المخازن والجرد", icon: "🏭", status: "soon" },
+      { id: "units", label: "وحدات القياس", icon: "scale", status: "live" },
+      { id: "items", label: "الأصناف والخامات", icon: "box", status: "soon" },
+      { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
     ],
   },
   {
     title: "التصنيع والتكلفة",
     items: [
-      { id: "boms", label: "وصفات التصنيع (BOM)", icon: "🧾", status: "soon" },
-      { id: "production", label: "أوامر الإنتاج والهالك", icon: "⚙️", status: "soon" },
-      { id: "costing", label: "التكاليف والتسعير", icon: "🏷️", status: "soon" },
+      { id: "boms", label: "وصفات التصنيع", icon: "layers", status: "soon" },
+      { id: "production", label: "أوامر الإنتاج والهالك", icon: "cog", status: "soon" },
+      { id: "costing", label: "التكاليف والتسعير", icon: "tag", status: "soon" },
     ],
   },
   {
     title: "الربحية والقرارات",
     items: [
-      { id: "profitability", label: "الأرباح والخسائر", icon: "📈", status: "soon" },
-      { id: "theft-audit", label: "مراقبة الفقد والسرقة", icon: "🛡️", status: "soon" },
-      { id: "recommendations", label: "التوصيات الذكية", icon: "💡", status: "soon" },
+      { id: "profitability", label: "الأرباح والخسائر", icon: "trendingUp", status: "soon" },
+      { id: "theft-audit", label: "مراقبة الفقد والسرقة", icon: "shield", status: "soon" },
+      { id: "recommendations", label: "التوصيات الذكية", icon: "spark", status: "soon" },
     ],
   },
 ];
 
-const FOUR_PILLARS = [
-  "١. قياس الربح والخسارة الفعلي",
-  "٢. جرد المخازن وكشف السرقة",
-  "٣. حساب التكلفة وسعر البيع",
-  "٤. تقارير وتوصيات تحسين الأداء",
-];
-
-export function renderSidebar(container, { activeRoute = "units", onNavigate } = {}) {
+export function renderSidebar(container, { activeRoute = "units", onNavigate, onClose } = {}) {
   clearChildren(container);
 
   const brand = el("div", { className: "sidebar-brand" }, [
-    el("div", { className: "brand-mark", text: "م" }),
-    el("div", {}, [
-      el("div", { className: "brand-title", text: APP_CONFIG.appName }),
-      el("div", { className: "brand-subtitle", text: APP_CONFIG.appSubtitle }),
+    el("div", { className: "sidebar-brand-main" }, [
+      el("div", { className: "brand-mark" }, [createIcon("cog", { size: 22 })]),
+      el("div", {}, [
+        el("div", { className: "brand-title", text: APP_CONFIG.appName }),
+        el("div", { className: "brand-subtitle", text: APP_CONFIG.appSubtitle }),
+      ]),
     ]),
+    el("button", {
+      type: "button",
+      className: "btn btn-icon sidebar-close-btn mobile-only",
+      "aria-label": "إغلاق القائمة الجانبية",
+      onClick: () => {
+        if (typeof onClose === "function") onClose();
+      },
+    }, [createIcon("close", { size: 17 })]),
   ]);
 
   const nav = el("nav", { className: "sidebar-nav" });
@@ -66,7 +70,7 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate } =
         },
       }, [
         el("span", { className: "nav-item-main" }, [
-          el("span", { text: item.icon, "aria-hidden": "true" }),
+          el("span", { className: "nav-item-icon" }, [createIcon(item.icon, { size: 17 })]),
           el("span", { text: item.label }),
         ]),
         el("span", {
@@ -84,12 +88,12 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate } =
     ]));
   }
 
-  const pillarsBox = el("div", { className: "sidebar-pillars" }, [
-    el("div", { className: "sidebar-pillars-title", text: "أهداف النظام الأربعة" }),
-    el("ul", { className: "pillars-list" }, FOUR_PILLARS.map((p) => el("li", { text: p }))),
+  const footer = el("div", { className: "sidebar-footer" }, [
+    el("span", { text: "نظام التصنيع المحلي" }),
+    el("span", { className: "sidebar-version", text: "v1.0" }),
   ]);
 
   container.appendChild(brand);
   container.appendChild(nav);
-  container.appendChild(pillarsBox);
+  container.appendChild(footer);
 }

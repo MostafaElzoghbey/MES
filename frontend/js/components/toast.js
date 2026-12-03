@@ -1,4 +1,5 @@
 import { el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
 
 const toastRoot = () => document.getElementById("toast-root");
 
@@ -13,12 +14,10 @@ export function showToast(message, type = "info", durationMs = 4000) {
     el("span", { text: message }),
     el("button", {
       type: "button",
-      className: "btn btn-ghost btn-sm",
-      style: "color:#cbd5e1;padding:0.15rem 0.45rem;",
+      className: "btn btn-ghost btn-icon toast-close-btn",
       "aria-label": "إغلاق التنبيه",
-      text: "✕",
       onClick: () => dismiss(),
-    }),
+    }, [createIcon("close", { size: 15 })]),
   ]);
 
   let timerId = null;

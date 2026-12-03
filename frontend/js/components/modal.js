@@ -1,10 +1,18 @@
 import { clearChildren, el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
 
 const modalRoot = () => document.getElementById("modal-root");
+
+function syncBodyOverlayLock() {
+  const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
+  const modalOpen = Boolean(modalRoot()?.hasChildNodes());
+  document.body.classList.toggle("has-overlay-open", Boolean(sidebarOpen || modalOpen));
+}
 
 export function closeModal() {
   const root = modalRoot();
   if (root) clearChildren(root);
+  syncBodyOverlayLock();
 }
 
 export function openModal({ title, body, footer, small = false, onClose = null }) {
@@ -37,9 +45,8 @@ export function openModal({ title, body, footer, small = false, onClose = null }
         type: "button",
         className: "btn btn-ghost btn-icon",
         "aria-label": "إغلاق النافذة",
-        text: "✕",
         onClick: handleClose,
-      }),
+      }, [createIcon("close", { size: 18 })]),
     ]),
     el("div", { className: "modal-body" }, body),
     footer ? el("div", { className: "modal-footer" }, footer) : null,
@@ -51,6 +58,7 @@ export function openModal({ title, body, footer, small = false, onClose = null }
   }, [dialog]);
 
   root.appendChild(backdrop);
+  syncBodyOverlayLock();
   document.addEventListener("keydown", onKeyDown);
 
   return handleClose;
