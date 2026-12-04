@@ -7,11 +7,7 @@ import { APP_CONFIG } from "../config.js";
 const FIELD_LABELS_AR = {
   name: "اسم الوحدة",
   symbol: "رمز الوحدة",
-  category: "فئة القياس",
-  base_unit: "الوحدة الأساسية",
-  conversion_factor: "معامل التحويل",
-  allow_decimal: "السماح بالكسور",
-  decimal_places: "عدد الخانات العشرية",
+  is_active: "الحالة",
   notes: "الملاحظات",
 };
 

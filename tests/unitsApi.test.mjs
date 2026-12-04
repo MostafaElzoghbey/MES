@@ -11,6 +11,14 @@ const TEST_PORT = 18091;
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 const TEST_DATA_DIR = path.join(ROOT, "backend", "pb_data_test");
 
+const REMOVED_COLUMNS = [
+  "category",
+  "conversion_factor",
+  "allow_decimal",
+  "decimal_places",
+  "base_unit",
+];
+
 async function waitForHealth(timeoutMs = 10000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -58,90 +66,79 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   const jsRes = await fetch(`${BASE_URL}/js/pages/unitsPage.js`);
   assert.equal(jsRes.status, 200);
 
-  // 2. Seeded units exist
-  const listRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=50`);
+  // 2. Seeded units exist and removed columns are absent from schema
+  const listRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=50&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 12);
 
   const kg = listJson.items.find((u) => u.symbol === "كجم");
-  const ton = listJson.items.find((u) => u.symbol === "طن");
   assert.ok(kg, "Seeded kg unit should exist");
-  assert.ok(ton, "Seeded ton unit should exist");
-  assert.equal(ton.base_unit, kg.id);
-  assert.equal(ton.conversion_factor, 1000);
+  assert.equal(kg.name, "كيلوجرام");
+  assert.equal(kg.is_active, true);
+  for (const col of REMOVED_COLUMNS) {
+    assert.equal(col in kg, false, `Column ${col} should be removed from units`);
+  }
 
-  // 3. Reject invalid base unit with conversion_factor != 1
-  const badBaseRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  // 3. Reject empty name or symbol and duplicate name/symbol
+  const emptyNameRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "وحدة خاطئة",
-      symbol: "خطأ",
-      category: "weight",
-      base_unit: "",
-      conversion_factor: 5,
-      allow_decimal: true,
-      decimal_places: 2,
+      name: "   ",
+      symbol: "رمز",
       is_active: true,
     }),
   });
-  assert.equal(badBaseRes.status, 400);
+  assert.equal(emptyNameRes.status, 400);
 
-  // 4. Reject chained sub-unit (referencing ton instead of kg)
-  const badChainRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  const dupSymbolRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "ربط متسلسل",
-      symbol: "سلسل",
-      category: "weight",
-      base_unit: ton.id,
-      conversion_factor: 2,
-      allow_decimal: true,
-      decimal_places: 2,
+      name: "وحدة جديدة",
+      symbol: "كجم",
       is_active: true,
     }),
   });
-  assert.equal(badChainRes.status, 400);
+  assert.equal(dupSymbolRes.status, 400);
 
-  // 5. Reject deleting base unit that has dependents
-  const delBaseRes = await fetch(`${BASE_URL}/api/collections/units/records/${kg.id}`, {
-    method: "DELETE",
-  });
-  assert.equal(delBaseRes.status, 400);
-
-  // 6. Create, update, and delete a valid sub-unit
+  // 4. Create, update, and delete a unit
   const createRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "شيكارة 50 كجم",
-      symbol: "شيكارة50",
-      category: "weight",
-      base_unit: kg.id,
-      conversion_factor: 50,
-      allow_decimal: false,
-      decimal_places: 2,
+      name: "  شيكارة   50 كجم ",
+      symbol: " شيكارة50 ",
       is_active: true,
-      notes: "تعبئة الدقيق والأسمنت",
+      notes: "  تعبئة الدقيق   والأسمنت ",
     }),
   });
   assert.equal(createRes.status, 200);
   const created = await createRes.json();
-  assert.equal(created.decimal_places, 0); // auto-normalized when allow_decimal is false
+  assert.equal(created.name, "شيكارة 50 كجم");
+  assert.equal(created.symbol, "شيكارة50");
+  assert.equal(created.notes, "تعبئة الدقيق والأسمنت");
+  assert.equal(created.is_active, true);
 
   const patchRes = await fetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ is_active: false }),
+    body: JSON.stringify({ is_active: false, notes: "ملاحظة محدثة" }),
   });
   assert.equal(patchRes.status, 200);
   const patched = await patchRes.json();
   assert.equal(patched.is_active, false);
+  assert.equal(patched.notes, "ملاحظة محدثة");
 
-  const delOkRes = await fetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
+  const delCreatedRes = await fetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
     method: "DELETE",
   });
-  assert.equal(delOkRes.status, 204);
+  assert.equal(delCreatedRes.status, 204);
+
+  // 5. Previously-base units (like kg) can now be deleted freely since base_unit was removed
+  const delKgRes = await fetch(`${BASE_URL}/api/collections/units/records/${kg.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(delKgRes.status, 204);
 });
