@@ -1,0 +1,2055 @@
+import { clearChildren, el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
+import { formatNumber } from "../utils/format.js";
+import {
+  formatFilterChipLabel,
+  getBulkMatchingFields,
+  getDefaultOperator,
+  getDistinctColumnValues,
+  getFilterOperatorsForType,
+  getPaginationRange,
+  isFilterSpecActive,
+  paginateItems,
+  processTableData,
+} from "../utils/tableEngine.js";
+import { buildCsvText, buildXlsxBytes, triggerFileDownload } from "../utils/excelEngine.js";
+import { closeActiveActionMenu, createActionMenuTrigger } from "./actionMenu.js";
+import { openExcelImportModal } from "./excelModal.js";
+import { confirmDialog, openModal } from "./modal.js";
+import { showToast } from "./toast.js";
+
+/**
+ * مكون الجدول الذكي العام (Reusable DataTable Component)
+ * يدعم:
+ * - الترتيب والفلترة الاحترافية على كل الأعمدة (مع قائمة ترتيب متوافقة مع كافة الثيمات)
+ * - التحديد والتحديد الكلي (Select & Select All) مع الحذف الجماعي والتعديل الجماعي الذكي للحقول المتطابقة فقط
+ * - ترقيم صفحات احترافي (Pagination) مع اختيار عدد العناصر لكل صفحة
+ * - التبديل بين وضع الجدول ووضع الكروت في كل من الموبايل والكمبيوتر
+ * - الضغط على الصف أو الكارت لعرض التفاصيل والإجراءات
+ * - استيراد وتصدير Excel/CSV القياسي
+ */
+
+const VIEW_STORAGE_PREFIX = "mes_table_view_";
+const PAGESIZE_STORAGE_PREFIX = "mes_table_pagesize_";
+
+function readStoredViewMode(tableId) {
+  if (!tableId) return null;
+  try {
+    const val = localStorage.getItem(`${VIEW_STORAGE_PREFIX}${tableId}`);
+    return val === "table" || val === "cards" ? val : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStoredViewMode(tableId, mode) {
+  if (!tableId) return;
+  try {
+    localStorage.setItem(`${VIEW_STORAGE_PREFIX}${tableId}`, mode);
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+function readStoredPageSize(tableId, fallbackSize = 10) {
+  if (!tableId) return fallbackSize;
+  try {
+    const raw = Number(localStorage.getItem(`${PAGESIZE_STORAGE_PREFIX}${tableId}`));
+    return Number.isFinite(raw) && raw > 0 ? raw : fallbackSize;
+  } catch (_) {
+    return fallbackSize;
+  }
+}
+
+function writeStoredPageSize(tableId, size) {
+  if (!tableId) return;
+  try {
+    localStorage.setItem(`${PAGESIZE_STORAGE_PREFIX}${tableId}`, String(size));
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+export function createDataTable(config) {
+  const {
+    id = "default",
+    title = "",
+    icon = "table",
+    itemLabel = "عنصر",
+    columns = [],
+    getRowId = (row) => row?.id,
+    isRowInactive = null,
+    getRowActions = null,
+    renderCard = null,
+    onRowClick = null,
+    enableRowDetails = true,
+    detailTitle = null,
+    detailFields = null,
+    selectable = false,
+    bulkEdit = null,
+    onBulkDelete = null,
+    pagination = { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50, 100] },
+    excel = null,
+    primaryAction = null,
+    onRefresh = null,
+    toolbarActions = [],
+    searchPlaceholder = "بحث... (اضغط /)",
+    searchInputId = null,
+    defaultSort = null,
+    emptyTitle = "لا توجد بيانات مسجلة حتى الآن.",
+    emptyFilteredTitle = "لا توجد نتائج مطابقة لخيارات البحث أو التصفية الحالية.",
+    emptyActionLabel = "إضافة جديد",
+    onCreateEmpty = null,
+    onRetry = null,
+  } = config;
+
+  const paginationEnabled = pagination !== false && pagination?.enabled !== false;
+  const pageSizeOptions = Array.isArray(pagination?.pageSizeOptions) && pagination.pageSizeOptions.length > 0
+    ? pagination.pageSizeOptions
+    : [10, 25, 50, 100];
+  const initialPageSize = readStoredPageSize(id, pagination?.pageSize || pageSizeOptions[0]);
+
+  const initialStoredView = readStoredViewMode(id);
+  const initialViewMode = initialStoredView || (typeof window !== "undefined" && window.innerWidth <= 768 ? "cards" : "table");
+
+  const selectionEnabled = Boolean(selectable || bulkEdit || typeof onBulkDelete === "function");
+
+  const state = {
+    rows: [],
+    loading: true,
+    error: null,
+    search: "",
+    filters: {},
+    sort: defaultSort ? { ...defaultSort } : null,
+    viewMode: initialViewMode,
+    page: 1,
+    pageSize: initialPageSize,
+    selectedIds: new Set(),
+  };
+
+  const visibleTableColumns = columns.filter((c) => !c.hideInTable);
+  const filterableColumns = columns.filter((c) => c.filterable !== false);
+  const sortableColumns = columns.filter((c) => c.sortable !== false);
+  const quickFilterColumns = columns.filter((c) => c.quickFilter === true && c.filterable !== false);
+
+  let rootEl = null;
+  let countSubtitleEl = null;
+  let searchInputEl = null;
+  let searchClearBtn = null;
+  let sortTriggerBtn = null;
+  let sortTriggerLabel = null;
+  let sortDirBtn = null;
+  let filterBtnEl = null;
+  let filterBadgeEl = null;
+  let cardsSelectAllWrap = null;
+  let cardsSelectAllCheckbox = null;
+  let tableViewBtn = null;
+  let cardsViewBtn = null;
+  let activeFiltersSlot = null;
+  let bulkBarSlot = null;
+  let bodySlot = null;
+  let paginationSlot = null;
+  const quickSelectMap = new Map();
+
+  let activeFilterPopoverCleanup = null;
+
+  function closeFilterPopover({ restoreFocus = false } = {}) {
+    if (typeof activeFilterPopoverCleanup === "function") {
+      activeFilterPopoverCleanup({ restoreFocus });
+    }
+  }
+
+  function onExternalPopoverClose() {
+    closeFilterPopover({ restoreFocus: false });
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("mes:close-popovers", onExternalPopoverClose);
+  }
+
+  function getProcessed() {
+    return processTableData(state.rows, {
+      columns,
+      search: state.search,
+      filters: state.filters,
+      sort: state.sort,
+    });
+  }
+
+  function getPagedData() {
+    const processed = getProcessed();
+    if (!paginationEnabled) {
+      return {
+        processed,
+        pageInfo: {
+          pageItems: processed.items,
+          page: 1,
+          pageSize: processed.items.length || 1,
+          totalItems: processed.items.length,
+          totalPages: 1,
+          startIndex: 0,
+          endIndex: processed.items.length,
+        },
+      };
+    }
+    const pageInfo = paginateItems(processed.items, {
+      page: state.page,
+      pageSize: state.pageSize,
+    });
+    state.page = pageInfo.page;
+    return { processed, pageInfo };
+  }
+
+  function pruneSelection() {
+    const validIds = new Set(state.rows.map((r) => getRowId(r)));
+    for (const idVal of state.selectedIds) {
+      if (!validIds.has(idVal)) {
+        state.selectedIds.delete(idVal);
+      }
+    }
+  }
+
+  function getSelectedRows() {
+    return state.rows.filter((r) => state.selectedIds.has(getRowId(r)));
+  }
+
+  function toggleRowSelection(rowId) {
+    if (state.selectedIds.has(rowId)) {
+      state.selectedIds.delete(rowId);
+    } else {
+      state.selectedIds.add(rowId);
+    }
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function togglePageSelection(pageItems, selectAll) {
+    for (const row of pageItems) {
+      const rId = getRowId(row);
+      if (selectAll) state.selectedIds.add(rId);
+      else state.selectedIds.delete(rId);
+    }
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function selectAllFiltered(items) {
+    for (const row of items) {
+      state.selectedIds.add(getRowId(row));
+    }
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function clearSelection() {
+    state.selectedIds.clear();
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function toggleSort(colKey) {
+    if (state.sort?.key === colKey) {
+      if (state.sort.direction === "asc") {
+        state.sort = { key: colKey, direction: "desc" };
+      } else {
+        state.sort = null;
+      }
+    } else {
+      state.sort = { key: colKey, direction: "asc" };
+    }
+    state.page = 1;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function setSort(key, direction) {
+    if (!key || !direction) {
+      state.sort = null;
+    } else {
+      state.sort = { key, direction };
+    }
+    state.page = 1;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function setColumnFilter(colKey, spec) {
+    const col = columns.find((c) => c.key === colKey);
+    if (!col) return;
+    if (!spec || !isFilterSpecActive(col, spec)) {
+      delete state.filters[colKey];
+    } else {
+      state.filters[colKey] = spec;
+    }
+    state.page = 1;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function clearAllFilters() {
+    state.search = "";
+    state.filters = {};
+    state.page = 1;
+    if (searchInputEl) searchInputEl.value = "";
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function setViewMode(mode) {
+    if (mode !== "table" && mode !== "cards") return;
+    if (state.viewMode === mode) return;
+    state.viewMode = mode;
+    writeStoredViewMode(id, mode);
+    closeFilterPopover();
+    closeActiveActionMenu();
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Custom Themed Sort Dropdown (Never white OS popup!)                      */
+  /* ------------------------------------------------------------------------ */
+
+  function openSortMenu() {
+    if (!sortTriggerBtn || sortableColumns.length === 0) return;
+
+    const items = [
+      {
+        id: "sort-none",
+        label: "بدون ترتيب (افتراضي)",
+        icon: state.sort ? null : "check",
+        onSelect: () => setSort(null, null),
+      },
+      ...sortableColumns.map((col, idx) => {
+        const isCurrent = state.sort?.key === col.key;
+        return {
+          id: `sort-${col.key}`,
+          label: col.label,
+          icon: isCurrent ? (state.sort.direction === "desc" ? "arrowDown" : "arrowUp") : null,
+          dividerBefore: idx === 0,
+          onSelect: () => setSort(col.key, isCurrent ? state.sort.direction : "asc"),
+        };
+      }),
+    ];
+
+    // Reuse clean portal action menu positioning directly under sortTriggerBtn
+    closeActiveActionMenu();
+    closeFilterPopover();
+
+    const backdrop = el("div", {
+      className: "popover-transparent-backdrop",
+      onClick: (e) => {
+        e.stopPropagation();
+        closeMenu();
+      },
+    });
+
+    const menuNodes = [];
+    for (const item of items) {
+      if (item.dividerBefore && menuNodes.length > 0) {
+        menuNodes.push(el("div", { className: "action-menu-divider", role: "separator" }));
+      }
+      const isActive = (item.id === "sort-none" && !state.sort) || (state.sort?.key && item.id === `sort-${state.sort.key}`);
+      menuNodes.push(
+        el("button", {
+          type: "button",
+          role: "menuitemradio",
+          "aria-checked": String(Boolean(isActive)),
+          className: `action-menu-item ${isActive ? "action-menu-item--active" : ""}`,
+          onClick: (e) => {
+            e.stopPropagation();
+            closeMenu();
+            item.onSelect();
+          },
+        }, [
+          el("span", { className: "action-menu-item-icon" }, [
+            item.icon ? createIcon(item.icon, { size: 14 }) : null,
+          ]),
+          el("span", { className: "action-menu-item-label", text: item.label }),
+        ])
+      );
+    }
+
+    const popover = el("div", {
+      className: "action-menu-popover sort-menu-popover",
+      role: "menu",
+      "aria-label": "اختر عمود الترتيب",
+      onClick: (e) => e.stopPropagation(),
+    }, menuNodes);
+
+    function position() {
+      const rect = sortTriggerBtn.getBoundingClientRect();
+      const menuRect = popover.getBoundingClientRect();
+      const menuW = Math.max(rect.width, menuRect.width || 190);
+      const menuH = menuRect.height || 200;
+      let left = rect.right - menuW;
+      if (left < 10) left = rect.left;
+      left = Math.max(10, Math.min(left, window.innerWidth - menuW - 10));
+      let top = rect.bottom + 6;
+      if (top + menuH > window.innerHeight - 10 && rect.top - menuH - 6 >= 10) {
+        top = rect.top - menuH - 6;
+      }
+      popover.style.left = `${Math.round(left)}px`;
+      popover.style.top = `${Math.round(top)}px`;
+      popover.style.minWidth = `${Math.round(Math.max(180, rect.width))}px`;
+    }
+
+    function onKey(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu();
+        sortTriggerBtn.focus({ preventScroll: true });
+      }
+    }
+
+    function closeMenu() {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", closeMenu);
+      popover.remove();
+      backdrop.remove();
+      sortTriggerBtn.setAttribute("aria-expanded", "false");
+    }
+
+    sortTriggerBtn.setAttribute("aria-expanded", "true");
+    document.body.appendChild(backdrop);
+    document.body.appendChild(popover);
+    position();
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", closeMenu);
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Bulk Actions: Smart Matching-Fields Edit & Bulk Delete                   */
+  /* ------------------------------------------------------------------------ */
+
+  function openBulkEditModal() {
+    if (!bulkEdit || !Array.isArray(bulkEdit.fields)) return;
+    const selectedRows = getSelectedRows();
+    if (selectedRows.length === 0) return;
+
+    const evaluatedFields = getBulkMatchingFields(selectedRows, bulkEdit.fields);
+    const editableFields = evaluatedFields.filter((f) => f.editable);
+
+    let submitting = false;
+    const errorBanner = el("div", { className: "form-error", hidden: true });
+    const draftValues = {};
+    const fieldInputs = [];
+
+    for (const field of evaluatedFields) {
+      if (!field.editable) {
+        fieldInputs.push(
+          el("div", { className: "form-field form-field--full bulk-field-locked" }, [
+            el("div", { className: "bulk-field-head" }, [
+              el("span", { className: "form-label", text: field.label }),
+              el("span", { className: "badge badge-inactive", text: field.reason }),
+            ]),
+            el("input", {
+              className: "input",
+              type: "text",
+              disabled: true,
+              value: "— غير قابل للتعديل لعدم تطابق القيم —",
+            }),
+          ])
+        );
+        continue;
+      }
+
+      draftValues[field.key] = field.sharedValue;
+      let inputEl;
+
+      if (field.type === "boolean") {
+        const cb = el("input", {
+          type: "checkbox",
+          checked: Boolean(field.sharedValue),
+        });
+        cb.addEventListener("change", () => {
+          draftValues[field.key] = cb.checked;
+        });
+        inputEl = el("label", { className: "checkbox-row" }, [
+          cb,
+          el("span", { text: field.checkboxLabel || "نشط ومتاح للاستخدام" }),
+        ]);
+      } else if (field.type === "enum" && Array.isArray(field.options)) {
+        const sel = el("select", { className: "select" },
+          field.options.map((opt) =>
+            el("option", {
+              value: String(opt.value),
+              text: opt.label,
+              selected: String(opt.value) === String(field.sharedValue),
+            })
+          )
+        );
+        sel.addEventListener("change", () => {
+          const matched = field.options.find((o) => String(o.value) === sel.value);
+          draftValues[field.key] = matched ? matched.value : sel.value;
+        });
+        inputEl = sel;
+      } else if (field.multiline) {
+        const ta = el("textarea", {
+          className: "textarea",
+          rows: 3,
+          maxLength: field.maxLength || 500,
+          placeholder: field.placeholder || "",
+        });
+        ta.value = String(field.sharedValue ?? "");
+        ta.addEventListener("input", () => {
+          draftValues[field.key] = ta.value;
+        });
+        inputEl = ta;
+      } else {
+        const inp = el("input", {
+          className: "input",
+          type: field.type === "number" ? "number" : "text",
+          step: field.type === "number" ? "any" : undefined,
+          maxLength: field.maxLength || 120,
+          placeholder: field.placeholder || "",
+          value: String(field.sharedValue ?? ""),
+        });
+        inp.addEventListener("input", () => {
+          draftValues[field.key] = field.type === "number" ? Number(inp.value) : inp.value;
+        });
+        inputEl = inp;
+      }
+
+      fieldInputs.push(
+        el("div", { className: "form-field form-field--full bulk-field-editable" }, [
+          el("div", { className: "bulk-field-head" }, [
+            el("label", { className: "form-label", text: field.label }),
+            el("span", { className: "badge badge-active", text: "قيمة متطابقة — قابل للتعديل" }),
+          ]),
+          inputEl,
+        ])
+      );
+    }
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      disabled: editableFields.length === 0,
+      text: editableFields.length > 0 ? `تطبيق على ${formatNumber(selectedRows.length, 0)} عنصر` : "لا توجد حقول متطابقة",
+    });
+
+    const infoBanner = el("div", {
+      className: `bulk-info-banner ${editableFields.length === 0 ? "bulk-info-banner--warn" : ""}`,
+      text: editableFields.length > 0
+        ? `تم تحديد ${formatNumber(selectedRows.length, 0)} عنصر. يُسمح فقط بتعديل الحقول المتطابقة القيم بين جميع العناصر المحددة.`
+        : "لا توجد حقول ذات قيم متطابقة بين العناصر المحددة. التعديل الجماعي متاح فقط عندما تتطابق قيمة الحقل في جميع العناصر المحددة.",
+    });
+
+    const form = el("form", {
+      className: "form-grid",
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (submitting || editableFields.length === 0) return;
+
+        const patch = {};
+        for (const f of editableFields) {
+          patch[f.key] = draftValues[f.key];
+        }
+
+        if (typeof bulkEdit.validate === "function") {
+          const errMsg = bulkEdit.validate(patch, selectedRows);
+          if (errMsg) {
+            errorBanner.textContent = errMsg;
+            errorBanner.hidden = false;
+            return;
+          }
+        }
+
+        errorBanner.hidden = true;
+        submitting = true;
+        saveBtn.disabled = true;
+        saveBtn.textContent = "جاري التطبيق...";
+
+        try {
+          await bulkEdit.onSave({ selectedRows, patch });
+          close();
+          state.selectedIds.clear();
+          syncToolbarControls();
+        } catch (err) {
+          errorBanner.textContent = err.message || "تعذر تطبيق التعديل الجماعي.";
+          errorBanner.hidden = false;
+          submitting = false;
+          saveBtn.disabled = false;
+          saveBtn.textContent = `تطبيق على ${formatNumber(selectedRows.length, 0)} عنصر`;
+        }
+      },
+    }, [
+      el("div", { className: "form-field form-field--full" }, [infoBanner]),
+      el("div", { className: "form-field form-field--full" }, [errorBanner]),
+      ...fieldInputs,
+    ]);
+
+    saveBtn.addEventListener("click", () => form.requestSubmit());
+
+    const close = openModal({
+      title: `تعديل جماعي (${formatNumber(selectedRows.length, 0)} عنصر)`,
+      body: [form],
+      footer: [
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary",
+          text: "إلغاء",
+          onClick: () => close(),
+        }),
+        saveBtn,
+      ],
+    });
+  }
+
+  async function handleBulkDeleteClick() {
+    if (typeof onBulkDelete !== "function") return;
+    const selectedRows = getSelectedRows();
+    if (selectedRows.length === 0) return;
+
+    const confirmed = await confirmDialog({
+      title: "تأكيد الحذف الجماعي",
+      message: `هل أنت متأكد من حذف ${formatNumber(selectedRows.length, 0)} عنصر محدد نهائياً؟ لا يمكن التراجع عن هذا الإجراء.`,
+      confirmText: `نعم، احذف (${formatNumber(selectedRows.length, 0)})`,
+      cancelText: "تراجع",
+      danger: true,
+    });
+
+    if (!confirmed) return;
+
+    await onBulkDelete(selectedRows);
+    state.selectedIds.clear();
+    syncToolbarControls();
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Row Details Modal (Click on Row or Card)                                 */
+  /* ------------------------------------------------------------------------ */
+
+  function openRowDetailsModal(row) {
+    closeActiveActionMenu();
+    closeFilterPopover();
+
+    if (typeof onRowClick === "function") {
+      onRowClick(row);
+      return;
+    }
+
+    const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
+    const primaryCol = visibleTableColumns.find((c) => c.primary) || visibleTableColumns[0];
+    const resolvedTitle = typeof detailTitle === "function"
+      ? detailTitle(row)
+      : primaryCol
+        ? `تفاصيل: ${String(row?.[primaryCol.key] ?? "")}`
+        : "تفاصيل السجل";
+
+    const fieldsToRender = typeof detailFields === "function"
+      ? detailFields(row)
+      : columns
+          .filter((c) => c.detailVisible !== false)
+          .map((c) => ({
+            label: c.label,
+            fullWidth: c.detailFullWidth,
+            value: typeof c.renderDetail === "function"
+              ? c.renderDetail(row)
+              : typeof c.renderCell === "function"
+                ? c.renderCell(row)
+                : c.type === "boolean"
+                  ? (row?.[c.key] ? "نشطة" : "معطلة")
+                  : String(row?.[c.key] ?? "—"),
+          }));
+
+    const detailGrid = el("div", { className: "detail-grid" }, fieldsToRender.map((field) => {
+      const valNode = field.value instanceof Node
+        ? field.value
+        : el("span", { text: field.value === undefined || field.value === null || field.value === "" ? "—" : String(field.value) });
+
+      return el("div", {
+        className: `detail-item ${field.fullWidth ? "detail-item--full" : ""}`,
+      }, [
+        el("span", { className: "detail-item-label", text: field.label }),
+        el("div", { className: "detail-item-value" }, [valNode]),
+      ]);
+    }));
+
+    const statusBanner = typeof isRowInactive === "function"
+      ? el("div", { className: "detail-status-row" }, [
+          el("span", {
+            className: `badge ${inactive ? "badge-inactive" : "badge-active"}`,
+            text: inactive ? "الحالة: معطلة (غير نشطة)" : "الحالة: نشطة ومتاحة",
+          }),
+        ])
+      : null;
+
+    const actions = typeof getRowActions === "function" ? getRowActions(row) : [];
+    const footerButtons = [
+      el("button", {
+        type: "button",
+        className: "btn btn-secondary",
+        text: "إغلاق",
+        onClick: () => close(),
+      }),
+    ];
+
+    for (const action of actions) {
+      if (!action) continue;
+      const btnClass = action.danger
+        ? "btn btn-ghost btn-action-danger"
+        : action.id === "edit"
+          ? "btn btn-primary"
+          : "btn btn-secondary";
+
+      footerButtons.push(
+        el("button", {
+          type: "button",
+          className: btnClass,
+          disabled: Boolean(action.disabled),
+          onClick: () => {
+            close();
+            if (typeof action.onSelect === "function") {
+              action.onSelect();
+            }
+          },
+        }, [
+          action.icon ? createIcon(action.icon, { size: 15 }) : null,
+          el("span", { text: action.label }),
+        ])
+      );
+    }
+
+    const close = openModal({
+      title: resolvedTitle,
+      body: [statusBanner, detailGrid],
+      footer: footerButtons,
+    });
+  }
+
+  function isInteractiveTarget(target) {
+    return Boolean(target?.closest?.(".row-menu-trigger, .td-select, .card-select-wrap, button, a, input, select, textarea, label"));
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Dynamic Excel Export / Import                                            */
+  /* ------------------------------------------------------------------------ */
+
+  function getExcelExportColumns() {
+    if (Array.isArray(excel?.columns) && excel.columns.length > 0) {
+      return excel.columns;
+    }
+    return columns.filter((c) => c.exportable !== false);
+  }
+
+  async function handleExportXlsx() {
+    const processed = getProcessed();
+    const exportRows = state.selectedIds.size > 0 ? getSelectedRows() : processed.items;
+    if (exportRows.length === 0) {
+      showToast("لا توجد بيانات متاحة للتصدير.", "warning");
+      return;
+    }
+    try {
+      const exportCols = getExcelExportColumns();
+      const bytes = await buildXlsxBytes({
+        sheetName: excel?.sheetName || title || "البيانات",
+        columns: exportCols,
+        rows: exportRows,
+        rtl: true,
+      });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerFileDownload(
+        bytes,
+        `${excel?.filePrefix || id}-${dateStr}.xlsx`,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      showToast(`تم تصدير ${formatNumber(exportRows.length, 0)} سجل إلى ملف Excel بنجاح.`, "success", 3000);
+    } catch (err) {
+      showToast(err.message || "تعذر تصدير ملف Excel.", "error");
+    }
+  }
+
+  function handleExportCsv() {
+    const processed = getProcessed();
+    const exportRows = state.selectedIds.size > 0 ? getSelectedRows() : processed.items;
+    if (exportRows.length === 0) {
+      showToast("لا توجد بيانات متاحة للتصدير.", "warning");
+      return;
+    }
+    const exportCols = getExcelExportColumns();
+    const csv = buildCsvText({ columns: exportCols, rows: exportRows });
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(
+      csv,
+      `${excel?.filePrefix || id}-${dateStr}.csv`,
+      "text/csv;charset=utf-8"
+    );
+    showToast(`تم تصدير ${formatNumber(exportRows.length, 0)} سجل إلى ملف CSV بنجاح.`, "success", 3000);
+  }
+
+  async function handleDownloadTemplate() {
+    try {
+      const exportCols = getExcelExportColumns();
+      const bytes = await buildXlsxBytes({
+        sheetName: "النموذج",
+        columns: exportCols,
+        rows: excel?.templateRows || [],
+        rtl: true,
+      });
+      triggerFileDownload(
+        bytes,
+        `${excel?.filePrefix || id}-template.xlsx`,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      showToast("تم تحميل نموذج Excel بنجاح.", "success", 2500);
+    } catch (err) {
+      showToast(err.message || "تعذر إنشاء ملف النموذج.", "error");
+    }
+  }
+
+  function handleOpenImport() {
+    if (!excel) return;
+    openExcelImportModal({
+      title: excel.importTitle || `استيراد ${title || "البيانات"} من Excel`,
+      filePrefix: excel.filePrefix || id,
+      schemaColumns: getExcelExportColumns(),
+      existingRows: state.rows,
+      templateRows: excel.templateRows || [],
+      findExisting: excel.findExisting,
+      validateRecord: excel.validateRecord,
+      onCreateRow: excel.onCreateRow,
+      onUpdateRow: excel.onUpdateRow,
+      onComplete: excel.onImportComplete,
+    });
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Column Filter Popover                                                    */
+  /* ------------------------------------------------------------------------ */
+
+  function openColumnFilterPopover(anchorEl, initialColKey = null) {
+    closeActiveActionMenu();
+    closeFilterPopover();
+
+    const targetCols = initialColKey
+      ? columns.filter((c) => c.key === initialColKey && c.filterable !== false)
+      : filterableColumns;
+
+    if (targetCols.length === 0) return;
+
+    let selectedKey = initialColKey || targetCols[0].key;
+    const isSingleColumn = Boolean(initialColKey);
+
+    const backdrop = el("div", {
+      className: "popover-transparent-backdrop",
+      onClick: (e) => {
+        e.stopPropagation();
+        cleanup({ restoreFocus: false });
+      },
+    });
+
+    const popover = el("div", {
+      className: "col-filter-popover",
+      role: "dialog",
+      "aria-label": "خيارات الترتيب والتصفية",
+      onClick: (e) => e.stopPropagation(),
+    });
+
+    function positionPopover() {
+      if (!anchorEl) return;
+      if (window.innerWidth <= 640) {
+        popover.style.left = "";
+        popover.style.top = "";
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      const popRect = popover.getBoundingClientRect();
+      const popW = popRect.width || 310;
+      const popH = popRect.height || 260;
+
+      let left = rect.left;
+      if (left + popW > window.innerWidth - 12) {
+        left = rect.right - popW;
+      }
+      left = Math.max(12, Math.min(left, window.innerWidth - popW - 12));
+
+      let top = rect.bottom + 6;
+      if (top + popH > window.innerHeight - 12 && rect.top - popH - 6 >= 12) {
+        top = rect.top - popH - 6;
+      } else {
+        top = Math.max(12, Math.min(top, window.innerHeight - popH - 12));
+      }
+
+      popover.style.left = `${Math.round(left)}px`;
+      popover.style.top = `${Math.round(top)}px`;
+    }
+
+    function cleanup({ restoreFocus = false } = {}) {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", positionPopover);
+      popover.remove();
+      backdrop.remove();
+      if (activeFilterPopoverCleanup === cleanup) {
+        activeFilterPopoverCleanup = null;
+      }
+      if (restoreFocus) {
+        anchorEl?.focus({ preventScroll: true });
+      }
+    }
+
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup({ restoreFocus: true });
+      }
+    }
+
+    function renderPopoverContent() {
+      clearChildren(popover);
+      const col = columns.find((c) => c.key === selectedKey) || targetCols[0];
+      const colType = col.type || "text";
+      const existing = state.filters[col.key] || null;
+      const operators = getFilterOperatorsForType(colType);
+
+      let draftOperator = existing?.operator || getDefaultOperator(colType);
+      let draftValue = existing?.value ?? "";
+      let draftValueTo = existing?.valueTo ?? "";
+      let draftValues = Array.isArray(existing?.values) ? [...existing.values] : [];
+
+      const header = el("div", { className: "col-filter-header" }, [
+        el("span", {
+          className: "col-filter-title",
+          text: isSingleColumn ? `تصفية: ${col.label}` : "تصفية الأعمدة",
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-icon",
+          "aria-label": "إغلاق نافذة التصفية",
+          onClick: () => cleanup({ restoreFocus: true }),
+        }, [createIcon("close", { size: 15 })]),
+      ]);
+
+      const body = el("div", { className: "col-filter-body" });
+
+      if (!isSingleColumn) {
+        const colSelect = el("select", { className: "select" },
+          filterableColumns.map((c) =>
+            el("option", {
+              value: c.key,
+              text: c.label,
+              selected: c.key === col.key,
+            })
+          )
+        );
+        colSelect.addEventListener("change", () => {
+          selectedKey = colSelect.value;
+          renderPopoverContent();
+          positionPopover();
+        });
+        body.appendChild(
+          el("div", { className: "col-filter-field" }, [
+            el("label", { className: "col-filter-label", text: "العمود" }),
+            colSelect,
+          ])
+        );
+      }
+
+      if (col.sortable !== false) {
+        const isAsc = state.sort?.key === col.key && state.sort?.direction === "asc";
+        const isDesc = state.sort?.key === col.key && state.sort?.direction === "desc";
+        body.appendChild(
+          el("div", { className: "col-filter-sort-row" }, [
+            el("button", {
+              type: "button",
+              className: `btn btn-sm ${isAsc ? "btn-primary" : "btn-secondary"}`,
+              onClick: () => {
+                setSort(col.key, "asc");
+                renderPopoverContent();
+              },
+            }, [createIcon("arrowUp", { size: 13 }), el("span", { text: "تصاعدي" })]),
+            el("button", {
+              type: "button",
+              className: `btn btn-sm ${isDesc ? "btn-primary" : "btn-secondary"}`,
+              onClick: () => {
+                setSort(col.key, "desc");
+                renderPopoverContent();
+              },
+            }, [createIcon("arrowDown", { size: 13 }), el("span", { text: "تنازلي" })]),
+            state.sort?.key === col.key
+              ? el("button", {
+                  type: "button",
+                  className: "btn btn-ghost btn-sm",
+                  text: "إلغاء",
+                  onClick: () => {
+                    setSort(null, null);
+                    renderPopoverContent();
+                  },
+                })
+              : null,
+          ])
+        );
+      }
+
+      const controlsSlot = el("div", { className: "col-filter-controls" });
+
+      function applyDraft() {
+        if (colType === "boolean" || colType === "enum") {
+          setColumnFilter(col.key, draftValues.length > 0 ? { operator: "in", values: draftValues } : null);
+        } else {
+          setColumnFilter(col.key, {
+            operator: draftOperator,
+            value: draftValue,
+            valueTo: draftValueTo,
+          });
+        }
+        cleanup({ restoreFocus: false });
+      }
+
+      function renderFilterInputs() {
+        clearChildren(controlsSlot);
+
+        if (colType === "boolean" || colType === "enum") {
+          const distinct = getDistinctColumnValues(state.rows, col);
+          controlsSlot.appendChild(el("div", { className: "col-filter-label", text: "اختر القيم المطلوبة" }));
+          const list = el("div", { className: "col-filter-checklist" });
+
+          for (const opt of distinct) {
+            const isChecked = draftValues.some((v) => String(v) === String(opt.value));
+            const checkbox = el("input", {
+              type: "checkbox",
+              checked: isChecked,
+            });
+            checkbox.addEventListener("change", () => {
+              if (checkbox.checked) {
+                if (!draftValues.some((v) => String(v) === String(opt.value))) {
+                  draftValues.push(opt.value);
+                }
+              } else {
+                draftValues = draftValues.filter((v) => String(v) !== String(opt.value));
+              }
+            });
+            list.appendChild(
+              el("label", { className: "col-filter-check-item" }, [
+                checkbox,
+                el("span", { text: opt.label }),
+              ])
+            );
+          }
+
+          if (distinct.length === 0) {
+            list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد قيم متاحة" }));
+          }
+          controlsSlot.appendChild(list);
+          return;
+        }
+
+        const opSelect = el("select", { className: "select" },
+          operators.map((op) =>
+            el("option", {
+              value: op.id,
+              text: op.label,
+              selected: op.id === draftOperator,
+            })
+          )
+        );
+        opSelect.addEventListener("change", () => {
+          draftOperator = opSelect.value;
+          renderFilterInputs();
+          positionPopover();
+        });
+
+        controlsSlot.appendChild(
+          el("div", { className: "col-filter-field" }, [
+            el("label", { className: "col-filter-label", text: "شرط التصفية" }),
+            opSelect,
+          ])
+        );
+
+        const opMeta = operators.find((o) => o.id === draftOperator) || operators[0];
+        if (opMeta?.needsValue) {
+          const inputType = colType === "number" ? "number" : colType === "date" ? "date" : "text";
+          const valInput = el("input", {
+            className: "input",
+            type: inputType,
+            step: colType === "number" ? "any" : undefined,
+            placeholder: opMeta.needsRange ? "من..." : "أدخل القيمة...",
+            value: draftValue,
+          });
+          valInput.addEventListener("input", () => {
+            draftValue = valInput.value;
+          });
+          valInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              applyDraft();
+            }
+          });
+
+          controlsSlot.appendChild(
+            el("div", { className: "col-filter-field" }, [
+              el("label", { className: "col-filter-label", text: opMeta.needsRange ? "من القيمة" : "القيمة" }),
+              valInput,
+            ])
+          );
+
+          if (opMeta.needsRange) {
+            const valToInput = el("input", {
+              className: "input",
+              type: inputType,
+              step: colType === "number" ? "any" : undefined,
+              placeholder: "إلى...",
+              value: draftValueTo,
+            });
+            valToInput.addEventListener("input", () => {
+              draftValueTo = valToInput.value;
+            });
+            valToInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                applyDraft();
+              }
+            });
+
+            controlsSlot.appendChild(
+              el("div", { className: "col-filter-field" }, [
+                el("label", { className: "col-filter-label", text: "إلى القيمة" }),
+                valToInput,
+              ])
+            );
+          }
+        }
+      }
+
+      renderFilterInputs();
+      body.appendChild(controlsSlot);
+
+      const footer = el("div", { className: "col-filter-footer" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-sm",
+          text: "مسح الفلتر",
+          onClick: () => {
+            setColumnFilter(col.key, null);
+            cleanup({ restoreFocus: false });
+          },
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          text: "تطبيق",
+          onClick: applyDraft,
+        }),
+      ]);
+
+      popover.appendChild(header);
+      popover.appendChild(body);
+      popover.appendChild(footer);
+    }
+
+    activeFilterPopoverCleanup = cleanup;
+    renderPopoverContent();
+    document.body.appendChild(backdrop);
+    document.body.appendChild(popover);
+    positionPopover();
+
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", positionPopover);
+
+    const firstInput = popover.querySelector("input:not([type='checkbox']), select");
+    firstInput?.focus({ preventScroll: true });
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Toolbar Sync & Bars                                                      */
+  /* ------------------------------------------------------------------------ */
+
+  function syncToolbarControls() {
+    if (searchClearBtn) {
+      searchClearBtn.hidden = !state.search;
+    }
+
+    if (sortTriggerLabel) {
+      const sortCol = state.sort?.key ? columns.find((c) => c.key === state.sort.key) : null;
+      sortTriggerLabel.textContent = sortCol ? `ترتيب: ${sortCol.label}` : "بدون ترتيب";
+    }
+    if (sortDirBtn) {
+      const hasSort = Boolean(state.sort?.key);
+      sortDirBtn.disabled = !hasSort;
+      const isDesc = state.sort?.direction === "desc";
+      sortDirBtn.title = isDesc ? "الترتيب تنازلي — اضغط للتبديل إلى تصاعدي" : "الترتيب تصاعدي — اضغط للتبديل إلى تنازلي";
+      clearChildren(sortDirBtn);
+      sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
+    }
+
+    for (const [colKey, selectEl] of quickSelectMap.entries()) {
+      const spec = state.filters[colKey];
+      if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
+        selectEl.value = "__all__";
+      } else {
+        selectEl.value = String(spec.values[0]);
+      }
+    }
+
+    const activeCount = Object.entries(state.filters).filter(([k, spec]) => {
+      const col = columns.find((c) => c.key === k);
+      return col && isFilterSpecActive(col, spec);
+    }).length;
+
+    if (filterBtnEl) {
+      filterBtnEl.classList.toggle("has-active-filters", activeCount > 0);
+    }
+    if (filterBadgeEl) {
+      filterBadgeEl.textContent = formatNumber(activeCount, 0);
+      filterBadgeEl.hidden = activeCount === 0;
+    }
+
+    if (tableViewBtn && cardsViewBtn) {
+      const isTable = state.viewMode === "table";
+      tableViewBtn.classList.toggle("is-active", isTable);
+      tableViewBtn.setAttribute("aria-pressed", String(isTable));
+      cardsViewBtn.classList.toggle("is-active", !isTable);
+      cardsViewBtn.setAttribute("aria-pressed", String(!isTable));
+    }
+
+    if (cardsSelectAllWrap) {
+      cardsSelectAllWrap.hidden = !selectionEnabled || state.viewMode !== "cards" || state.rows.length === 0;
+    }
+  }
+
+  function renderActiveFiltersBar() {
+    if (!activeFiltersSlot) return;
+    clearChildren(activeFiltersSlot);
+
+    const chips = [];
+
+    if (state.search) {
+      chips.push(
+        el("span", { className: "filter-chip" }, [
+          el("span", { text: `بحث: "${state.search}"` }),
+          el("button", {
+            type: "button",
+            className: "filter-chip-remove",
+            "aria-label": "إزالة نص البحث",
+            onClick: () => {
+              state.search = "";
+              state.page = 1;
+              if (searchInputEl) searchInputEl.value = "";
+              syncToolbarControls();
+              renderDataViews();
+            },
+          }, [createIcon("close", { size: 12 })]),
+        ])
+      );
+    }
+
+    for (const [colKey, spec] of Object.entries(state.filters)) {
+      const col = columns.find((c) => c.key === colKey);
+      if (!col || !isFilterSpecActive(col, spec)) continue;
+      chips.push(
+        el("span", { className: "filter-chip" }, [
+          el("span", { text: formatFilterChipLabel(col, spec) }),
+          el("button", {
+            type: "button",
+            className: "filter-chip-remove",
+            "aria-label": `إزالة فلتر ${col.label}`,
+            onClick: () => setColumnFilter(colKey, null),
+          }, [createIcon("close", { size: 12 })]),
+        ])
+      );
+    }
+
+    if (chips.length === 0) {
+      activeFiltersSlot.hidden = true;
+      return;
+    }
+
+    activeFiltersSlot.hidden = false;
+    activeFiltersSlot.appendChild(
+      el("div", { className: "active-filters-bar" }, [
+        el("span", { className: "active-filters-label", text: "الفلاتر النشطة:" }),
+        el("div", { className: "active-filters-list" }, chips),
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-sm active-filters-clear",
+          text: "مسح الكل",
+          onClick: clearAllFilters,
+        }),
+      ])
+    );
+  }
+
+  function renderBulkBar(processed, pageInfo) {
+    if (!bulkBarSlot) return;
+    clearChildren(bulkBarSlot);
+
+    if (!selectionEnabled || state.selectedIds.size === 0) {
+      bulkBarSlot.hidden = true;
+      return;
+    }
+
+    const selectedCount = state.selectedIds.size;
+    const allPageSelected = pageInfo.pageItems.length > 0 && pageInfo.pageItems.every((r) => state.selectedIds.has(getRowId(r)));
+    const canSelectAllFiltered = allPageSelected && processed.items.length > pageInfo.pageItems.length && selectedCount < processed.items.length;
+
+    bulkBarSlot.hidden = false;
+    bulkBarSlot.appendChild(
+      el("div", { className: "bulk-action-bar", role: "region", "aria-label": "إجراءات العناصر المحددة" }, [
+        el("div", { className: "bulk-action-summary" }, [
+          el("span", { className: "bulk-count-pill", text: `تم تحديد ${formatNumber(selectedCount, 0)}` }),
+          canSelectAllFiltered
+            ? el("button", {
+                type: "button",
+                className: "btn btn-ghost btn-sm",
+                text: `تحديد كل النتائج (${formatNumber(processed.items.length, 0)})`,
+                onClick: () => selectAllFiltered(processed.items),
+              })
+            : null,
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            text: "إلغاء التحديد",
+            onClick: clearSelection,
+          }),
+        ]),
+        el("div", { className: "bulk-action-buttons" }, [
+          bulkEdit
+            ? el("button", {
+                type: "button",
+                className: "btn btn-secondary btn-sm",
+                onClick: openBulkEditModal,
+              }, [
+                createIcon("edit", { size: 14 }),
+                el("span", { text: "تعديل المحدد" }),
+              ])
+            : null,
+          typeof onBulkDelete === "function"
+            ? el("button", {
+                type: "button",
+                className: "btn btn-danger btn-sm",
+                onClick: handleBulkDeleteClick,
+              }, [
+                createIcon("trash", { size: 14 }),
+                el("span", { text: "حذف المحدد" }),
+              ])
+            : null,
+        ]),
+      ])
+    );
+  }
+
+  function renderPaginationBar(pageInfo) {
+    if (!paginationSlot) return;
+    clearChildren(paginationSlot);
+
+    if (!paginationEnabled || pageInfo.totalItems === 0) {
+      paginationSlot.hidden = true;
+      return;
+    }
+
+    paginationSlot.hidden = false;
+    const range = getPaginationRange(pageInfo.page, pageInfo.totalPages, 1);
+
+    const pageSizeSelect = el("select", {
+      className: "select pagination-size-select",
+      "aria-label": "عدد الصفوف في الصفحة",
+    }, pageSizeOptions.map((sz) =>
+      el("option", {
+        value: String(sz),
+        text: `${formatNumber(sz, 0)} / صفحة`,
+        selected: sz === state.pageSize,
+      })
+    ));
+
+    pageSizeSelect.addEventListener("change", () => {
+      state.pageSize = Number(pageSizeSelect.value) || 10;
+      state.page = 1;
+      writeStoredPageSize(id, state.pageSize);
+      renderDataViews();
+    });
+
+    const pageButtons = [
+      el("button", {
+        type: "button",
+        className: "pagination-btn",
+        disabled: pageInfo.page <= 1,
+        "aria-label": "الصفحة السابقة",
+        title: "السابق",
+        onClick: () => {
+          if (state.page > 1) {
+            state.page -= 1;
+            renderDataViews();
+          }
+        },
+      }, [createIcon("chevronRight", { size: 15 })]),
+      ...range.map((token) => {
+        if (token === "...") {
+          return el("span", { className: "pagination-ellipsis", text: "…" });
+        }
+        const isActive = token === pageInfo.page;
+        return el("button", {
+          type: "button",
+          className: `pagination-btn ltr-num ${isActive ? "is-active" : ""}`,
+          "aria-current": isActive ? "page" : undefined,
+          "aria-label": `صفحة ${token}`,
+          text: formatNumber(token, 0),
+          onClick: () => {
+            if (state.page !== token) {
+              state.page = token;
+              renderDataViews();
+            }
+          },
+        });
+      }),
+      el("button", {
+        type: "button",
+        className: "pagination-btn",
+        disabled: pageInfo.page >= pageInfo.totalPages,
+        "aria-label": "الصفحة التالية",
+        title: "التالي",
+        onClick: () => {
+          if (state.page < pageInfo.totalPages) {
+            state.page += 1;
+            renderDataViews();
+          }
+        },
+      }, [createIcon("chevronLeft", { size: 15 })]),
+    ];
+
+    paginationSlot.appendChild(
+      el("div", { className: "pagination-bar", role: "navigation", "aria-label": "التنقل بين الصفحات" }, [
+        el("div", { className: "pagination-info" }, [
+          el("span", {
+            className: "pagination-range-text",
+            text: `عرض ${formatNumber(pageInfo.startIndex + 1, 0)}–${formatNumber(pageInfo.endIndex, 0)} من أصل ${formatNumber(pageInfo.totalItems, 0)}`,
+          }),
+          pageSizeSelect,
+        ]),
+        el("div", { className: "pagination-pages" }, pageButtons),
+      ])
+    );
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Table & Card Views                                                       */
+  /* ------------------------------------------------------------------------ */
+
+  function buildRowActionMenu(row) {
+    if (typeof getRowActions !== "function") return null;
+    const actions = getRowActions(row);
+    if (!Array.isArray(actions) || actions.length === 0) return null;
+    return createActionMenuTrigger({
+      items: actions,
+      ariaLabel: row?.name ? `إجراءات ${row.name}` : "إجراءات الصف",
+    });
+  }
+
+  function bindClickableSurface(node, row) {
+    if (!enableRowDetails && typeof onRowClick !== "function") return;
+    node.classList.add("data-row-clickable");
+    node.addEventListener("click", (e) => {
+      if (isInteractiveTarget(e.target)) return;
+      if (window.getSelection?.()?.toString()) return;
+      openRowDetailsModal(row);
+    });
+  }
+
+  function renderTableView(items) {
+    const theadRow = el("tr");
+
+    if (selectionEnabled) {
+      const allSelected = items.length > 0 && items.every((r) => state.selectedIds.has(getRowId(r)));
+      const someSelected = !allSelected && items.some((r) => state.selectedIds.has(getRowId(r)));
+      const headerCb = el("input", {
+        type: "checkbox",
+        className: "table-checkbox",
+        checked: allSelected,
+        "aria-label": "تحديد كل العناصر في هذه الصفحة",
+        title: "تحديد / إلغاء تحديد الكل في الصفحة",
+      });
+      headerCb.indeterminate = someSelected;
+      headerCb.addEventListener("change", () => {
+        togglePageSelection(items, headerCb.checked);
+      });
+      theadRow.appendChild(el("th", { className: "th-select" }, [headerCb]));
+    }
+
+    for (const col of visibleTableColumns) {
+      const isSorted = state.sort?.key === col.key;
+      const sortDir = isSorted ? state.sort.direction : null;
+      const isFiltered = isFilterSpecActive(col, state.filters[col.key]);
+
+      const sortTrigger = col.sortable !== false
+        ? el("button", {
+            type: "button",
+            className: `th-sort-btn ${isSorted ? "is-sorted" : ""}`,
+            title: `ترتيب حسب ${col.label}`,
+            onClick: () => toggleSort(col.key),
+          }, [
+            el("span", { text: col.label }),
+            el("span", { className: "th-sort-icon" }, [
+              createIcon(
+                sortDir === "asc" ? "arrowUp" : sortDir === "desc" ? "arrowDown" : "arrowUpDown",
+                { size: 13 }
+              ),
+            ]),
+          ])
+        : el("span", { className: "th-label-text", text: col.label });
+
+      const filterTrigger = col.filterable !== false
+        ? el("button", {
+            type: "button",
+            className: `th-filter-btn ${isFiltered ? "is-filtered" : ""}`,
+            title: `تصفية حسب ${col.label}`,
+            "aria-label": `تصفية عمود ${col.label}`,
+            onClick: (e) => {
+              e.stopPropagation();
+              openColumnFilterPopover(e.currentTarget, col.key);
+            },
+          }, [createIcon("filter", { size: 13 })])
+        : null;
+
+      theadRow.appendChild(
+        el("th", {
+          "aria-sort": isSorted ? (sortDir === "asc" ? "ascending" : "descending") : "none",
+          className: col.thClassName || "",
+        }, [
+          el("div", { className: "th-inner" }, [sortTrigger, filterTrigger]),
+        ])
+      );
+    }
+
+    if (typeof getRowActions === "function") {
+      theadRow.appendChild(el("th", { className: "th-actions", text: "إجراءات" }));
+    }
+
+    const tbody = el("tbody");
+    for (const row of items) {
+      const rowId = getRowId(row);
+      const isSelected = selectionEnabled && state.selectedIds.has(rowId);
+      const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
+      const tr = el("tr", {
+        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""}`.trim(),
+        title: inactive ? "سجل غير نشط — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
+      });
+
+      if (selectionEnabled) {
+        const rowCb = el("input", {
+          type: "checkbox",
+          className: "table-checkbox",
+          checked: isSelected,
+          "aria-label": row?.name ? `تحديد ${row.name}` : "تحديد الصف",
+        });
+        rowCb.addEventListener("click", (e) => e.stopPropagation());
+        rowCb.addEventListener("change", () => toggleRowSelection(rowId));
+        tr.appendChild(
+          el("td", {
+            className: "td-select",
+            onClick: (e) => {
+              if (e.target !== rowCb) {
+                e.stopPropagation();
+                toggleRowSelection(rowId);
+              }
+            },
+          }, [rowCb])
+        );
+      }
+
+      for (const col of visibleTableColumns) {
+        const content = typeof col.renderCell === "function"
+          ? col.renderCell(row)
+          : document.createTextNode(String(row?.[col.key] ?? "—"));
+        tr.appendChild(el("td", { className: col.tdClassName || "" }, [content]));
+      }
+
+      if (typeof getRowActions === "function") {
+        tr.appendChild(
+          el("td", { className: "td-actions" }, [
+            el("div", { className: "row-actions-menu-wrap" }, [buildRowActionMenu(row)]),
+          ])
+        );
+      }
+
+      bindClickableSurface(tr, row);
+      tbody.appendChild(tr);
+    }
+
+    const table = el("table", { className: "data-table" }, [
+      el("thead", {}, [theadRow]),
+      tbody,
+    ]);
+
+    return el("div", { className: "table-wrap" }, [table]);
+  }
+
+  function renderDefaultCard(row) {
+    const rowId = getRowId(row);
+    const isSelected = selectionEnabled && state.selectedIds.has(rowId);
+    const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
+    const actionMenuButton = buildRowActionMenu(row);
+
+    const cardCheckbox = selectionEnabled
+      ? (() => {
+          const cb = el("input", {
+            type: "checkbox",
+            className: "table-checkbox",
+            checked: isSelected,
+            "aria-label": row?.name ? `تحديد ${row.name}` : "تحديد الكارت",
+          });
+          cb.addEventListener("click", (e) => e.stopPropagation());
+          cb.addEventListener("change", () => toggleRowSelection(rowId));
+          return el("span", { className: "card-select-wrap" }, [cb]);
+        })()
+      : null;
+
+    let cardEl;
+    if (typeof renderCard === "function") {
+      cardEl = renderCard(row, { actionMenuButton, cardCheckbox, isInactive: inactive, isSelected, columns });
+    } else {
+      const primaryCol = visibleTableColumns.find((c) => c.primary) || visibleTableColumns[0];
+      const chipCol = visibleTableColumns.find((c) => c.headerChip && c !== primaryCol);
+      const bodyCols = visibleTableColumns.filter(
+        (c) => c !== primaryCol && c !== chipCol && !c.hideInCard
+      );
+
+      cardEl = el("article", {
+        className: `data-card ${inactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
+      }, [
+        el("div", { className: "data-card-head" }, [
+          el("div", { className: "data-card-title-row" }, [
+            cardCheckbox,
+            primaryCol
+              ? (typeof primaryCol.renderCardValue === "function"
+                  ? primaryCol.renderCardValue(row)
+                  : typeof primaryCol.renderCell === "function"
+                    ? primaryCol.renderCell(row)
+                    : el("strong", { text: String(row?.[primaryCol.key] ?? "") }))
+              : null,
+            chipCol
+              ? (typeof chipCol.renderCell === "function"
+                  ? chipCol.renderCell(row)
+                  : el("span", { className: "unit-symbol-chip", text: String(row?.[chipCol.key] ?? "") }))
+              : null,
+          ]),
+          actionMenuButton ? el("div", { className: "data-card-menu" }, [actionMenuButton]) : null,
+        ]),
+        bodyCols.length > 0
+          ? el("div", { className: "data-card-body" }, bodyCols.map((col) => {
+              const valNode = typeof col.renderCardValue === "function"
+                ? col.renderCardValue(row)
+                : typeof col.renderCell === "function"
+                  ? col.renderCell(row)
+                  : el("span", { text: String(row?.[col.key] ?? "—") });
+
+              return el("div", { className: "data-card-meta-row" }, [
+                el("span", { className: "data-card-meta-label", text: `${col.label}:` }),
+                el("div", { className: "data-card-meta-value" }, [valNode]),
+              ]);
+            }))
+          : null,
+      ]);
+    }
+
+    if (isSelected) cardEl.classList.add("data-card--selected");
+    bindClickableSurface(cardEl, row);
+    return cardEl;
+  }
+
+  function renderCardsView(items) {
+    return el("div", { className: "data-cards-grid" }, items.map((row) => renderDefaultCard(row)));
+  }
+
+  function renderDataViews() {
+    if (!bodySlot) return;
+
+    const { processed, pageInfo } = getPagedData();
+
+    if (countSubtitleEl) {
+      countSubtitleEl.textContent = `يعرض ${formatNumber(processed.filteredCount, 0)} من أصل ${formatNumber(processed.totalCount, 0)} ${itemLabel}`;
+    }
+
+    if (cardsSelectAllCheckbox) {
+      const allPageSelected =
+        pageInfo.pageItems.length > 0 &&
+        pageInfo.pageItems.every((r) => state.selectedIds.has(getRowId(r)));
+      const somePageSelected =
+        !allPageSelected &&
+        pageInfo.pageItems.some((r) => state.selectedIds.has(getRowId(r)));
+      cardsSelectAllCheckbox.checked = allPageSelected;
+      cardsSelectAllCheckbox.indeterminate = somePageSelected;
+    }
+
+    renderActiveFiltersBar();
+    renderBulkBar(processed, pageInfo);
+    clearChildren(bodySlot);
+
+    if (state.loading && state.rows.length === 0) {
+      if (paginationSlot) paginationSlot.hidden = true;
+      bodySlot.appendChild(
+        el("div", { className: "skeleton-list", "aria-label": "جاري التحميل" }, [
+          el("div", { className: "skeleton-row" }),
+          el("div", { className: "skeleton-row" }),
+          el("div", { className: "skeleton-row" }),
+          el("div", { className: "skeleton-row" }),
+        ])
+      );
+      return;
+    }
+
+    if (state.error) {
+      if (paginationSlot) paginationSlot.hidden = true;
+      bodySlot.appendChild(
+        el("div", { className: "empty-state" }, [
+          el("div", { className: "empty-icon-box" }, [createIcon("alert", { size: 24 })]),
+          el("p", { text: state.error, style: "color: var(--color-danger); font-weight: 700;" }),
+          typeof onRetry === "function"
+            ? el("button", {
+                type: "button",
+                className: "btn btn-primary",
+                onClick: onRetry,
+              }, [
+                createIcon("refresh", { size: 16 }),
+                el("span", { text: "إعادة المحاولة" }),
+              ])
+            : null,
+        ])
+      );
+      return;
+    }
+
+    if (processed.items.length === 0) {
+      if (paginationSlot) paginationSlot.hidden = true;
+      const hasRawData = state.rows.length > 0;
+      bodySlot.appendChild(
+        el("div", { className: "empty-state" }, [
+          el("div", { className: "empty-icon-box" }, [createIcon(icon, { size: 24 })]),
+          el("p", { text: hasRawData ? emptyFilteredTitle : emptyTitle }),
+          hasRawData
+            ? el("button", {
+                type: "button",
+                className: "btn btn-secondary",
+                text: "إعادة ضبط الفلاتر",
+                onClick: clearAllFilters,
+              })
+            : typeof onCreateEmpty === "function"
+              ? el("button", {
+                  type: "button",
+                  className: "btn btn-primary",
+                  onClick: onCreateEmpty,
+                }, [
+                  createIcon("plus", { size: 16 }),
+                  el("span", { text: emptyActionLabel }),
+                ])
+              : null,
+        ])
+      );
+      return;
+    }
+
+    if (state.viewMode === "cards") {
+      bodySlot.appendChild(renderCardsView(pageInfo.pageItems));
+    } else {
+      bodySlot.appendChild(renderTableView(pageInfo.pageItems));
+    }
+
+    renderPaginationBar(pageInfo);
+  }
+
+  function buildExcelMenuTrigger() {
+    if (!excel) return null;
+    const items = [
+      {
+        id: "export-xlsx",
+        label: "تصدير Excel (.xlsx)",
+        icon: "download",
+        onSelect: handleExportXlsx,
+      },
+      {
+        id: "export-csv",
+        label: "تصدير CSV (UTF-8)",
+        icon: "fileSpreadsheet",
+        onSelect: handleExportCsv,
+      },
+    ];
+
+    if (typeof excel.onCreateRow === "function") {
+      items.push({
+        id: "import-excel",
+        label: "استيراد من Excel / CSV",
+        icon: "upload",
+        dividerBefore: true,
+        onSelect: handleOpenImport,
+      });
+      items.push({
+        id: "download-template",
+        label: "تحميل نموذج Excel فارغ",
+        icon: "clipboardList",
+        onSelect: handleDownloadTemplate,
+      });
+    }
+
+    const triggerBtn = createActionMenuTrigger({
+      items,
+      ariaLabel: "أدوات استيراد وتصدير Excel",
+      title: "استيراد وتصدير ملفات Excel",
+      buttonClass: "btn btn-secondary btn-compact-tool excel-menu-btn",
+    });
+
+    clearChildren(triggerBtn);
+    triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 15 }));
+    triggerBtn.appendChild(el("span", { text: "Excel" }));
+    triggerBtn.appendChild(createIcon("chevronDown", { size: 13 }));
+    return triggerBtn;
+  }
+
+  function buildElement() {
+    quickSelectMap.clear();
+
+    countSubtitleEl = el("p", { className: "panel-subtitle", text: "" });
+
+    tableViewBtn = el("button", {
+      type: "button",
+      className: "view-switch-btn",
+      title: "عرض كجدول",
+      "aria-label": "عرض كجدول",
+      onClick: () => setViewMode("table"),
+    }, [
+      createIcon("table", { size: 15 }),
+      el("span", { text: "جدول" }),
+    ]);
+
+    cardsViewBtn = el("button", {
+      type: "button",
+      className: "view-switch-btn",
+      title: "عرض ككروت",
+      "aria-label": "عرض ككروت",
+      onClick: () => setViewMode("cards"),
+    }, [
+      createIcon("cards", { size: 15 }),
+      el("span", { text: "كروت" }),
+    ]);
+
+    const viewSwitcher = el("div", {
+      className: "view-switcher",
+      role: "group",
+      "aria-label": "تبديل طريقة العرض",
+    }, [tableViewBtn, cardsViewBtn]);
+
+    const excelMenuBtn = buildExcelMenuTrigger();
+
+    const refreshBtn = typeof onRefresh === "function"
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-icon btn-compact-icon",
+          title: "تحديث البيانات",
+          "aria-label": "تحديث البيانات",
+          onClick: onRefresh,
+        }, [createIcon("refresh", { size: 15 })])
+      : null;
+
+    const primaryBtn = primaryAction
+      ? el("button", {
+          type: "button",
+          className: "btn btn-primary btn-compact-primary",
+          onClick: primaryAction.onClick,
+        }, [
+          primaryAction.icon ? createIcon(primaryAction.icon, { size: 16 }) : null,
+          el("span", { text: primaryAction.label }),
+        ])
+      : null;
+
+    searchInputEl = el("input", {
+      id: searchInputId || undefined,
+      className: "input input-search input-search-clearable",
+      type: "text",
+      placeholder: searchPlaceholder,
+      value: state.search,
+    });
+    searchInputEl.addEventListener("input", () => {
+      state.search = searchInputEl.value;
+      state.page = 1;
+      syncToolbarControls();
+      renderDataViews();
+    });
+
+    searchClearBtn = el("button", {
+      type: "button",
+      className: "search-clear-btn",
+      "aria-label": "مسح البحث",
+      hidden: !state.search,
+      onClick: () => {
+        state.search = "";
+        state.page = 1;
+        searchInputEl.value = "";
+        searchInputEl.focus({ preventScroll: true });
+        syncToolbarControls();
+        renderDataViews();
+      },
+    }, [createIcon("close", { size: 14 })]);
+
+    const quickFilterNodes = quickFilterColumns.map((col) => {
+      const options = Array.isArray(col.filterOptions) ? col.filterOptions : [];
+      const selectEl = el("select", {
+        className: "select select-compact",
+        "aria-label": `تصفية حسب ${col.label}`,
+      }, [
+        el("option", { value: "__all__", text: col.quickFilterAllLabel || `كل ${col.label}` }),
+        ...options.map((opt) =>
+          el("option", {
+            value: String(opt.value),
+            text: opt.label,
+          })
+        ),
+      ]);
+
+      selectEl.addEventListener("change", () => {
+        if (selectEl.value === "__all__") {
+          setColumnFilter(col.key, null);
+        } else {
+          const matchedOpt = options.find((o) => String(o.value) === selectEl.value);
+          setColumnFilter(col.key, {
+            operator: "in",
+            values: [matchedOpt ? matchedOpt.value : selectEl.value],
+          });
+        }
+      });
+
+      quickSelectMap.set(col.key, selectEl);
+      return selectEl;
+    });
+
+    let sortControlWrap = null;
+    if (sortableColumns.length > 0) {
+      sortTriggerLabel = el("span", { className: "sort-trigger-label", text: "بدون ترتيب" });
+      sortTriggerBtn = el("button", {
+        type: "button",
+        className: "joined-sort-trigger",
+        "aria-haspopup": "menu",
+        "aria-expanded": "false",
+        "aria-label": "ترتيب حسب العمود",
+        onClick: (e) => {
+          e.stopPropagation();
+          openSortMenu();
+        },
+      }, [
+        sortTriggerLabel,
+        createIcon("chevronDown", { size: 14 }),
+      ]);
+
+      sortDirBtn = el("button", {
+        type: "button",
+        className: "joined-dir-btn",
+        "aria-label": "عكس اتجاه الترتيب",
+        onClick: () => {
+          if (!state.sort?.key) return;
+          setSort(state.sort.key, state.sort.direction === "asc" ? "desc" : "asc");
+        },
+      });
+
+      sortControlWrap = el("div", { className: "joined-sort-control" }, [
+        sortTriggerBtn,
+        sortDirBtn,
+      ]);
+    }
+
+    if (selectionEnabled) {
+      cardsSelectAllCheckbox = el("input", {
+        type: "checkbox",
+        className: "table-checkbox",
+        "aria-label": "تحديد الكل في الصفحة",
+      });
+      cardsSelectAllCheckbox.addEventListener("change", () => {
+        const { pageInfo } = getPagedData();
+        togglePageSelection(pageInfo.pageItems, cardsSelectAllCheckbox.checked);
+      });
+      cardsSelectAllWrap = el("label", { className: "cards-select-all-pill", hidden: true }, [
+        cardsSelectAllCheckbox,
+        el("span", { text: "تحديد الكل" }),
+      ]);
+    }
+
+    filterBadgeEl = el("span", { className: "filter-count-badge", hidden: true });
+    filterBtnEl = el("button", {
+      type: "button",
+      className: "btn btn-secondary toolbar-filter-btn",
+      title: "تصفية متقدمة لكل الأعمدة",
+      onClick: (e) => openColumnFilterPopover(e.currentTarget, null),
+    }, [
+      createIcon("slidersHorizontal", { size: 15 }),
+      el("span", { text: "تصفية" }),
+      filterBadgeEl,
+    ]);
+
+    const toolbar = el("div", { className: "toolbar" }, [
+      el("div", { className: "search-field-wrap" }, [
+        el("span", { className: "search-field-icon" }, [createIcon("search", { size: 16 })]),
+        searchInputEl,
+        searchClearBtn,
+      ]),
+      el("div", { className: "toolbar-controls" }, [
+        cardsSelectAllWrap,
+        ...quickFilterNodes,
+        sortControlWrap,
+        filterableColumns.length > 0 ? filterBtnEl : null,
+        ...toolbarActions,
+      ]),
+    ]);
+
+    activeFiltersSlot = el("div", { hidden: true });
+    bulkBarSlot = el("div", { hidden: true });
+    bodySlot = el("div");
+    paginationSlot = el("div", { hidden: true });
+
+    rootEl = el("section", { className: "panel" }, [
+      el("div", { className: "panel-header" }, [
+        el("div", { className: "panel-title-group" }, [
+          el("span", { className: "panel-title-icon" }, [createIcon(icon, { size: 19 })]),
+          el("div", {}, [
+            el("h2", { className: "panel-title", text: title }),
+            countSubtitleEl,
+          ]),
+        ]),
+        el("div", { className: "panel-header-actions" }, [
+          viewSwitcher,
+          el("div", { className: "header-tools-group" }, [
+            refreshBtn,
+            excelMenuBtn,
+            primaryBtn,
+          ]),
+        ]),
+      ]),
+      toolbar,
+      activeFiltersSlot,
+      bulkBarSlot,
+      bodySlot,
+      paginationSlot,
+    ]);
+
+    syncToolbarControls();
+    renderDataViews();
+    return rootEl;
+  }
+
+  return {
+    get element() {
+      if (!rootEl) buildElement();
+      return rootEl;
+    },
+    setData(rows, { loading = false, error = null } = {}) {
+      state.rows = Array.isArray(rows) ? rows : [];
+      state.loading = Boolean(loading);
+      state.error = error;
+      pruneSelection();
+      if (rootEl) {
+        syncToolbarControls();
+        renderDataViews();
+      }
+    },
+    setLoading(loading) {
+      state.loading = Boolean(loading);
+      if (rootEl) renderDataViews();
+    },
+    setViewMode,
+    clearAllFilters,
+    clearSelection,
+    openRowDetailsModal,
+    destroy() {
+      closeFilterPopover();
+      closeActiveActionMenu();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("mes:close-popovers", onExternalPopoverClose);
+      }
+    },
+  };
+}

@@ -1,0 +1,187 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  formatFilterChipLabel,
+  getBulkMatchingFields,
+  getDistinctColumnValues,
+  getPaginationRange,
+  paginateItems,
+  processTableData,
+} from "../frontend/js/utils/tableEngine.js";
+
+const COLUMNS = [
+  { key: "name", label: "الاسم", type: "text", sortable: true, filterable: true, searchable: true },
+  { key: "symbol", label: "الرمز", type: "text", sortable: true, filterable: true, searchable: true },
+  { key: "qty", label: "الكمية", type: "number", sortable: true, filterable: true, searchable: true },
+  { key: "created_date", label: "التاريخ", type: "date", sortable: true, filterable: true, searchable: false },
+  {
+    key: "is_active",
+    label: "الحالة",
+    type: "boolean",
+    sortable: true,
+    filterable: true,
+    searchable: false,
+    filterOptions: [
+      { value: true, label: "نشطة" },
+      { value: false, label: "معطلة" },
+    ],
+  },
+];
+
+const ROWS = [
+  { id: 1, name: "كيلوجرام", symbol: "كجم", qty: 100, created_date: "2026-01-10", is_active: true },
+  { id: 2, name: "جرام", symbol: "جم", qty: 25, created_date: "2026-02-15", is_active: false },
+  { id: 3, name: "طن متري", symbol: "طن", qty: 1000, created_date: "2026-03-01", is_active: true },
+  { id: 4, name: "لتر", symbol: "", qty: null, created_date: "", is_active: false },
+];
+
+test("processTableData filters across text, number, date, boolean, and global search", () => {
+  // Global search respects Arabic text and ignores searchable: false
+  const searchRes = processTableData(ROWS, {
+    columns: COLUMNS,
+    search: "كجم",
+  });
+  assert.deepEqual(searchRes.items.map((r) => r.id), [1]);
+
+  // Searching a non-searchable column value returns empty
+  const nonSearchableRes = processTableData(ROWS, {
+    columns: COLUMNS,
+    search: "2026-02-15",
+  });
+  assert.equal(nonSearchableRes.filteredCount, 0);
+
+  // Text operators: empty & notEmpty & startsWith
+  const emptySymbol = processTableData(ROWS, {
+    columns: COLUMNS,
+    filters: { symbol: { operator: "empty" } },
+  });
+  assert.deepEqual(emptySymbol.items.map((r) => r.id), [4]);
+
+  const startsWithRes = processTableData(ROWS, {
+    columns: COLUMNS,
+    filters: { name: { operator: "startsWith", value: "كيلو" } },
+  });
+  assert.deepEqual(startsWithRes.items.map((r) => r.id), [1]);
+
+  // Number operators: between & Arabic digits
+  const betweenNum = processTableData(ROWS, {
+    columns: COLUMNS,
+    filters: { qty: { operator: "between", value: "٢٠", valueTo: "200" } },
+  });
+  assert.deepEqual(betweenNum.items.map((r) => r.id), [1, 2]);
+
+  // Date operators: after
+  const afterDate = processTableData(ROWS, {
+    columns: COLUMNS,
+    filters: { created_date: { operator: "after", value: "2026-02-01" } },
+  });
+  assert.deepEqual(afterDate.items.map((r) => r.id), [2, 3]);
+
+  // Boolean filter
+  const inactiveOnly = processTableData(ROWS, {
+    columns: COLUMNS,
+    filters: { is_active: { operator: "in", values: [false] } },
+  });
+  assert.deepEqual(inactiveOnly.items.map((r) => r.id), [2, 4]);
+});
+
+test("processTableData sorts numbers, dates, booleans, and text with empty values last", () => {
+  const ascQty = processTableData(ROWS, {
+    columns: COLUMNS,
+    sort: { key: "qty", direction: "asc" },
+  });
+  assert.deepEqual(ascQty.items.map((r) => r.id), [2, 1, 3, 4]);
+
+  const descQty = processTableData(ROWS, {
+    columns: COLUMNS,
+    sort: { key: "qty", direction: "desc" },
+  });
+  assert.deepEqual(descQty.items.map((r) => r.id), [3, 1, 2, 4]);
+
+  const ascSymbol = processTableData(ROWS, {
+    columns: COLUMNS,
+    sort: { key: "symbol", direction: "asc" },
+  });
+  // Row 4 has empty symbol, so it stays last
+  assert.equal(ascSymbol.items[ascSymbol.items.length - 1].id, 4);
+
+  const descActive = processTableData(ROWS, {
+    columns: COLUMNS,
+    sort: { key: "is_active", direction: "desc" },
+  });
+  assert.deepEqual(descActive.items.slice(0, 2).map((r) => r.is_active), [true, true]);
+});
+
+test("getDistinctColumnValues and formatFilterChipLabel produce clean outputs", () => {
+  const statusOptions = getDistinctColumnValues(ROWS, COLUMNS[4]);
+  assert.deepEqual(statusOptions, [
+    { value: true, label: "نشطة" },
+    { value: false, label: "معطلة" },
+  ]);
+
+  const distinctSymbols = getDistinctColumnValues(ROWS, COLUMNS[1]);
+  assert.equal(distinctSymbols.length, 3);
+
+  assert.equal(
+    formatFilterChipLabel(COLUMNS[4], { operator: "in", values: [true] }),
+    "الحالة: نشطة"
+  );
+  assert.equal(
+    formatFilterChipLabel(COLUMNS[2], { operator: "between", value: "10", valueTo: "50" }),
+    "الكمية: من 10 إلى 50"
+  );
+});
+
+test("getBulkMatchingFields unlocks only identical non-unique fields across selected rows", () => {
+  const fields = [
+    { key: "name", label: "الاسم", type: "text", unique: true },
+    { key: "notes", label: "الملاحظات", type: "text" },
+    { key: "is_active", label: "الحالة", type: "boolean" },
+  ];
+
+  // Two rows with identical notes & identical is_active
+  const sameNotesAndStatus = getBulkMatchingFields(
+    [
+      { id: 1, name: "كيلوجرام", notes: "وزن", is_active: true },
+      { id: 2, name: "جرام", notes: "  وزن  ", is_active: true },
+    ],
+    fields
+  );
+  assert.equal(sameNotesAndStatus[0].editable, false); // unique: true
+  assert.equal(sameNotesAndStatus[1].editable, true);  // matching notes
+  assert.equal(sameNotesAndStatus[2].editable, true);  // matching is_active
+
+  // Two rows with different is_active and different notes -> nothing editable
+  const allDiff = getBulkMatchingFields(
+    [
+      { id: 1, name: "كيلوجرام", notes: "وزن", is_active: true },
+      { id: 3, name: "لتر", notes: "حجم", is_active: false },
+    ],
+    fields
+  );
+  assert.equal(allDiff.every((f) => !f.editable), true);
+
+  // Single selected row allows editing all fields
+  const singleRow = getBulkMatchingFields(
+    [{ id: 1, name: "كيلوجرام", notes: "وزن", is_active: true }],
+    fields
+  );
+  assert.equal(singleRow.every((f) => f.editable), true);
+});
+
+test("paginateItems and getPaginationRange handle boundaries and ellipses accurately", () => {
+  const items = Array.from({ length: 25 }, (_, i) => i + 1);
+  const p1 = paginateItems(items, { page: 1, pageSize: 10 });
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.pageItems.length, 10);
+  assert.equal(p1.startIndex, 0);
+  assert.equal(p1.endIndex, 10);
+
+  const p3 = paginateItems(items, { page: 99, pageSize: 10 });
+  assert.equal(p3.page, 3);
+  assert.deepEqual(p3.pageItems, [21, 22, 23, 24, 25]);
+
+  assert.deepEqual(getPaginationRange(1, 10, 1), [1, 2, "...", 10]);
+  assert.deepEqual(getPaginationRange(5, 10, 1), [1, "...", 4, 5, 6, "...", 10]);
+  assert.deepEqual(getPaginationRange(2, 5, 1), [1, 2, 3, 4, 5]);
+});

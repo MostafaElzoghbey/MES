@@ -3,6 +3,27 @@ import { renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
+import { clearChildren } from "./utils/dom.js";
+import { createIcon } from "./utils/icons.js";
+
+const SIDEBAR_STORAGE_KEY = "mes_sidebar_collapsed";
+const MOBILE_BREAKPOINT = 980;
+
+function readDesktopSidebarCollapsed() {
+  try {
+    return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function writeDesktopSidebarCollapsed(collapsed) {
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
+  } catch (_) {
+    // ignore storage errors
+  }
+}
 
 function syncOverlayBodyLock() {
   const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
@@ -10,69 +31,116 @@ function syncOverlayBodyLock() {
   document.body.classList.toggle("has-overlay-open", Boolean(sidebarOpen || modalOpen));
 }
 
-function initMobileMenu() {
+function initSidebarToggle() {
+  const appShell = document.getElementById("app");
   const sidebar = document.getElementById("sidebar");
   const backdrop = document.getElementById("sidebar-backdrop");
-  const toggleBtn = document.getElementById("mobile-menu-btn");
+  const getToggleBtn = () =>
+    document.getElementById("sidebar-toggle-btn") || document.getElementById("mobile-menu-btn");
 
-  const closeMenu = () => {
-    sidebar?.classList.remove("is-open");
-    if (backdrop) backdrop.hidden = true;
-    toggleBtn?.setAttribute("aria-expanded", "false");
-    syncOverlayBodyLock();
-  };
+  let desktopCollapsed = readDesktopSidebarCollapsed();
 
-  const openMenu = () => {
-    sidebar?.classList.add("is-open");
-    if (backdrop) backdrop.hidden = false;
-    toggleBtn?.setAttribute("aria-expanded", "true");
-    syncOverlayBodyLock();
-  };
+  const isMobileViewport = () => window.innerWidth <= MOBILE_BREAKPOINT;
 
-  toggleBtn?.addEventListener("click", () => {
-    if (sidebar?.classList.contains("is-open")) {
-      closeMenu();
+  const updateToggleButtonIcon = (isVisible) => {
+    const toggleBtn = getToggleBtn();
+    if (!toggleBtn) return;
+    clearChildren(toggleBtn);
+    if (isMobileViewport()) {
+      toggleBtn.appendChild(createIcon(isVisible ? "close" : "menu", { size: 18 }));
     } else {
-      openMenu();
+      toggleBtn.appendChild(createIcon(isVisible ? "chevronRight" : "menu", { size: 18 }));
+    }
+  };
+
+  const syncSidebarUI = () => {
+    const toggleBtn = getToggleBtn();
+    if (isMobileViewport()) {
+      appShell?.classList.remove("is-sidebar-collapsed");
+      const mobileOpen = Boolean(sidebar?.classList.contains("is-open"));
+      if (backdrop) backdrop.hidden = !mobileOpen;
+      toggleBtn?.setAttribute("aria-expanded", String(mobileOpen));
+      toggleBtn?.setAttribute("aria-label", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
+      toggleBtn?.setAttribute("title", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
+      sidebar?.setAttribute("aria-hidden", String(!mobileOpen));
+      updateToggleButtonIcon(mobileOpen);
+    } else {
+      sidebar?.classList.remove("is-open");
+      if (backdrop) backdrop.hidden = true;
+      appShell?.classList.toggle("is-sidebar-collapsed", desktopCollapsed);
+      const desktopVisible = !desktopCollapsed;
+      toggleBtn?.setAttribute("aria-expanded", String(desktopVisible));
+      toggleBtn?.setAttribute("aria-label", desktopVisible ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية");
+      toggleBtn?.setAttribute("title", desktopVisible ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية");
+      sidebar?.setAttribute("aria-hidden", String(desktopCollapsed));
+      updateToggleButtonIcon(desktopVisible);
+    }
+    syncOverlayBodyLock();
+  };
+
+  const closeSidebar = ({ onlyMobile = false } = {}) => {
+    if (isMobileViewport()) {
+      sidebar?.classList.remove("is-open");
+    } else if (!onlyMobile) {
+      desktopCollapsed = true;
+      writeDesktopSidebarCollapsed(true);
+    }
+    syncSidebarUI();
+  };
+
+  const openSidebar = () => {
+    if (isMobileViewport()) {
+      sidebar?.classList.add("is-open");
+    } else {
+      desktopCollapsed = false;
+      writeDesktopSidebarCollapsed(false);
+    }
+    syncSidebarUI();
+  };
+
+  const toggleSidebar = () => {
+    if (isMobileViewport()) {
+      if (sidebar?.classList.contains("is-open")) {
+        closeSidebar();
+      } else {
+        openSidebar();
+      }
+    } else {
+      desktopCollapsed = !desktopCollapsed;
+      writeDesktopSidebarCollapsed(desktopCollapsed);
+      syncSidebarUI();
+    }
+  };
+
+  // Event delegation guarantees toggle works reliably even if header button is re-rendered
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.("#sidebar-toggle-btn, #mobile-menu-btn")) {
+      e.preventDefault();
+      toggleSidebar();
     }
   });
 
-  backdrop?.addEventListener("click", closeMenu);
+  backdrop?.addEventListener("click", () => closeSidebar({ onlyMobile: true }));
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && sidebar?.classList.contains("is-open")) {
-      closeMenu();
-      toggleBtn?.focus();
+    if (e.key === "Escape" && isMobileViewport() && sidebar?.classList.contains("is-open")) {
+      closeSidebar({ onlyMobile: true });
+      getToggleBtn()?.focus();
     }
   });
 
-  window.addEventListener("resize", () => {
-    if (window.innerWidth > 980 && sidebar?.classList.contains("is-open")) {
-      closeMenu();
-    }
-  });
+  window.addEventListener("resize", syncSidebarUI);
+  syncSidebarUI();
 
-  return closeMenu;
+  return closeSidebar;
 }
 
 async function resolveBackendHealth() {
-  const badge = document.getElementById("connection-badge");
-  const textNode = badge?.querySelector(".status-text");
-
   try {
     await pbClient.detectAndCheckHealth();
-    if (badge && textNode) {
-      badge.className = "status-pill status-pill--ok";
-      badge.title = "متصل بقاعدة البيانات المحلية";
-      textNode.textContent = "النظام متصل";
-    }
     return true;
   } catch (_) {
-    if (badge && textNode) {
-      badge.className = "status-pill status-pill--error";
-      badge.title = "تعذر الوصول إلى خادم PocketBase";
-      textNode.textContent = "غير متصل";
-    }
+    showToast("تعذر الوصول إلى خادم قاعدة البيانات المحلي.", "error", 5000);
     return false;
   }
 }
@@ -84,7 +152,7 @@ async function bootstrap() {
   const sidebarEl = document.getElementById("sidebar");
   const mainEl = document.getElementById("main-content");
   const themeSlotEl = document.getElementById("theme-switcher-slot");
-  const closeMenu = initMobileMenu();
+  const closeSidebar = initSidebarToggle();
 
   mountThemeSwitcher(themeSlotEl, {
     onThemeChange: (theme) => {
@@ -95,10 +163,10 @@ async function bootstrap() {
   renderSidebar(sidebarEl, {
     activeRoute: "units",
     onNavigate: () => {
-      closeMenu();
+      closeSidebar({ onlyMobile: true });
     },
     onClose: () => {
-      closeMenu();
+      closeSidebar();
     },
   });
 

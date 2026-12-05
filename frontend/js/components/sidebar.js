@@ -7,7 +7,7 @@ const NAV_SECTIONS = [
     title: "البيانات التأسيسية",
     items: [
       { id: "units", label: "وحدات القياس", icon: "scale", status: "live" },
-      { id: "items", label: "الأصناف والخامات", icon: "box", status: "soon" },
+      { id: "items", label: "الأصناف والخامات", icon: "clipboardList", status: "soon" },
       { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
     ],
   },
@@ -42,8 +42,9 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate, on
     ]),
     el("button", {
       type: "button",
-      className: "btn btn-icon sidebar-close-btn mobile-only",
+      className: "btn btn-icon sidebar-close-btn",
       "aria-label": "إغلاق القائمة الجانبية",
+      title: "إخفاء القائمة الجانبية",
       onClick: () => {
         if (typeof onClose === "function") onClose();
       },

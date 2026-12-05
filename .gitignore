@@ -3,6 +3,9 @@ backend/pocketbase
 backend/pb_data/
 backend/pb_data_test/
 
+# Dependencies
+node_modules/
+
 # OS & Editor files
 .DS_Store
 Thumbs.db
