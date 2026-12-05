@@ -17,7 +17,7 @@ export const THEMES = [
       sidebar: "#0f172a",
       bg: "#f4f7fb",
       card: "#ffffff",
-      primary: "#0d9488",
+      primary: "#0f766e",
     },
   },
   {
@@ -45,7 +45,7 @@ export const THEMES = [
       sidebar: "#13251f",
       bg: "#f3f7f5",
       card: "#ffffff",
-      primary: "#059669",
+      primary: "#047857",
     },
   },
   {

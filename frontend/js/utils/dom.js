@@ -45,3 +45,56 @@ export function clearChildren(container) {
     container.removeChild(container.firstChild);
   }
 }
+
+export function createSwitchControl({
+  checked = true,
+  label = "حالة التفعيل",
+  activeBadge = "نشطة",
+  inactiveBadge = "معطلة",
+  activeDescription = "متاحة للاستخدام",
+  inactiveDescription = "موقوفة مؤقتاً عن الاستخدام الجديد",
+  onChange = null,
+} = {}) {
+  const input = el("input", {
+    type: "checkbox",
+    role: "switch",
+    className: "switch-input",
+    checked: Boolean(checked),
+  });
+
+  const badgeEl = el("span", { className: "switch-status-badge" });
+  const descEl = el("span", { className: "switch-desc" });
+  const card = el("label", { className: "switch-card" }, [
+    el("span", { className: "switch-content" }, [
+      el("span", { className: "switch-title-row" }, [
+        el("span", { className: "switch-title", text: label }),
+        badgeEl,
+      ]),
+      descEl,
+    ]),
+    el("span", { className: "switch-control", "aria-hidden": "true" }, [
+      input,
+      el("span", { className: "switch-track" }, [
+        el("span", { className: "switch-thumb" }),
+      ]),
+    ]),
+  ]);
+
+  function sync() {
+    const isOn = Boolean(input.checked);
+    card.classList.toggle("is-checked", isOn);
+    badgeEl.className = `switch-status-badge ${isOn ? "badge-active" : "switch-status-badge--off"}`;
+    badgeEl.textContent = isOn ? activeBadge : inactiveBadge;
+    descEl.textContent = isOn ? activeDescription : inactiveDescription;
+  }
+
+  input.addEventListener("change", () => {
+    sync();
+    if (typeof onChange === "function") {
+      onChange(input.checked);
+    }
+  });
+
+  sync();
+  return { element: card, input };
+}

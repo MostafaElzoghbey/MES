@@ -1,4 +1,4 @@
-import { el } from "../utils/dom.js";
+import { el, createSwitchControl } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatNumber, normalizeText } from "../utils/format.js";
 import { unitsService, validateUnitPayload } from "../services/unitsService.js";
@@ -70,10 +70,15 @@ export function createUnitsPage(container) {
       maxLength: 20,
       required: true,
     });
-    const isActiveCheckbox = el("input", {
-      type: "checkbox",
+    const activeSwitch = createSwitchControl({
       checked: existingUnit ? Boolean(existingUnit.is_active) : true,
+      label: "حالة التفعيل",
+      activeBadge: "نشطة",
+      inactiveBadge: "معطلة",
+      activeDescription: "الوحدة نشطة ومتاحة للاستخدام في الفواتير والمخازن",
+      inactiveDescription: "الوحدة معطلة وموقوفة مؤقتاً عن الاستخدام الجديد",
     });
+    const isActiveCheckbox = activeSwitch.input;
     const notesInput = el("textarea", {
       className: "textarea",
       rows: 3,
@@ -148,10 +153,7 @@ export function createUnitsPage(container) {
         symbolInput,
       ]),
       el("div", { className: "form-field form-field--full" }, [
-        el("label", { className: "checkbox-row" }, [
-          isActiveCheckbox,
-          el("span", { text: "الوحدة نشطة ومتاحة للاستخدام في الفواتير والمخازن" }),
-        ]),
+        activeSwitch.element,
       ]),
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات" }),
@@ -363,6 +365,7 @@ export function createUnitsPage(container) {
             cardCheckbox,
             el("strong", { className: "data-card-title", text: unit.name }),
             el("span", { className: "unit-symbol-chip", text: unit.symbol }),
+            isInactive ? el("span", { className: "unit-inactive-tag", text: "معطلة" }) : null,
           ]),
           el("div", { className: "data-card-menu" }, [actionMenuButton]),
         ]),
@@ -517,6 +520,7 @@ export function createUnitsPage(container) {
     window.__MES_UNITS_SHORTCUT_BOUND__ = true;
     document.addEventListener("keydown", (e) => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.body.classList.contains("has-overlay-open")) return;
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const searchEl = document.getElementById("units-search-input");

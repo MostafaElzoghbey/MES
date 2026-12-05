@@ -2,6 +2,7 @@ import { clearChildren, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 
 const modalRoot = () => document.getElementById("modal-root");
+let modalSeq = 0;
 
 function syncBodyOverlayLock() {
   const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
@@ -15,32 +16,43 @@ export function closeModal() {
   syncBodyOverlayLock();
 }
 
+function getFocusableElements(container) {
+  if (!container) return [];
+  return [...container.querySelectorAll(
+    'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+  )].filter((node) => node.offsetParent !== null || node === document.activeElement);
+}
+
 export function openModal({ title, body, footer, small = false, onClose = null }) {
   const root = modalRoot();
   if (!root) return () => {};
 
+  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   clearChildren(root);
 
+  const titleId = `modal-title-${++modalSeq}`;
+  let closed = false;
+
   const handleClose = () => {
+    if (closed) return;
+    closed = true;
     document.removeEventListener("keydown", onKeyDown);
     closeModal();
-    if (typeof onClose === "function") onClose();
-  };
-
-  const onKeyDown = (e) => {
-    if (e.key === "Escape") {
-      handleClose();
+    if (previouslyFocused && document.contains(previouslyFocused)) {
+      previouslyFocused.focus({ preventScroll: true });
     }
+    if (typeof onClose === "function") onClose();
   };
 
   const dialog = el("div", {
     className: `modal-dialog ${small ? "modal-dialog--sm" : ""}`,
     role: "dialog",
     "aria-modal": "true",
+    "aria-labelledby": titleId,
     onClick: (e) => e.stopPropagation(),
   }, [
     el("div", { className: "modal-header" }, [
-      el("h2", { className: "modal-title", text: title }),
+      el("h2", { id: titleId, className: "modal-title", text: title }),
       el("button", {
         type: "button",
         className: "btn btn-ghost btn-icon",
@@ -52,6 +64,27 @@ export function openModal({ title, body, footer, small = false, onClose = null }
     footer ? el("div", { className: "modal-footer" }, footer) : null,
   ]);
 
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      handleClose();
+      return;
+    }
+    if (e.key === "Tab") {
+      const focusables = getFocusableElements(dialog);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
   const backdrop = el("div", {
     className: "modal-backdrop",
     onClick: handleClose,
@@ -60,6 +93,13 @@ export function openModal({ title, body, footer, small = false, onClose = null }
   root.appendChild(backdrop);
   syncBodyOverlayLock();
   document.addEventListener("keydown", onKeyDown);
+
+  requestAnimationFrame(() => {
+    if (closed || dialog.contains(document.activeElement)) return;
+    const focusables = getFocusableElements(dialog);
+    const preferred = dialog.querySelector("input:not(:disabled), select:not(:disabled), textarea:not(:disabled)") || focusables[0];
+    preferred?.focus({ preventScroll: true });
+  });
 
   return handleClose;
 }

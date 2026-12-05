@@ -80,6 +80,24 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
   function onKeyDown(e) {
     if (e.key === "Escape") {
       closePopover({ restoreFocus: true });
+      return;
+    }
+    if (!popoverEl) return;
+    const options = [...popoverEl.querySelectorAll(".theme-option")];
+    if (options.length === 0) return;
+    const idx = options.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      options[(idx + 1) % options.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      options[(idx <= 0 ? options.length : idx) - 1].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      options[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      options[options.length - 1].focus();
     }
   }
 
@@ -161,6 +179,9 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
 
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", positionPopover);
+
+    const activeOption = popoverEl.querySelector(".theme-option.is-active") || popoverEl.querySelector(".theme-option");
+    activeOption?.focus({ preventScroll: true });
   }
 
   function renderTrigger() {

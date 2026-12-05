@@ -1,4 +1,4 @@
-import { clearChildren, el } from "../utils/dom.js";
+import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatNumber } from "../utils/format.js";
 import {
@@ -458,17 +458,18 @@ export function createDataTable(config) {
       let inputEl;
 
       if (field.type === "boolean") {
-        const cb = el("input", {
-          type: "checkbox",
+        const sw = createSwitchControl({
           checked: Boolean(field.sharedValue),
+          label: field.label || "حالة التفعيل",
+          activeBadge: "نشطة",
+          inactiveBadge: "معطلة",
+          activeDescription: field.checkboxLabel || "نشط ومتاح للاستخدام",
+          inactiveDescription: "معطل وموقوف مؤقتاً عن الاستخدام الجديد",
+          onChange: (checked) => {
+            draftValues[field.key] = checked;
+          },
         });
-        cb.addEventListener("change", () => {
-          draftValues[field.key] = cb.checked;
-        });
-        inputEl = el("label", { className: "checkbox-row" }, [
-          cb,
-          el("span", { text: field.checkboxLabel || "نشط ومتاح للاستخدام" }),
-        ]);
+        inputEl = sw.element;
       } else if (field.type === "enum" && Array.isArray(field.options)) {
         const sel = el("select", { className: "select" },
           field.options.map((opt) =>
@@ -833,7 +834,7 @@ export function createDataTable(config) {
     const isSingleColumn = Boolean(initialColKey);
 
     const backdrop = el("div", {
-      className: "popover-transparent-backdrop",
+      className: "col-filter-backdrop",
       onClick: (e) => {
         e.stopPropagation();
         cleanup({ restoreFocus: false });
@@ -1427,10 +1428,21 @@ export function createDataTable(config) {
 
   function buildRowActionMenu(row) {
     if (typeof getRowActions !== "function") return null;
-    const actions = getRowActions(row);
-    if (!Array.isArray(actions) || actions.length === 0) return null;
+    const rowActions = getRowActions(row);
+    if (!Array.isArray(rowActions) || rowActions.length === 0) return null;
+    const items = (enableRowDetails && typeof onRowClick !== "function")
+      ? [
+          {
+            id: "view-details",
+            label: "عرض التفاصيل",
+            icon: "eye",
+            onSelect: () => openRowDetailsModal(row),
+          },
+          ...rowActions,
+        ]
+      : rowActions;
     return createActionMenuTrigger({
-      items: actions,
+      items,
       ariaLabel: row?.name ? `إجراءات ${row.name}` : "إجراءات الصف",
     });
   }
@@ -1834,7 +1846,16 @@ export function createDataTable(config) {
           className: "btn btn-secondary btn-icon btn-compact-icon",
           title: "تحديث البيانات",
           "aria-label": "تحديث البيانات",
-          onClick: onRefresh,
+          onClick: async (e) => {
+            const btn = e.currentTarget;
+            if (btn.classList.contains("btn-refreshing")) return;
+            btn.classList.add("btn-refreshing");
+            try {
+              await onRefresh();
+            } finally {
+              btn.classList.remove("btn-refreshing");
+            }
+          },
         }, [createIcon("refresh", { size: 15 })])
       : null;
 

@@ -58,7 +58,7 @@ function initSidebarToggle() {
     if (isMobileViewport()) {
       appShell?.classList.remove("is-sidebar-collapsed");
       const mobileOpen = Boolean(sidebar?.classList.contains("is-open"));
-      if (backdrop) backdrop.hidden = !mobileOpen;
+      if (backdrop) backdrop.classList.toggle("is-open", mobileOpen);
       toggleBtn?.setAttribute("aria-expanded", String(mobileOpen));
       toggleBtn?.setAttribute("aria-label", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
       toggleBtn?.setAttribute("title", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
@@ -66,7 +66,7 @@ function initSidebarToggle() {
       updateToggleButtonIcon(mobileOpen);
     } else {
       sidebar?.classList.remove("is-open");
-      if (backdrop) backdrop.hidden = true;
+      if (backdrop) backdrop.classList.remove("is-open");
       appShell?.classList.toggle("is-sidebar-collapsed", desktopCollapsed);
       const desktopVisible = !desktopCollapsed;
       toggleBtn?.setAttribute("aria-expanded", String(desktopVisible));
@@ -91,6 +91,9 @@ function initSidebarToggle() {
   const openSidebar = () => {
     if (isMobileViewport()) {
       sidebar?.classList.add("is-open");
+      syncSidebarUI();
+      sidebar?.querySelector(".sidebar-close-btn, .nav-item-btn:not(:disabled)")?.focus({ preventScroll: true });
+      return;
     } else {
       desktopCollapsed = false;
       writeDesktopSidebarCollapsed(false);

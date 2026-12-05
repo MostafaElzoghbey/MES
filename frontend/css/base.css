@@ -29,6 +29,7 @@ body {
 
 body.has-overlay-open {
   overflow: hidden;
+  overscroll-behavior: none;
   touch-action: none;
 }
 
@@ -88,6 +89,29 @@ button {
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.45);
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spinIcon {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 980px) {
+  body {
+    /* Fixed backgrounds cause scroll jank and clipping on mobile browsers */
+    background-attachment: scroll;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
