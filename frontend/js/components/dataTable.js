@@ -31,6 +31,7 @@ import { showToast } from "./toast.js";
 
 const VIEW_STORAGE_PREFIX = "mes_table_view_";
 const PAGESIZE_STORAGE_PREFIX = "mes_table_pagesize_";
+const CARDS_COLS_STORAGE_PREFIX = "mes_table_cards_cols_";
 
 function readStoredViewMode(tableId) {
   if (!tableId) return null;
@@ -46,6 +47,27 @@ function writeStoredViewMode(tableId, mode) {
   if (!tableId) return;
   try {
     localStorage.setItem(`${VIEW_STORAGE_PREFIX}${tableId}`, mode);
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
+function readStoredCardsCols(tableId) {
+  if (!tableId) return "auto";
+  try {
+    const val = localStorage.getItem(`${CARDS_COLS_STORAGE_PREFIX}${tableId}`);
+    if (val === "auto") return "auto";
+    const num = Number(val);
+    return Number.isInteger(num) && num >= 1 && num <= 8 ? String(num) : "auto";
+  } catch (_) {
+    return "auto";
+  }
+}
+
+function writeStoredCardsCols(tableId, cols) {
+  if (!tableId) return;
+  try {
+    localStorage.setItem(`${CARDS_COLS_STORAGE_PREFIX}${tableId}`, String(cols));
   } catch (_) {
     // ignore storage errors
   }
@@ -111,6 +133,7 @@ export function createDataTable(config) {
 
   const initialStoredView = readStoredViewMode(id);
   const initialViewMode = initialStoredView || (typeof window !== "undefined" && window.innerWidth <= 768 ? "cards" : "table");
+  const initialCardsCols = readStoredCardsCols(id);
 
   const selectionEnabled = Boolean(selectable || bulkEdit || typeof onBulkDelete === "function");
 
@@ -122,6 +145,7 @@ export function createDataTable(config) {
     filters: {},
     sort: defaultSort ? { ...defaultSort } : null,
     viewMode: initialViewMode,
+    cardsPerRow: initialCardsCols,
     page: 1,
     pageSize: initialPageSize,
     selectedIds: new Set(),
@@ -143,6 +167,7 @@ export function createDataTable(config) {
   let filterBadgeEl = null;
   let cardsSelectAllWrap = null;
   let cardsSelectAllCheckbox = null;
+  let cardsColsSelect = null;
   let tableViewBtn = null;
   let cardsViewBtn = null;
   let activeFiltersSlot = null;
@@ -1207,6 +1232,11 @@ export function createDataTable(config) {
     if (cardsSelectAllWrap) {
       cardsSelectAllWrap.hidden = !selectionEnabled || state.viewMode !== "cards" || state.rows.length === 0;
     }
+
+    if (cardsColsSelect) {
+      cardsColsSelect.hidden = state.viewMode !== "cards";
+      cardsColsSelect.value = state.cardsPerRow;
+    }
   }
 
   function renderActiveFiltersBar() {
@@ -1342,23 +1372,52 @@ export function createDataTable(config) {
     paginationSlot.hidden = false;
     const range = getPaginationRange(pageInfo.page, pageInfo.totalPages, 1);
 
-    const pageSizeSelect = el("select", {
-      className: "select pagination-size-select",
-      "aria-label": "عدد الصفوف في الصفحة",
-    }, pageSizeOptions.map((sz) =>
-      el("option", {
-        value: String(sz),
-        text: `${formatNumber(sz, 0)} / صفحة`,
-        selected: sz === state.pageSize,
-      })
-    ));
+    const pageSizeListId = `pagination-sizes-${id}`;
+    const pageSizeDatalist = el("datalist", { id: pageSizeListId },
+      pageSizeOptions.map((sz) => el("option", { value: String(sz) }))
+    );
 
-    pageSizeSelect.addEventListener("change", () => {
-      state.pageSize = Number(pageSizeSelect.value) || 10;
-      state.page = 1;
-      writeStoredPageSize(id, state.pageSize);
-      renderDataViews();
+    const pageSizeInput = el("input", {
+      type: "number",
+      className: "input pagination-size-input ltr-num",
+      min: "1",
+      max: "1000",
+      step: "1",
+      list: pageSizeListId,
+      value: String(state.pageSize),
+      "aria-label": "عدد الصفوف في الصفحة",
+      title: "أدخل أي عدد للصفوف في الصفحة (من 1 إلى 1000)",
     });
+
+    const applyPageSize = () => {
+      const parsed = Math.floor(Number(pageSizeInput.value));
+      if (!Number.isFinite(parsed) || parsed < 1) {
+        pageSizeInput.value = String(state.pageSize);
+        return;
+      }
+      const clamped = Math.min(1000, parsed);
+      pageSizeInput.value = String(clamped);
+      if (clamped !== state.pageSize) {
+        state.pageSize = clamped;
+        state.page = 1;
+        writeStoredPageSize(id, state.pageSize);
+        renderDataViews();
+      }
+    };
+
+    pageSizeInput.addEventListener("change", applyPageSize);
+    pageSizeInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        applyPageSize();
+      }
+    });
+
+    const pageSizeWrap = el("label", { className: "pagination-size-wrap" }, [
+      pageSizeInput,
+      el("span", { className: "pagination-size-suffix", text: "/ صفحة" }),
+      pageSizeDatalist,
+    ]);
 
     const pageButtons = [
       el("button", {
@@ -1415,7 +1474,7 @@ export function createDataTable(config) {
             className: "pagination-range-text",
             text: `عرض ${formatNumber(pageInfo.startIndex + 1, 0)}–${formatNumber(pageInfo.endIndex, 0)} من أصل ${formatNumber(pageInfo.totalItems, 0)}`,
           }),
-          pageSizeSelect,
+          pageSizeWrap,
         ]),
         el("div", { className: "pagination-pages" }, pageButtons),
       ])
@@ -1619,20 +1678,24 @@ export function createDataTable(config) {
         className: `data-card ${inactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
       }, [
         el("div", { className: "data-card-head" }, [
-          el("div", { className: "data-card-title-row" }, [
+          el("div", { className: "data-card-head-main" }, [
             cardCheckbox,
-            primaryCol
-              ? (typeof primaryCol.renderCardValue === "function"
-                  ? primaryCol.renderCardValue(row)
-                  : typeof primaryCol.renderCell === "function"
-                    ? primaryCol.renderCell(row)
-                    : el("strong", { text: String(row?.[primaryCol.key] ?? "") }))
-              : null,
-            chipCol
-              ? (typeof chipCol.renderCell === "function"
-                  ? chipCol.renderCell(row)
-                  : el("span", { className: "unit-symbol-chip", text: String(row?.[chipCol.key] ?? "") }))
-              : null,
+            el("div", { className: "data-card-title-block" }, [
+              el("div", { className: "data-card-title-row" }, [
+                primaryCol
+                  ? (typeof primaryCol.renderCardValue === "function"
+                      ? primaryCol.renderCardValue(row)
+                      : el("strong", { className: "data-card-title", text: String(row?.[primaryCol.key] ?? "") }))
+                  : null,
+              ]),
+              chipCol
+                ? el("div", { className: "data-card-chips" }, [
+                    typeof chipCol.renderCell === "function"
+                      ? chipCol.renderCell(row)
+                      : el("span", { className: "unit-symbol-chip", text: String(row?.[chipCol.key] ?? "") }),
+                  ])
+                : null,
+            ]),
           ]),
           actionMenuButton ? el("div", { className: "data-card-menu" }, [actionMenuButton]) : null,
         ]),
@@ -1650,6 +1713,22 @@ export function createDataTable(config) {
               ]);
             }))
           : null,
+        typeof isRowInactive === "function"
+          ? el("div", { className: "data-card-footer" }, [
+              el("span", {
+                className: `card-status-pill ${inactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
+              }, [
+                el("span", { className: "card-status-dot", "aria-hidden": "true" }),
+                el("span", { text: inactive ? "معطلة" : "نشطة" }),
+              ]),
+              enableRowDetails
+                ? el("span", { className: "data-card-details-hint" }, [
+                    el("span", { text: "التفاصيل" }),
+                    createIcon("chevronLeft", { size: 13 }),
+                  ])
+                : null,
+            ])
+          : null,
       ]);
     }
 
@@ -1659,7 +1738,11 @@ export function createDataTable(config) {
   }
 
   function renderCardsView(items) {
-    return el("div", { className: "data-cards-grid" }, items.map((row) => renderDefaultCard(row)));
+    const gridAttrs = { className: "data-cards-grid" };
+    if (state.cardsPerRow && state.cardsPerRow !== "auto") {
+      gridAttrs.dataset = { cols: state.cardsPerRow };
+    }
+    return el("div", gridAttrs, items.map((row) => renderDefaultCard(row)));
   }
 
   function renderDataViews() {
@@ -1980,6 +2063,27 @@ export function createDataTable(config) {
       ]);
     }
 
+    cardsColsSelect = el("select", {
+      className: "select select-compact cards-cols-select",
+      "aria-label": "عدد الكروت في كل صف",
+      title: "عدد الكروت في كل صف",
+      hidden: state.viewMode !== "cards",
+    }, [
+      el("option", { value: "auto", text: "كروت/صف: تلقائي", selected: state.cardsPerRow === "auto" }),
+      ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) =>
+        el("option", {
+          value: String(n),
+          text: `${formatNumber(n, 0)} كارت / صف`,
+          selected: state.cardsPerRow === String(n),
+        })
+      ),
+    ]);
+    cardsColsSelect.addEventListener("change", () => {
+      state.cardsPerRow = cardsColsSelect.value || "auto";
+      writeStoredCardsCols(id, state.cardsPerRow);
+      renderDataViews();
+    });
+
     filterBadgeEl = el("span", { className: "filter-count-badge", hidden: true });
     filterBtnEl = el("button", {
       type: "button",
@@ -2000,6 +2104,7 @@ export function createDataTable(config) {
       ]),
       el("div", { className: "toolbar-controls" }, [
         cardsSelectAllWrap,
+        cardsColsSelect,
         ...quickFilterNodes,
         sortControlWrap,
         filterableColumns.length > 0 ? filterBtnEl : null,

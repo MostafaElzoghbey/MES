@@ -175,6 +175,22 @@ async function bootstrap() {
 
   const unitsPage = createUnitsPage(mainEl);
 
+  const topbarEl = document.getElementById("topbar");
+  if (topbarEl) {
+    const syncTopbarHeight = () => {
+      const h = Math.ceil(topbarEl.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty("--topbar-height", `${h}px`);
+      }
+    };
+    syncTopbarHeight();
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(syncTopbarHeight).observe(topbarEl);
+    } else {
+      window.addEventListener("resize", syncTopbarHeight);
+    }
+  }
+
   await resolveBackendHealth();
   unitsPage.mount();
 }

@@ -515,3 +515,44 @@ export function getPaginationRange(currentPage, totalPages, siblingCount = 1) {
   range.push(totalPages);
   return range;
 }
+
+/**
+ * ينشئ مسودة لنسخ صف موجود مع تفادي تكرار الحقول الفريدة (unique: true).
+ * الحقول الفريدة تُفرّغ مع حفظ قيمتها الأصلية لعرضها كإرشاد للمستخدم،
+ * بينما تُنسخ الحقول غير الفريدة تلقائياً.
+ */
+export function buildDuplicateDraft(sourceRow = {}, columns = []) {
+  const draft = {};
+  const skippedUnique = [];
+  const copiedKeys = [];
+
+  for (const col of columns) {
+    if (!col?.key) continue;
+    const rawVal = sourceRow?.[col.key];
+    if (col.unique) {
+      skippedUnique.push({
+        key: col.key,
+        label: col.label || col.key,
+        originalValue: rawVal ?? "",
+      });
+      draft[col.key] = col.defaultValue !== undefined && typeof col.defaultValue === "boolean"
+        ? col.defaultValue
+        : "";
+      continue;
+    }
+
+    if (rawVal !== undefined) {
+      draft[col.key] = rawVal;
+      copiedKeys.push(col.key);
+    } else if (col.defaultValue !== undefined) {
+      draft[col.key] = col.defaultValue;
+      copiedKeys.push(col.key);
+    }
+  }
+
+  return {
+    draft,
+    skippedUnique,
+    copiedKeys,
+  };
+}

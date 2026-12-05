@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildDuplicateDraft,
   formatFilterChipLabel,
   getBulkMatchingFields,
   getDistinctColumnValues,
@@ -184,4 +185,32 @@ test("paginateItems and getPaginationRange handle boundaries and ellipses accura
   assert.deepEqual(getPaginationRange(1, 10, 1), [1, 2, "...", 10]);
   assert.deepEqual(getPaginationRange(5, 10, 1), [1, "...", 4, 5, 6, "...", 10]);
   assert.deepEqual(getPaginationRange(2, 5, 1), [1, 2, 3, 4, 5]);
+});
+
+test("buildDuplicateDraft copies non-unique fields and clears unique fields with originals", () => {
+  const unitCols = [
+    { key: "name", label: "اسم الوحدة", unique: true },
+    { key: "symbol", label: "الرمز", unique: true },
+    { key: "notes", label: "الملاحظات" },
+    { key: "is_active", label: "الحالة", defaultValue: true },
+  ];
+
+  const source = {
+    id: "u1",
+    name: "كيلوجرام",
+    symbol: "كجم",
+    notes: "وحدة وزن قياسية",
+    is_active: false,
+  };
+
+  const res = buildDuplicateDraft(source, unitCols);
+  assert.equal(res.draft.name, "");
+  assert.equal(res.draft.symbol, "");
+  assert.equal(res.draft.notes, "وحدة وزن قياسية");
+  assert.equal(res.draft.is_active, false);
+  assert.deepEqual(res.copiedKeys, ["notes", "is_active"]);
+  assert.deepEqual(res.skippedUnique, [
+    { key: "name", label: "اسم الوحدة", originalValue: "كيلوجرام" },
+    { key: "symbol", label: "الرمز", originalValue: "كجم" },
+  ]);
 });

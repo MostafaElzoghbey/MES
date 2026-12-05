@@ -1,6 +1,7 @@
-import { el, createSwitchControl } from "../utils/dom.js";
+import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatNumber, normalizeText } from "../utils/format.js";
+import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { unitsService, validateUnitPayload } from "../services/unitsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
@@ -49,48 +50,136 @@ export function createUnitsPage(container) {
     }
   }
 
-  function openUnitFormModal(existingUnit = null) {
+  const unitColumns = [
+    {
+      key: "name",
+      label: "اسم الوحدة",
+      type: "text",
+      required: true,
+      unique: true,
+      aliases: ["الاسم", "الوحدة", "name", "unit", "unit name", "title"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      primary: true,
+      renderCell: (unit) => el("strong", { text: unit.name }),
+    },
+    {
+      key: "symbol",
+      label: "الرمز",
+      type: "text",
+      required: true,
+      unique: true,
+      aliases: ["الرمز المختصر", "اختصار", "كود", "symbol", "code", "abbr", "short"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      headerChip: true,
+      renderCell: (unit) => el("span", { className: "unit-symbol-chip", text: unit.symbol }),
+    },
+    {
+      key: "notes",
+      label: "الملاحظات",
+      type: "text",
+      aliases: ["ملاحظات", "الوصف", "ملاحظة", "notes", "note", "description", "remarks"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      detailFullWidth: true,
+      renderCell: (unit) =>
+        unit.notes
+          ? el("span", { className: "unit-notes-text", text: unit.notes })
+          : el("span", { className: "unit-notes-empty", text: "—" }),
+    },
+    {
+      key: "is_active",
+      label: "الحالة",
+      type: "boolean",
+      aliases: ["نشط", "نشطة", "مفعل", "active", "is_active", "status", "enabled"],
+      defaultValue: true,
+      hideInTable: true,
+      hideInCard: true,
+      detailVisible: false,
+      quickFilter: true,
+      quickFilterAllLabel: "كل الحالات",
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      exportLabels: ["نشطة", "معطلة"],
+      filterOptions: [
+        { value: true, label: "النشطة فقط" },
+        { value: false, label: "المعطلة فقط" },
+      ],
+    },
+  ];
+
+  function openUnitFormModal(existingUnit = null, { duplicateFrom = null } = {}) {
     const isEdit = Boolean(existingUnit);
+    const isDuplicate = Boolean(!isEdit && duplicateFrom);
+    const duplicateInfo = isDuplicate ? buildDuplicateDraft(duplicateFrom, unitColumns) : null;
+    const initialData = isEdit ? existingUnit : isDuplicate ? duplicateInfo.draft : null;
+    const uniqueOriginals = new Map(
+      (duplicateInfo?.skippedUnique || []).map((item) => [item.key, item.originalValue])
+    );
+
     let submitting = false;
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
+    const duplicateBanner = isDuplicate
+      ? el("div", {
+          className: "bulk-info-banner",
+          text: `نسخ من "${duplicateFrom.name} (${duplicateFrom.symbol})": تم نسخ البيانات المشتركة تلقائياً، وتفريغ الحقول الفريدة لتفادي التكرار.`,
+        })
+      : null;
+
     const nameInput = el("input", {
-      className: "input",
+      className: `input ${isDuplicate ? "input-needs-unique" : ""}`.trim(),
       type: "text",
-      placeholder: "مثال: كيلوجرام",
-      value: existingUnit?.name || "",
+      placeholder: isDuplicate
+        ? `أدخل اسماً جديداً (الأصل: ${uniqueOriginals.get("name") || ""})`
+        : "مثال: كيلوجرام",
+      value: initialData?.name || "",
       maxLength: 80,
       required: true,
     });
     const symbolInput = el("input", {
-      className: "input",
+      className: `input ${isDuplicate ? "input-needs-unique" : ""}`.trim(),
       type: "text",
-      placeholder: "مثال: كجم",
-      value: existingUnit?.symbol || "",
+      placeholder: isDuplicate
+        ? `أدخل رمزاً جديداً (الأصل: ${uniqueOriginals.get("symbol") || ""})`
+        : "مثال: كجم",
+      value: initialData?.symbol || "",
       maxLength: 20,
       required: true,
     });
-    const activeSwitch = createSwitchControl({
-      checked: existingUnit ? Boolean(existingUnit.is_active) : true,
-      label: "حالة التفعيل",
-      activeBadge: "نشطة",
-      inactiveBadge: "معطلة",
-      activeDescription: "الوحدة نشطة ومتاحة للاستخدام في الفواتير والمخازن",
-      inactiveDescription: "الوحدة معطلة وموقوفة مؤقتاً عن الاستخدام الجديد",
-    });
-    const isActiveCheckbox = activeSwitch.input;
+
+    if (isDuplicate) {
+      nameInput.addEventListener("input", () => {
+        nameInput.classList.toggle("input-needs-unique", !normalizeText(nameInput.value));
+      });
+      symbolInput.addEventListener("input", () => {
+        symbolInput.classList.toggle("input-needs-unique", !normalizeText(symbolInput.value));
+      });
+    }
+
     const notesInput = el("textarea", {
       className: "textarea",
       rows: 3,
       maxLength: 500,
       placeholder: "ملاحظات اختيارية حول استخدام الوحدة في المصنع والمخازن",
     });
-    notesInput.value = existingUnit?.notes || "";
+    notesInput.value = initialData?.notes || "";
+
+    const submitLabel = isEdit
+      ? "حفظ التعديلات"
+      : isDuplicate
+        ? "حفظ النسخة الجديدة"
+        : "إضافة الوحدة";
 
     const saveBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
-      text: isEdit ? "حفظ التعديلات" : "إضافة الوحدة",
+      text: submitLabel,
     });
 
     const form = el("form", {
@@ -102,7 +191,7 @@ export function createUnitsPage(container) {
         const payload = {
           name: nameInput.value,
           symbol: symbolInput.value,
-          is_active: isActiveCheckbox.checked,
+          is_active: isEdit ? Boolean(existingUnit.is_active) : true,
           notes: notesInput.value,
         };
 
@@ -124,7 +213,10 @@ export function createUnitsPage(container) {
             showToast("تم تحديث بيانات الوحدة بنجاح.", "success");
           } else {
             await unitsService.create(payload);
-            showToast("تمت إضافة الوحدة الجديدة بنجاح.", "success");
+            showToast(
+              isDuplicate ? "تم إنشاء نسخة جديدة من الوحدة بنجاح." : "تمت إضافة الوحدة الجديدة بنجاح.",
+              "success"
+            );
           }
           close();
           await loadUnits();
@@ -133,10 +225,11 @@ export function createUnitsPage(container) {
           errorBanner.hidden = false;
           submitting = false;
           saveBtn.disabled = false;
-          saveBtn.textContent = isEdit ? "حفظ التعديلات" : "إضافة الوحدة";
+          saveBtn.textContent = submitLabel;
         }
       },
     }, [
+      duplicateBanner ? el("div", { className: "form-field form-field--full" }, [duplicateBanner]) : null,
       el("div", { className: "form-field form-field--full" }, [errorBanner]),
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label" }, [
@@ -144,6 +237,9 @@ export function createUnitsPage(container) {
           el("span", { className: "form-required", text: "*" }),
         ]),
         nameInput,
+        isDuplicate && uniqueOriginals.get("name")
+          ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("name")}` })
+          : null,
       ]),
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label" }, [
@@ -151,9 +247,9 @@ export function createUnitsPage(container) {
           el("span", { className: "form-required", text: "*" }),
         ]),
         symbolInput,
-      ]),
-      el("div", { className: "form-field form-field--full" }, [
-        activeSwitch.element,
+        isDuplicate && uniqueOriginals.get("symbol")
+          ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("symbol")}` })
+          : null,
       ]),
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات" }),
@@ -164,7 +260,11 @@ export function createUnitsPage(container) {
     saveBtn.addEventListener("click", () => form.requestSubmit());
 
     const close = openModal({
-      title: isEdit ? `تعديل وحدة: ${existingUnit.name}` : "إضافة وحدة قياس جديدة",
+      title: isEdit
+        ? `تعديل وحدة: ${existingUnit.name}`
+        : isDuplicate
+          ? `نسخ وحدة: ${duplicateFrom.name}`
+          : "إضافة وحدة قياس جديدة",
       body: [form],
       footer: [
         el("button", {
@@ -264,66 +364,7 @@ export function createUnitsPage(container) {
     searchPlaceholder: "ابحث باسم الوحدة أو الرمز أو الملاحظة... (اضغط /)",
     searchInputId: "units-search-input",
     defaultSort: { key: "name", direction: "asc" },
-    columns: [
-      {
-        key: "name",
-        label: "اسم الوحدة",
-        type: "text",
-        required: true,
-        aliases: ["الاسم", "الوحدة", "name", "unit", "unit name", "title"],
-        sortable: true,
-        filterable: true,
-        searchable: true,
-        primary: true,
-        renderCell: (unit) => el("strong", { text: unit.name }),
-      },
-      {
-        key: "symbol",
-        label: "الرمز",
-        type: "text",
-        required: true,
-        aliases: ["الرمز المختصر", "اختصار", "كود", "symbol", "code", "abbr", "short"],
-        sortable: true,
-        filterable: true,
-        searchable: true,
-        headerChip: true,
-        renderCell: (unit) => el("span", { className: "unit-symbol-chip", text: unit.symbol }),
-      },
-      {
-        key: "notes",
-        label: "الملاحظات",
-        type: "text",
-        aliases: ["ملاحظات", "الوصف", "ملاحظة", "notes", "note", "description", "remarks"],
-        sortable: true,
-        filterable: true,
-        searchable: true,
-        detailFullWidth: true,
-        renderCell: (unit) =>
-          unit.notes
-            ? el("span", { className: "unit-notes-text", text: unit.notes })
-            : el("span", { className: "unit-notes-empty", text: "—" }),
-      },
-      {
-        key: "is_active",
-        label: "الحالة",
-        type: "boolean",
-        aliases: ["نشط", "نشطة", "مفعل", "active", "is_active", "status", "enabled"],
-        defaultValue: true,
-        hideInTable: true,
-        hideInCard: true,
-        detailVisible: false,
-        quickFilter: true,
-        quickFilterAllLabel: "كل الحالات",
-        sortable: true,
-        filterable: true,
-        searchable: false,
-        exportLabels: ["نشطة", "معطلة"],
-        filterOptions: [
-          { value: true, label: "النشطة فقط" },
-          { value: false, label: "المعطلة فقط" },
-        ],
-      },
-    ],
+    columns: unitColumns,
     isRowInactive: (unit) => !unit.is_active,
     detailTitle: (unit) => `بيانات الوحدة: ${unit.name}`,
     detailFields: (unit) => [
@@ -339,6 +380,12 @@ export function createUnitsPage(container) {
         label: "تعديل البيانات",
         icon: "edit",
         onSelect: () => openUnitFormModal(unit),
+      },
+      {
+        id: "duplicate",
+        label: "نسخ إلى سجل جديد",
+        icon: "copy",
+        onSelect: () => openUnitFormModal(null, { duplicateFrom: unit }),
       },
       {
         id: "toggle",
@@ -361,11 +408,16 @@ export function createUnitsPage(container) {
         title: isInactive ? "وحدة معطلة — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
       }, [
         el("div", { className: "data-card-head" }, [
-          el("div", { className: "data-card-title-row" }, [
+          el("div", { className: "data-card-head-main" }, [
             cardCheckbox,
-            el("strong", { className: "data-card-title", text: unit.name }),
-            el("span", { className: "unit-symbol-chip", text: unit.symbol }),
-            isInactive ? el("span", { className: "unit-inactive-tag", text: "معطلة" }) : null,
+            el("div", { className: "data-card-title-block" }, [
+              el("div", { className: "data-card-title-row" }, [
+                el("strong", { className: "data-card-title", text: unit.name }),
+              ]),
+              el("div", { className: "data-card-chips" }, [
+                el("span", { className: "unit-symbol-chip", text: unit.symbol }),
+              ]),
+            ]),
           ]),
           el("div", { className: "data-card-menu" }, [actionMenuButton]),
         ]),
@@ -373,6 +425,18 @@ export function createUnitsPage(container) {
           unit.notes
             ? el("p", { className: "unit-notes", text: unit.notes })
             : el("p", { className: "unit-notes unit-notes--empty", text: "لا توجد ملاحظات مسجلة" }),
+        ]),
+        el("div", { className: "data-card-footer" }, [
+          el("span", {
+            className: `card-status-pill ${isInactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
+          }, [
+            el("span", { className: "card-status-dot", "aria-hidden": "true" }),
+            el("span", { text: isInactive ? "معطلة" : "نشطة" }),
+          ]),
+          el("span", { className: "data-card-details-hint" }, [
+            el("span", { text: "التفاصيل" }),
+            createIcon("chevronLeft", { size: 13 }),
+          ]),
         ]),
       ]),
     selectable: true,
