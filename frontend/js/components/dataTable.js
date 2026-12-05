@@ -1961,7 +1961,7 @@ export function createDataTable(config) {
                 ? el("div", { className: "data-card-chips" }, [
                     typeof chipCol.renderCell === "function"
                       ? chipCol.renderCell(row)
-                      : el("span", { className: "unit-symbol-chip", text: String(row?.[chipCol.key] ?? "") }),
+                      : el("span", { className: "header-chip", text: String(row?.[chipCol.key] ?? "") }),
                   ])
                 : null,
             ]),

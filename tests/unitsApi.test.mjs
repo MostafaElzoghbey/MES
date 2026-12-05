@@ -72,36 +72,35 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 12);
 
-  const kg = listJson.items.find((u) => u.symbol === "كجم");
+  const kg = listJson.items.find((u) => u.name === "كيلوجرام");
   assert.ok(kg, "Seeded kg unit should exist");
   assert.equal(kg.name, "كيلوجرام");
   assert.equal(kg.is_active, true);
   for (const col of REMOVED_COLUMNS) {
     assert.equal(col in kg, false, `Column ${col} should be removed from units`);
   }
+  assert.equal("symbol" in kg, false, "Column symbol should be removed from units");
 
-  // 3. Reject empty name or symbol and duplicate name/symbol
+  // 3. Reject empty name and duplicate name
   const emptyNameRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       name: "   ",
-      symbol: "رمز",
       is_active: true,
     }),
   });
   assert.equal(emptyNameRes.status, 400);
 
-  const dupSymbolRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  const dupNameRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "وحدة جديدة",
-      symbol: "كجم",
+      name: "كيلوجرام",
       is_active: true,
     }),
   });
-  assert.equal(dupSymbolRes.status, 400);
+  assert.equal(dupNameRes.status, 400);
 
   // 4. Create, update, and delete a unit
   const createRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
@@ -109,7 +108,6 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       name: "  شيكارة   50 كجم ",
-      symbol: " شيكارة50 ",
       is_active: true,
       notes: "  تعبئة الدقيق   والأسمنت ",
     }),
@@ -117,7 +115,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(createRes.status, 200);
   const created = await createRes.json();
   assert.equal(created.name, "شيكارة 50 كجم");
-  assert.equal(created.symbol, "شيكارة50");
+  assert.equal("symbol" in created, false, "Column symbol should be removed from units");
   assert.equal(created.notes, "تعبئة الدقيق والأسمنت");
   assert.equal(created.is_active, true);
 

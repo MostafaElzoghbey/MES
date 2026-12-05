@@ -8,7 +8,8 @@
 
 ## المرحلة الحالية
 - **جدول `units` (وحدات القياس)** في الخلفية (`PocketBase` مع Migrations + Validation Hooks + بيانات تأسيسية عملية).
-- **شاشة وحدات القياس** في الواجهة الأمامية (`Pure JavaScript ES Modules` + `HTML/CSS` عربي بالكامل `RTL`).
+- **جدول `itemsSets` (فئات الأصناف)** في الخلفية بنفس النمط: Migration + بيانات تأسيسية + Validation Hook.
+- **شاشتا وحدات القياس وفئات الأصناف** في الواجهة الأمامية (`Pure JavaScript ES Modules` + `HTML/CSS` عربي بالكامل `RTL`) مع التنقل بينهما من القائمة الجانبية.
 
 ## التشغيل المحلي
 ```bash

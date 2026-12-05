@@ -67,19 +67,6 @@ export function createUnitsPage(container) {
       renderCell: (unit) => el("strong", { text: unit.name }),
     },
     {
-      key: "symbol",
-      label: "الرمز",
-      type: "text",
-      required: true,
-      unique: true,
-      aliases: ["الرمز المختصر", "اختصار", "كود", "symbol", "code", "abbr", "short"],
-      sortable: true,
-      filterable: true,
-      searchable: true,
-      headerChip: true,
-      renderCell: (unit) => el("span", { className: "unit-symbol-chip", text: unit.symbol }),
-    },
-    {
       key: "notes",
       label: "الملاحظات",
       type: "text",
@@ -131,7 +118,7 @@ export function createUnitsPage(container) {
     const duplicateBanner = isDuplicate
       ? el("div", {
           className: "bulk-info-banner",
-          text: `نسخ من "${duplicateFrom.name} (${duplicateFrom.symbol})": تم نسخ البيانات المشتركة تلقائياً، وتفريغ الحقول الفريدة لتفادي التكرار.`,
+          text: `نسخ من "${duplicateFrom.name}": تم نسخ البيانات المشتركة تلقائياً، وتفريغ الحقول الفريدة لتفادي التكرار.`,
         })
       : null;
 
@@ -145,23 +132,9 @@ export function createUnitsPage(container) {
       maxLength: 80,
       required: true,
     });
-    const symbolInput = el("input", {
-      className: `input ${isDuplicate ? "input-needs-unique" : ""}`.trim(),
-      type: "text",
-      placeholder: isDuplicate
-        ? `أدخل رمزاً جديداً (الأصل: ${uniqueOriginals.get("symbol") || ""})`
-        : "مثال: كجم",
-      value: initialData?.symbol || "",
-      maxLength: 20,
-      required: true,
-    });
-
     if (isDuplicate) {
       nameInput.addEventListener("input", () => {
         nameInput.classList.toggle("input-needs-unique", !normalizeText(nameInput.value));
-      });
-      symbolInput.addEventListener("input", () => {
-        symbolInput.classList.toggle("input-needs-unique", !normalizeText(symbolInput.value));
       });
     }
 
@@ -213,7 +186,6 @@ export function createUnitsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          symbol: symbolInput.value,
           is_active: isEdit ? Boolean(existingUnit.is_active) : true,
           notes: notesInput.value,
         };
@@ -249,7 +221,6 @@ export function createUnitsPage(container) {
               if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
               saveBtn.textContent = submitLabel;
               nameInput.value = "";
-              symbolInput.value = "";
               nameInput.focus({ preventScroll: true });
               await loadUnits();
               return;
@@ -278,16 +249,6 @@ export function createUnitsPage(container) {
         nameInput,
         isDuplicate && uniqueOriginals.get("name")
           ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("name")}` })
-          : null,
-      ]),
-      el("div", { className: "form-field" }, [
-        el("label", { className: "form-label" }, [
-          "الرمز المختصر",
-          el("span", { className: "form-required", text: "*" }),
-        ]),
-        symbolInput,
-        isDuplicate && uniqueOriginals.get("symbol")
-          ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("symbol")}` })
           : null,
       ]),
       el("div", { className: "form-field form-field--full" }, [
@@ -348,7 +309,7 @@ export function createUnitsPage(container) {
   async function handleDeleteUnit(unit) {
     const confirmed = await confirmDialog({
       title: "تأكيد حذف الوحدة",
-      message: `هل أنت متأكد من حذف وحدة "${unit.name} (${unit.symbol})" نهائياً؟`,
+      message: `هل أنت متأكد من حذف وحدة "${unit.name}" نهائياً؟`,
       confirmText: "نعم، احذف الوحدة",
       cancelText: "تراجع",
       danger: true,
@@ -413,7 +374,7 @@ export function createUnitsPage(container) {
     title: "دليل وحدات القياس المعتمدة",
     icon: "scale",
     itemLabel: "وحدة مسجلة",
-    searchPlaceholder: "ابحث باسم الوحدة أو الرمز أو الملاحظة... (اضغط /)",
+    searchPlaceholder: "ابحث باسم الوحدة أو الملاحظة... (اضغط /)",
     searchInputId: "units-search-input",
     defaultSort: { key: "name", direction: "asc" },
     columns: unitColumns,
@@ -421,7 +382,6 @@ export function createUnitsPage(container) {
     detailTitle: (unit) => `بيانات الوحدة: ${unit.name}`,
     detailFields: (unit) => [
       { label: "اسم الوحدة", value: el("strong", { text: unit.name }) },
-      { label: "الرمز المختصر", value: el("span", { className: "unit-symbol-chip", text: unit.symbol }) },
       { label: "الملاحظات", value: unit.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(unit.created) },
       { label: "آخر تحديث", value: formatDateTime(unit.updated) },
@@ -466,9 +426,6 @@ export function createUnitsPage(container) {
               el("div", { className: "data-card-title-row" }, [
                 el("strong", { className: "data-card-title", text: unit.name }),
               ]),
-              el("div", { className: "data-card-chips" }, [
-                el("span", { className: "unit-symbol-chip", text: unit.symbol }),
-              ]),
             ]),
           ]),
           el("div", { className: "data-card-menu" }, [actionMenuButton]),
@@ -500,7 +457,6 @@ export function createUnitsPage(container) {
     bulkEdit: {
       fields: [
         { key: "name", label: "اسم الوحدة", type: "text", unique: true, maxLength: 80 },
-        { key: "symbol", label: "الرمز المختصر", type: "text", unique: true, maxLength: 20 },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
         {
           key: "is_active",
@@ -526,7 +482,6 @@ export function createUnitsPage(container) {
           try {
             await unitsService.update(unit.id, {
               name: "name" in patch ? patch.name : unit.name,
-              symbol: "symbol" in patch ? patch.symbol : unit.symbol,
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(unit.is_active),
               notes: "notes" in patch ? patch.notes : (unit.notes || ""),
             });
@@ -571,17 +526,12 @@ export function createUnitsPage(container) {
       sheetName: "وحدات القياس",
       importTitle: "استيراد وحدات القياس من Excel",
       templateRows: [
-        { name: "شيكارة 50 كجم", symbol: "شيكارة", notes: "لتعبئة الدقيق والأسمنت", is_active: true },
-        { name: "بالتة خشب", symbol: "بالتة", notes: "وحدة تجميع للتحميل", is_active: true },
+        { name: "شيكارة 50 كجم", notes: "لتعبئة الدقيق والأسمنت", is_active: true },
+        { name: "بالتة خشب", notes: "وحدة تجميع للتحميل", is_active: true },
       ],
       findExisting: (record, list) => {
         const nameNorm = normalizeText(record.name);
-        const symNorm = normalizeText(record.symbol);
-        return list.find(
-          (u) =>
-            (nameNorm && normalizeText(u.name) === nameNorm) ||
-            (symNorm && normalizeText(u.symbol) === symNorm)
-        );
+        return list.find((u) => nameNorm && normalizeText(u.name) === nameNorm);
       },
       validateRecord: (record, list, editingId) => validateUnitPayload(record, list, editingId),
       onCreateRow: (record) => unitsService.create(record),
@@ -592,7 +542,6 @@ export function createUnitsPage(container) {
       gridTitle: "إدخال سريع متعدد — وحدات القياس",
       fields: [
         { key: "name", label: "اسم الوحدة", type: "text", required: true, unique: true, maxLength: 80, placeholder: "مثال: كيلوجرام" },
-        { key: "symbol", label: "الرمز", type: "text", required: true, unique: true, maxLength: 20, placeholder: "مثال: كجم" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       validate: (record, allRows) => validateUnitPayload(record, allRows, null),
@@ -646,6 +595,9 @@ export function createUnitsPage(container) {
     mount() {
       ensureSlots();
       loadUnits();
+    },
+    destroy() {
+      dataTable.destroy();
     },
   };
 }

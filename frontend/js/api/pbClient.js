@@ -6,7 +6,6 @@ import { APP_CONFIG } from "../config.js";
 
 const FIELD_LABELS_AR = {
   name: "اسم الوحدة",
-  symbol: "رمز الوحدة",
   is_active: "الحالة",
   notes: "الملاحظات",
 };

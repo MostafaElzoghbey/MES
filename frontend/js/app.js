@@ -4,6 +4,7 @@ import { renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
+import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
@@ -11,6 +12,19 @@ import { shortcutManager } from "./utils/shortcuts.js";
 
 const SIDEBAR_STORAGE_KEY = "mes_sidebar_collapsed";
 const MOBILE_BREAKPOINT = 980;
+
+const ROUTES = {
+  units: {
+    title: "وحدات القياس",
+    subtitle: "إدارة وتعريف وحدات القياس المعتمدة للمواد الخام والمنتجات في النظام",
+    createPage: createUnitsPage,
+  },
+  "item-sets": {
+    title: "فئات الأصناف",
+    subtitle: "إدارة وتعريف فئات الأصناف والخامات المعتمدة في دليل النظام",
+    createPage: createItemsSetsPage,
+  },
+};
 
 function readDesktopSidebarCollapsed() {
   try {
@@ -160,9 +174,29 @@ async function bootstrap() {
 
   const sidebarEl = document.getElementById("sidebar");
   const mainEl = document.getElementById("main-content");
+  const pageTitleEl = document.getElementById("page-title");
+  const pageSubtitleEl = document.getElementById("page-subtitle");
   const themeSlotEl = document.getElementById("theme-switcher-slot");
   const shortcutsBtn = document.getElementById("shortcuts-help-btn");
   const { closeSidebar, toggleSidebar } = initSidebarToggle();
+
+  let activeRoute = null;
+  let activePage = null;
+
+  function mountRoute(routeId) {
+    const route = ROUTES[routeId] ? routeId : "units";
+    if (activePage && typeof activePage.destroy === "function") {
+      activePage.destroy();
+    }
+    clearChildren(mainEl);
+    const { title, subtitle, createPage } = ROUTES[route];
+    if (pageTitleEl) pageTitleEl.textContent = title;
+    if (pageSubtitleEl) pageSubtitleEl.textContent = subtitle;
+    document.title = `نظام إدارة التصنيع الذكي | ${title}`;
+    activeRoute = route;
+    activePage = createPage(mainEl);
+    return activePage;
+  }
 
   const themeSwitcher = mountThemeSwitcher(themeSlotEl, {
     onThemeChange: (theme) => {
@@ -202,17 +236,21 @@ async function bootstrap() {
     handler: () => themeSwitcher.toggle(),
   });
 
-  renderSidebar(sidebarEl, {
-    activeRoute: "units",
-    onNavigate: () => {
-      closeSidebar({ onlyMobile: true });
-    },
-    onClose: () => {
-      closeSidebar();
-    },
-  });
-
-  const unitsPage = createUnitsPage(mainEl);
+  function renderNav() {
+    renderSidebar(sidebarEl, {
+      activeRoute,
+      onNavigate: (routeId) => {
+        closeSidebar({ onlyMobile: true });
+        if (routeId !== activeRoute) {
+          mountRoute(routeId).mount();
+          renderNav();
+        }
+      },
+      onClose: () => {
+        closeSidebar();
+      },
+    });
+  }
 
   const topbarEl = document.getElementById("topbar");
   if (topbarEl) {
@@ -231,7 +269,8 @@ async function bootstrap() {
   }
 
   await resolveBackendHealth();
-  unitsPage.mount();
+  mountRoute("units").mount();
+  renderNav();
 }
 
 if (document.readyState === "loading") {

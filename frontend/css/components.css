@@ -1121,7 +1121,7 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
   font-weight: 700;
 }
 
-.unit-symbol-chip {
+.header-chip {
   font-size: 0.76rem;
   font-weight: 700;
   padding: 0.14rem 0.52rem;
@@ -1152,6 +1152,29 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 }
 
 .unit-notes-empty {
+  color: var(--color-text-muted);
+}
+
+.item-set-notes {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.item-set-notes--empty {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.item-set-notes-text {
+  display: block;
+  max-width: 440px;
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.item-set-notes-empty {
   color: var(--color-text-muted);
 }
 
