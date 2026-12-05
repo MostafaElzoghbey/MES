@@ -283,6 +283,26 @@ export function openQuickEntryGridModal({
           } else if (e.key === "ArrowUp" && rowIdx > 0) {
             e.preventDefault();
             focusCell(rowIdx - 1, colIdx);
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            const isRtl = getComputedStyle(inputEl).direction === "rtl";
+            const delta = e.key === "ArrowLeft" ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1);
+            const nextCol = colIdx + delta;
+            if (nextCol < 0 || nextCol >= fields.length) return;
+
+            if (inputEl.tagName === "INPUT" && inputEl.type === "text") {
+              const len = inputEl.value.length;
+              const start = inputEl.selectionStart ?? 0;
+              const end = inputEl.selectionEnd ?? 0;
+              const allSelected = len > 0 && start === 0 && end === len;
+              const atStart = start === 0 && end === 0;
+              const atEnd = start === len && end === len;
+              const movingForward = delta > 0;
+              if (!allSelected && !(movingForward ? atEnd : atStart)) {
+                return;
+              }
+            }
+            e.preventDefault();
+            focusCell(rowIdx, nextCol);
           } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
             if (colIdx < fields.length - 1) {
