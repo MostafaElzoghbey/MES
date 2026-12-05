@@ -2432,3 +2432,492 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* -------------------------------------------------------------------------- */
+/* Tooltip System & Keyboard Shortcut Badges                                  */
+/* -------------------------------------------------------------------------- */
+
+.mes-tooltip {
+  position: fixed;
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, calc(100vw - 20px));
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-toast-bg);
+  color: var(--color-toast-fg);
+  border: 1px solid var(--color-toast-border);
+  box-shadow: var(--shadow-md);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px) scale(0.97);
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+
+.mes-tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.mes-tooltip-text {
+  white-space: normal;
+}
+
+.mes-tooltip-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mes-tooltip-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.mes-tooltip-kbd-sep {
+  font-size: 0.68rem;
+  opacity: 0.7;
+}
+
+/* Keyboard Shortcut Keycaps (Cheat Sheet & UI) */
+.kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: 0 1px 0 var(--color-border-strong);
+  color: var(--color-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.kbd-sep {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+}
+
+/* Shortcuts Cheat Sheet Modal */
+.shortcuts-search-wrap {
+  position: relative;
+  margin: var(--space-3) 0;
+}
+
+.shortcuts-search-wrap .input {
+  padding-inline-start: 36px;
+}
+
+.shortcuts-search-icon {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.shortcuts-cheat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: var(--space-3);
+  max-height: 56vh;
+  overflow-y: auto;
+  padding-inline-end: 2px;
+}
+
+.shortcuts-group-card {
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+
+.shortcuts-group-title {
+  margin: 0 0 var(--space-2) 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--color-primary-text);
+}
+
+.shortcuts-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--color-border);
+}
+
+.shortcut-row:last-child {
+  border-bottom: none;
+}
+
+.shortcut-row-label {
+  font-size: 0.82rem;
+  color: var(--color-text);
+}
+
+.shortcut-row-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.shortcut-or {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+}
+
+/* Keyboard Row/Card Navigation Focus */
+.data-table tbody tr.is-kbd-focused td {
+  background: var(--color-primary-soft);
+}
+
+.data-table tbody tr.is-kbd-focused td:first-child {
+  box-shadow: inset -3px 0 0 var(--color-primary);
+}
+
+.data-card.is-kbd-focused {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
+}
+
+/* Wide Modal for Spreadsheet Batch Quick Entry */
+.modal-dialog--wide {
+  width: min(1040px, calc(100vw - 24px));
+  max-width: 1040px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* High-Speed Inline Quick-Entry Bar                                          */
+/* -------------------------------------------------------------------------- */
+
+.qe-toggle-btn.is-active {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  border-color: var(--color-primary);
+}
+
+.qe-inline-bar {
+  margin: var(--space-3) var(--space-4) 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  border: 1.5px dashed var(--color-primary);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.qe-inline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.qe-inline-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-primary-text);
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.qe-session-counter {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.qe-inline-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.qe-inline-fields {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.qe-inline-field {
+  flex: 1 1 180px;
+  min-width: 150px;
+}
+
+.qe-inline-input {
+  width: 100%;
+  height: 38px;
+}
+
+.qe-inline-submit {
+  height: 38px;
+  flex-shrink: 0;
+}
+
+.qe-inline-error {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-danger-text);
+  background: var(--color-danger-soft);
+  border: 1px solid var(--color-danger-border);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Batch Spreadsheet Quick-Entry Grid Modal                                   */
+/* -------------------------------------------------------------------------- */
+
+.qe-tip-banner {
+  margin-bottom: var(--space-3);
+}
+
+.qe-grid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.qe-grid-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.qe-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-full);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.qe-stat-pill--ready {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.qe-stat-pill--error {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.qe-grid-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.qe-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: var(--space-2);
+}
+
+.qe-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+}
+
+.qe-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--color-primary-gradient);
+  transition: width 120ms ease;
+}
+
+.qe-progress-text {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+  font-weight: 600;
+}
+
+.qe-grid-scroll {
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.qe-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.qe-grid-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--color-surface-muted);
+  border-bottom: 1px solid var(--color-border-strong);
+  border-inline-end: 1px solid var(--color-border);
+  padding: 8px 10px;
+  text-align: start;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.qe-grid-table tbody td {
+  border-bottom: 1px solid var(--color-border);
+  border-inline-end: 1px solid var(--color-border);
+  padding: 0;
+  vertical-align: middle;
+}
+
+.qe-col-num {
+  width: 44px;
+  text-align: center !important;
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  padding: 0 6px !important;
+  background: var(--color-surface-muted);
+}
+
+.qe-cell-td {
+  min-width: 140px;
+}
+
+.qe-cell-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 0.86rem;
+  outline: none;
+}
+
+.qe-cell-input:focus {
+  background: var(--color-primary-soft);
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+
+.qe-row--invalid td {
+  background: rgba(220, 38, 38, 0.05);
+}
+
+.qe-row--valid .qe-col-num {
+  color: var(--color-success);
+  font-weight: 700;
+}
+
+.qe-row-status {
+  width: 68px;
+  text-align: center !important;
+  padding: 0 6px !important;
+}
+
+.qe-row-error-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: help;
+}
+
+.qe-row-ok-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-success);
+}
+
+.qe-row-empty-dot {
+  color: var(--color-text-muted);
+}
+
+.qe-col-remove {
+  width: 38px;
+  text-align: center !important;
+  padding: 0 4px !important;
+}
+
+.qe-row-del-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+@media (max-width: 640px) {
+  .qe-inline-bar {
+    margin: var(--space-2) var(--space-3) 0;
+  }
+
+  .qe-inline-submit {
+    width: 100%;
+  }
+}

@@ -1,6 +1,7 @@
 import { clearChildren, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { THEMES, applyTheme, getStoredThemeId, getThemeById } from "../services/themeService.js";
+import { setTooltip } from "./tooltip.js";
 
 /**
  * مكون اختيار الثيم في الشريط العلوي (قائمة منبثقة على سطح المكتب ولوحة سفلية على الجوال).
@@ -151,6 +152,14 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
       })
     );
 
+    const closeThemeBtn = el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-icon",
+          "aria-label": "إغلاق قائمة الثيمات",
+          onClick: () => closePopover({ restoreFocus: true }),
+        }, [createIcon("close", { size: 16 })]);
+    setTooltip(closeThemeBtn, "إغلاق قائمة الثيمات", "Escape");
+
     popoverEl = el("div", {
       className: "theme-popover",
       role: "dialog",
@@ -162,12 +171,7 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
           el("div", { className: "theme-popover-title", text: "مظهر النظام (الثيمات)" }),
           el("div", { className: "theme-popover-sub", text: "اختر المظهر المناسب لبيئة العمل" }),
         ]),
-        el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-icon",
-          "aria-label": "إغلاق قائمة الثيمات",
-          onClick: () => closePopover({ restoreFocus: true }),
-        }, [createIcon("close", { size: 16 })]),
+        closeThemeBtn,
       ]),
       optionsList,
     ]);
@@ -194,7 +198,6 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
       className: "theme-trigger",
       "aria-haspopup": "dialog",
       "aria-expanded": String(isOpen),
-      title: `المظهر الحالي: ${activeTheme.name}`,
       "aria-label": `تغيير مظهر النظام (الحالي: ${activeTheme.name})`,
       onClick: openPopover,
     }, [
@@ -203,6 +206,7 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
       el("span", { className: "theme-trigger-label", text: activeTheme.name }),
       el("span", { className: "theme-trigger-chevron" }, [createIcon("chevronDown", { size: 14 })]),
     ]);
+    setTooltip(triggerBtn, `تغيير المظهر (الحالي: ${activeTheme.name})`, "T");
 
     wrapper.appendChild(triggerBtn);
     clearChildren(container);
@@ -213,6 +217,7 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
 
   return {
     getCurrentTheme: () => getThemeById(currentThemeId),
+    toggle: openPopover,
     destroy: closePopover,
   };
 }

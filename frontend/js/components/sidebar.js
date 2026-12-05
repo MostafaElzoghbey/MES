@@ -1,6 +1,7 @@
 import { APP_CONFIG } from "../config.js";
 import { clearChildren, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
+import { setTooltip } from "./tooltip.js";
 
 const NAV_SECTIONS = [
   {
@@ -32,7 +33,17 @@ const NAV_SECTIONS = [
 export function renderSidebar(container, { activeRoute = "units", onNavigate, onClose } = {}) {
   clearChildren(container);
 
-  const brand = el("div", { className: "sidebar-brand" }, [
+    const closeBtn = el("button", {
+      type: "button",
+      className: "btn btn-icon sidebar-close-btn",
+      "aria-label": "إغلاق القائمة الجانبية",
+      onClick: () => {
+        if (typeof onClose === "function") onClose();
+      },
+    }, [createIcon("close", { size: 17 })]);
+    setTooltip(closeBtn, "إخفاء القائمة الجانبية", "B");
+
+    const brand = el("div", { className: "sidebar-brand" }, [
     el("div", { className: "sidebar-brand-main" }, [
       el("div", { className: "brand-mark" }, [createIcon("cog", { size: 22 })]),
       el("div", {}, [
@@ -40,22 +51,16 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate, on
         el("div", { className: "brand-subtitle", text: APP_CONFIG.appSubtitle }),
       ]),
     ]),
-    el("button", {
-      type: "button",
-      className: "btn btn-icon sidebar-close-btn",
-      "aria-label": "إغلاق القائمة الجانبية",
-      title: "إخفاء القائمة الجانبية",
-      onClick: () => {
-        if (typeof onClose === "function") onClose();
-      },
-    }, [createIcon("close", { size: 17 })]),
+    closeBtn,
   ]);
 
   const nav = el("nav", { className: "sidebar-nav" });
 
+  let navIdx = 0;
   for (const section of NAV_SECTIONS) {
     const list = el("ul", { className: "nav-list" });
     for (const item of section.items) {
+      navIdx += 1;
       const isLive = item.status === "live";
       const isActive = item.id === activeRoute;
 
@@ -63,7 +68,6 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate, on
         type: "button",
         className: `nav-item-btn ${isActive ? "is-active" : ""}`,
         disabled: !isLive,
-        title: isLive ? item.label : "سيتم بناؤها في المرحلة القادمة",
         onClick: () => {
           if (isLive && typeof onNavigate === "function") {
             onNavigate(item.id);
@@ -79,6 +83,11 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate, on
           text: isLive ? "مفعّل" : "قريباً",
         }),
       ]);
+      setTooltip(
+        btn,
+        isLive ? `الانتقال إلى ${item.label}` : `${item.label} (سيتم بناؤها في المرحلة القادمة)`,
+        isLive && navIdx <= 9 ? `Alt+${navIdx}` : null
+      );
 
       list.appendChild(el("li", {}, [btn]));
     }

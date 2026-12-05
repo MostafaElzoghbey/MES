@@ -2,6 +2,12 @@ import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatNumber } from "../utils/format.js";
 import {
+  buildQuickEntryDefaults,
+  coerceQuickEntryValue,
+  deriveQuickEntryFields,
+} from "../utils/quickEntryEngine.js";
+import { shortcutManager } from "../utils/shortcuts.js";
+import {
   formatFilterChipLabel,
   getBulkMatchingFields,
   getDefaultOperator,
@@ -16,6 +22,8 @@ import { buildCsvText, buildXlsxBytes, triggerFileDownload } from "../utils/exce
 import { closeActiveActionMenu, createActionMenuTrigger } from "./actionMenu.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
+import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
+import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
 
 /**
@@ -112,6 +120,7 @@ export function createDataTable(config) {
     onBulkDelete = null,
     pagination = { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50, 100] },
     excel = null,
+    quickEntry = null,
     primaryAction = null,
     onRefresh = null,
     toolbarActions = [],
@@ -149,7 +158,17 @@ export function createDataTable(config) {
     page: 1,
     pageSize: initialPageSize,
     selectedIds: new Set(),
+    focusedRowId: null,
+    quickEntryOpen: false,
+    quickEntryCarryOver: true,
+    quickEntryAddedCount: 0,
+    quickEntryLastRecord: null,
   };
+
+  const quickEntryFields = quickEntry && typeof quickEntry.onCreateRow === "function"
+    ? deriveQuickEntryFields(columns, quickEntry.fields)
+    : [];
+  const quickEntryEnabled = quickEntryFields.length > 0;
 
   const visibleTableColumns = columns.filter((c) => !c.hideInTable);
   const filterableColumns = columns.filter((c) => c.filterable !== false);
@@ -172,9 +191,13 @@ export function createDataTable(config) {
   let cardsViewBtn = null;
   let activeFiltersSlot = null;
   let bulkBarSlot = null;
+  let quickEntrySlot = null;
   let bodySlot = null;
   let paginationSlot = null;
+  let quickEntryBtnEl = null;
+  let refreshBtnEl = null;
   const quickSelectMap = new Map();
+  const shortcutCleanups = [];
 
   let activeFilterPopoverCleanup = null;
 
@@ -1178,6 +1201,225 @@ export function createDataTable(config) {
   }
 
   /* ------------------------------------------------------------------------ */
+  /* High-Speed Inline Quick-Entry Bar & Multi-Row Grid                       */
+  /* ------------------------------------------------------------------------ */
+
+  function openBatchQuickEntryGrid() {
+    if (!quickEntryEnabled) return;
+    openQuickEntryGridModal({
+      title: quickEntry.gridTitle || `إدخال سريع متعدد — ${title || "البيانات"}`,
+      fields: quickEntryFields,
+      existingRows: state.rows,
+      validateRecord: quickEntry.validate || null,
+      onCreateRow: quickEntry.onCreateRow,
+      onComplete: quickEntry.onComplete || onRefresh || null,
+    });
+  }
+
+  function toggleQuickEntryBar(forceState = null) {
+    if (!quickEntryEnabled) return;
+    const next = typeof forceState === "boolean" ? forceState : !state.quickEntryOpen;
+    state.quickEntryOpen = next;
+    syncToolbarControls();
+    renderQuickEntryBar({ focusFirst: next });
+  }
+
+  function renderQuickEntryBar({ focusFirst = false } = {}) {
+    if (!quickEntrySlot) return;
+    clearChildren(quickEntrySlot);
+
+    if (!quickEntryEnabled || !state.quickEntryOpen) {
+      quickEntrySlot.hidden = true;
+      return;
+    }
+
+    quickEntrySlot.hidden = false;
+    const draft = buildQuickEntryDefaults(quickEntryFields, state.quickEntryLastRecord, {
+      carryOver: state.quickEntryCarryOver,
+    });
+    const errorEl = el("div", { className: "qe-inline-error", hidden: true });
+    const inputNodes = [];
+    let submitting = false;
+
+    const counterBadge = el("span", {
+      className: "qe-session-counter ltr-num",
+      hidden: state.quickEntryAddedCount === 0,
+      text: `+${formatNumber(state.quickEntryAddedCount, 0)}`,
+    });
+    setTooltip(counterBadge, "عدد السجلات المضافة في هذه الجلسة");
+
+    const carryToggleBtn = el("button", {
+      type: "button",
+      className: `btn btn-sm ${state.quickEntryCarryOver ? "btn-primary" : "btn-secondary"} qe-carry-btn`,
+      "aria-pressed": String(state.quickEntryCarryOver),
+      onClick: () => {
+        state.quickEntryCarryOver = !state.quickEntryCarryOver;
+        carryToggleBtn.className = `btn btn-sm ${state.quickEntryCarryOver ? "btn-primary" : "btn-secondary"} qe-carry-btn`;
+        carryToggleBtn.setAttribute("aria-pressed", String(state.quickEntryCarryOver));
+      },
+    }, [createIcon("copy", { size: 13 }), el("span", { text: "تكرار المشترك" })]);
+    setTooltip(carryToggleBtn, "الاحتفاظ بالقيم غير الفريدة (مثل الملاحظات) للسطر التالي", "Alt+D");
+
+    const gridBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      onClick: openBatchQuickEntryGrid,
+    }, [createIcon("table", { size: 13 }), el("span", { text: "جدول متعدد / لصق Excel" })]);
+    setTooltip(gridBtn, "فتح جدول الإدخال الجماعي ولصق مئات السطور من Excel", "Shift+Q");
+
+    const closeBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-icon btn-sm",
+      "aria-label": "إغلاق شريط الإدخال السريع",
+      onClick: () => toggleQuickEntryBar(false),
+    }, [createIcon("close", { size: 15 })]);
+    setTooltip(closeBtn, "إغلاق شريط الإدخال السريع", "Q");
+
+    const submitBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary btn-sm qe-inline-submit",
+    }, [createIcon("plus", { size: 14 }), el("span", { text: "حفظ وإضافة آخر" })]);
+    setTooltip(submitBtn, "حفظ السطر والبقاء هنا لإدخال التالي فوراً", "Enter");
+
+    async function submitInlineRow() {
+      if (submitting) return;
+      const record = {};
+      for (const field of quickEntryFields) {
+        record[field.key] = coerceQuickEntryValue(field, draft[field.key]);
+      }
+      if (!("is_active" in record)) record.is_active = true;
+
+      if (typeof quickEntry.validate === "function") {
+        const err = quickEntry.validate(record, state.rows, null);
+        if (err) {
+          errorEl.textContent = err;
+          errorEl.hidden = false;
+          return;
+        }
+      }
+
+      errorEl.hidden = true;
+      submitting = true;
+      submitBtn.disabled = true;
+
+      try {
+        const created = await quickEntry.onCreateRow(record);
+        state.quickEntryAddedCount += 1;
+        state.quickEntryLastRecord = record;
+        if (created && typeof created === "object") {
+          state.rows = [created, ...state.rows];
+        }
+        if (typeof quickEntry.onComplete === "function") {
+          await quickEntry.onComplete({ inline: true, created });
+        } else {
+          renderDataViews();
+        }
+        renderQuickEntryBar({ focusFirst: true });
+      } catch (err) {
+        errorEl.textContent = err?.message || "تعذر حفظ السجل.";
+        errorEl.hidden = false;
+        submitting = false;
+        submitBtn.disabled = false;
+      }
+    }
+
+    submitBtn.addEventListener("click", submitInlineRow);
+
+    quickEntryFields.forEach((field, idx) => {
+      let inputEl;
+      if (field.type === "enum" && Array.isArray(field.options)) {
+        inputEl = el("select", {
+          className: "select select-compact qe-inline-input",
+          "aria-label": field.label,
+        }, field.options.map((opt) =>
+          el("option", {
+            value: String(opt.value),
+            text: opt.label,
+            selected: String(opt.value) === String(draft[field.key]),
+          })
+        ));
+        inputEl.addEventListener("change", () => {
+          draft[field.key] = inputEl.value;
+        });
+      } else {
+        inputEl = el("input", {
+          type: field.type === "number" ? "number" : field.type === "date" ? "date" : "text",
+          step: field.type === "number" ? "any" : undefined,
+          maxLength: field.maxLength || undefined,
+          className: "input qe-inline-input",
+          placeholder: `${field.label}${field.required ? " *" : ""}`,
+          value: String(draft[field.key] ?? ""),
+          "aria-label": field.label,
+        });
+        inputEl.addEventListener("input", () => {
+          draft[field.key] = inputEl.value;
+          if (!errorEl.hidden) errorEl.hidden = true;
+        });
+      }
+
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          toggleQuickEntryBar(false);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          submitInlineRow();
+          return;
+        }
+        if (e.altKey && (e.code === "KeyD" || e.key.toLowerCase() === "d")) {
+          e.preventDefault();
+          carryToggleBtn.click();
+          return;
+        }
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (idx < quickEntryFields.length - 1) {
+            inputNodes[idx + 1]?.focus({ preventScroll: true });
+          } else {
+            submitInlineRow();
+          }
+        }
+      });
+
+      inputNodes.push(inputEl);
+    });
+
+    const bar = el("div", { className: "qe-inline-bar", role: "region", "aria-label": "شريط الإدخال السريع" }, [
+      el("div", { className: "qe-inline-header" }, [
+        el("div", { className: "qe-inline-title-group" }, [
+          createIcon("spark", { size: 15 }),
+          el("span", { className: "qe-inline-title", text: "إدخال سريع متواصل" }),
+          counterBadge,
+        ]),
+        el("div", { className: "qe-inline-header-actions" }, [
+          carryToggleBtn,
+          gridBtn,
+          closeBtn,
+        ]),
+      ]),
+      el("div", { className: "qe-inline-fields" }, [
+        ...inputNodes.map((inp, idx) =>
+          el("div", { className: `qe-inline-field ${quickEntryFields[idx].unique ? "qe-inline-field--unique" : ""}` }, [
+            inp,
+          ])
+        ),
+        submitBtn,
+      ]),
+      errorEl,
+    ]);
+
+    quickEntrySlot.appendChild(bar);
+
+    if (focusFirst && inputNodes[0]) {
+      requestAnimationFrame(() => {
+        inputNodes[0].focus({ preventScroll: true });
+      });
+    }
+  }
+
+  /* ------------------------------------------------------------------------ */
   /* Toolbar Sync & Bars                                                      */
   /* ------------------------------------------------------------------------ */
 
@@ -1194,7 +1436,10 @@ export function createDataTable(config) {
       const hasSort = Boolean(state.sort?.key);
       sortDirBtn.disabled = !hasSort;
       const isDesc = state.sort?.direction === "desc";
-      sortDirBtn.title = isDesc ? "الترتيب تنازلي — اضغط للتبديل إلى تصاعدي" : "الترتيب تصاعدي — اضغط للتبديل إلى تنازلي";
+      setTooltip(
+        sortDirBtn,
+        isDesc ? "الترتيب تنازلي — اضغط للتبديل إلى تصاعدي" : "الترتيب تصاعدي — اضغط للتبديل إلى تنازلي"
+      );
       clearChildren(sortDirBtn);
       sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
     }
@@ -1236,6 +1481,11 @@ export function createDataTable(config) {
     if (cardsColsSelect) {
       cardsColsSelect.hidden = state.viewMode !== "cards";
       cardsColsSelect.value = state.cardsPerRow;
+    }
+
+    if (quickEntryBtnEl) {
+      quickEntryBtnEl.classList.toggle("is-active", state.quickEntryOpen);
+      quickEntryBtnEl.setAttribute("aria-pressed", String(state.quickEntryOpen));
     }
   }
 
@@ -1336,24 +1586,32 @@ export function createDataTable(config) {
         ]),
         el("div", { className: "bulk-action-buttons" }, [
           bulkEdit
-            ? el("button", {
-                type: "button",
-                className: "btn btn-secondary btn-sm",
-                onClick: openBulkEditModal,
-              }, [
-                createIcon("edit", { size: 14 }),
-                el("span", { text: "تعديل المحدد" }),
-              ])
+            ? (() => {
+                const btn = el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  onClick: openBulkEditModal,
+                }, [
+                  createIcon("edit", { size: 14 }),
+                  el("span", { text: "تعديل المحدد" }),
+                ]);
+                setTooltip(btn, "تعديل الحقول المتطابقة للعناصر المحددة");
+                return btn;
+              })()
             : null,
           typeof onBulkDelete === "function"
-            ? el("button", {
-                type: "button",
-                className: "btn btn-danger btn-sm",
-                onClick: handleBulkDeleteClick,
-              }, [
-                createIcon("trash", { size: 14 }),
-                el("span", { text: "حذف المحدد" }),
-              ])
+            ? (() => {
+                const btn = el("button", {
+                  type: "button",
+                  className: "btn btn-danger btn-sm",
+                  onClick: handleBulkDeleteClick,
+                }, [
+                  createIcon("trash", { size: 14 }),
+                  el("span", { text: "حذف المحدد" }),
+                ]);
+                setTooltip(btn, "حذف جميع العناصر المحددة", "Delete");
+                return btn;
+              })()
             : null,
         ]),
       ])
@@ -1386,8 +1644,8 @@ export function createDataTable(config) {
       list: pageSizeListId,
       value: String(state.pageSize),
       "aria-label": "عدد الصفوف في الصفحة",
-      title: "أدخل أي عدد للصفوف في الصفحة (من 1 إلى 1000)",
     });
+    setTooltip(pageSizeInput, "أدخل أي عدد للصفوف في الصفحة (من 1 إلى 1000)");
 
     const applyPageSize = () => {
       const parsed = Math.floor(Number(pageSizeInput.value));
@@ -1419,20 +1677,36 @@ export function createDataTable(config) {
       pageSizeDatalist,
     ]);
 
-    const pageButtons = [
-      el("button", {
+    const prevPageBtn = el("button", {
         type: "button",
         className: "pagination-btn",
         disabled: pageInfo.page <= 1,
         "aria-label": "الصفحة السابقة",
-        title: "السابق",
         onClick: () => {
           if (state.page > 1) {
             state.page -= 1;
             renderDataViews();
           }
         },
-      }, [createIcon("chevronRight", { size: 15 })]),
+      }, [createIcon("chevronRight", { size: 15 })]);
+    setTooltip(prevPageBtn, "الصفحة السابقة", "PageUp");
+
+    const nextPageBtn = el("button", {
+        type: "button",
+        className: "pagination-btn",
+        disabled: pageInfo.page >= pageInfo.totalPages,
+        "aria-label": "الصفحة التالية",
+        onClick: () => {
+          if (state.page < pageInfo.totalPages) {
+            state.page += 1;
+            renderDataViews();
+          }
+        },
+      }, [createIcon("chevronLeft", { size: 15 })]);
+    setTooltip(nextPageBtn, "الصفحة التالية", "PageDown");
+
+    const pageButtons = [
+      prevPageBtn,
       ...range.map((token) => {
         if (token === "...") {
           return el("span", { className: "pagination-ellipsis", text: "…" });
@@ -1452,19 +1726,7 @@ export function createDataTable(config) {
           },
         });
       }),
-      el("button", {
-        type: "button",
-        className: "pagination-btn",
-        disabled: pageInfo.page >= pageInfo.totalPages,
-        "aria-label": "الصفحة التالية",
-        title: "التالي",
-        onClick: () => {
-          if (state.page < pageInfo.totalPages) {
-            state.page += 1;
-            renderDataViews();
-          }
-        },
-      }, [createIcon("chevronLeft", { size: 15 })]),
+      nextPageBtn,
     ];
 
     paginationSlot.appendChild(
@@ -1527,8 +1789,8 @@ export function createDataTable(config) {
         className: "table-checkbox",
         checked: allSelected,
         "aria-label": "تحديد كل العناصر في هذه الصفحة",
-        title: "تحديد / إلغاء تحديد الكل في الصفحة",
       });
+      setTooltip(headerCb, "تحديد / إلغاء تحديد الكل في الصفحة", "Ctrl+A");
       headerCb.indeterminate = someSelected;
       headerCb.addEventListener("change", () => {
         togglePageSelection(items, headerCb.checked);
@@ -1542,33 +1804,39 @@ export function createDataTable(config) {
       const isFiltered = isFilterSpecActive(col, state.filters[col.key]);
 
       const sortTrigger = col.sortable !== false
-        ? el("button", {
-            type: "button",
-            className: `th-sort-btn ${isSorted ? "is-sorted" : ""}`,
-            title: `ترتيب حسب ${col.label}`,
-            onClick: () => toggleSort(col.key),
-          }, [
-            el("span", { text: col.label }),
-            el("span", { className: "th-sort-icon" }, [
-              createIcon(
-                sortDir === "asc" ? "arrowUp" : sortDir === "desc" ? "arrowDown" : "arrowUpDown",
-                { size: 13 }
-              ),
-            ]),
-          ])
+        ? (() => {
+            const btn = el("button", {
+              type: "button",
+              className: `th-sort-btn ${isSorted ? "is-sorted" : ""}`,
+              onClick: () => toggleSort(col.key),
+            }, [
+              el("span", { text: col.label }),
+              el("span", { className: "th-sort-icon" }, [
+                createIcon(
+                  sortDir === "asc" ? "arrowUp" : sortDir === "desc" ? "arrowDown" : "arrowUpDown",
+                  { size: 13 }
+                ),
+              ]),
+            ]);
+            setTooltip(btn, `ترتيب حسب ${col.label}`);
+            return btn;
+          })()
         : el("span", { className: "th-label-text", text: col.label });
 
       const filterTrigger = col.filterable !== false
-        ? el("button", {
-            type: "button",
-            className: `th-filter-btn ${isFiltered ? "is-filtered" : ""}`,
-            title: `تصفية حسب ${col.label}`,
-            "aria-label": `تصفية عمود ${col.label}`,
-            onClick: (e) => {
-              e.stopPropagation();
-              openColumnFilterPopover(e.currentTarget, col.key);
-            },
-          }, [createIcon("filter", { size: 13 })])
+        ? (() => {
+            const btn = el("button", {
+              type: "button",
+              className: `th-filter-btn ${isFiltered ? "is-filtered" : ""}`,
+              "aria-label": `تصفية عمود ${col.label}`,
+              onClick: (e) => {
+                e.stopPropagation();
+                openColumnFilterPopover(e.currentTarget, col.key);
+              },
+            }, [createIcon("filter", { size: 13 })]);
+            setTooltip(btn, `تصفية حسب ${col.label}`);
+            return btn;
+          })()
         : null;
 
       theadRow.appendChild(
@@ -1589,10 +1857,11 @@ export function createDataTable(config) {
     for (const row of items) {
       const rowId = getRowId(row);
       const isSelected = selectionEnabled && state.selectedIds.has(rowId);
+      const isKbdFocused = state.focusedRowId !== null && state.focusedRowId === rowId;
       const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
       const tr = el("tr", {
-        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""}`.trim(),
-        title: inactive ? "سجل غير نشط — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
+        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""}`.trim(),
+        dataset: { rowId: String(rowId) },
       });
 
       if (selectionEnabled) {
@@ -1733,6 +2002,10 @@ export function createDataTable(config) {
     }
 
     if (isSelected) cardEl.classList.add("data-card--selected");
+    if (state.focusedRowId !== null && state.focusedRowId === rowId) {
+      cardEl.classList.add("is-kbd-focused");
+    }
+    cardEl.dataset.rowId = String(rowId);
     bindClickableSurface(cardEl, row);
     return cardEl;
   }
@@ -1885,6 +2158,7 @@ export function createDataTable(config) {
     triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 15 }));
     triggerBtn.appendChild(el("span", { text: "Excel" }));
     triggerBtn.appendChild(createIcon("chevronDown", { size: 13 }));
+    setTooltip(triggerBtn, "أدوات Excel (تصدير E / استيراد I)", "E");
     return triggerBtn;
   }
 
@@ -1896,24 +2170,24 @@ export function createDataTable(config) {
     tableViewBtn = el("button", {
       type: "button",
       className: "view-switch-btn",
-      title: "عرض كجدول",
       "aria-label": "عرض كجدول",
       onClick: () => setViewMode("table"),
     }, [
       createIcon("table", { size: 15 }),
       el("span", { text: "جدول" }),
     ]);
+    setTooltip(tableViewBtn, "عرض كجدول", "V");
 
     cardsViewBtn = el("button", {
       type: "button",
       className: "view-switch-btn",
-      title: "عرض ككروت",
       "aria-label": "عرض ككروت",
       onClick: () => setViewMode("cards"),
     }, [
       createIcon("cards", { size: 15 }),
       el("span", { text: "كروت" }),
     ]);
+    setTooltip(cardsViewBtn, "عرض ككروت", "V");
 
     const viewSwitcher = el("div", {
       className: "view-switcher",
@@ -1923,11 +2197,10 @@ export function createDataTable(config) {
 
     const excelMenuBtn = buildExcelMenuTrigger();
 
-    const refreshBtn = typeof onRefresh === "function"
+    refreshBtnEl = typeof onRefresh === "function"
       ? el("button", {
           type: "button",
           className: "btn btn-secondary btn-icon btn-compact-icon",
-          title: "تحديث البيانات",
           "aria-label": "تحديث البيانات",
           onClick: async (e) => {
             const btn = e.currentTarget;
@@ -1941,6 +2214,24 @@ export function createDataTable(config) {
           },
         }, [createIcon("refresh", { size: 15 })])
       : null;
+    if (refreshBtnEl) {
+      setTooltip(refreshBtnEl, "تحديث البيانات", "R");
+    }
+
+    quickEntryBtnEl = quickEntryEnabled
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-compact-tool qe-toggle-btn",
+          "aria-pressed": "false",
+          onClick: () => toggleQuickEntryBar(),
+        }, [
+          createIcon("spark", { size: 15 }),
+          el("span", { text: "إدخال سريع" }),
+        ])
+      : null;
+    if (quickEntryBtnEl) {
+      setTooltip(quickEntryBtnEl, "إدخال سريع متواصل أو لصق مئات السطور من Excel", "Q");
+    }
 
     const primaryBtn = primaryAction
       ? el("button", {
@@ -1952,6 +2243,9 @@ export function createDataTable(config) {
           el("span", { text: primaryAction.label }),
         ])
       : null;
+    if (primaryBtn) {
+      setTooltip(primaryBtn, primaryAction.label, "N");
+    }
 
     searchInputEl = el("input", {
       id: searchInputId || undefined,
@@ -1960,6 +2254,7 @@ export function createDataTable(config) {
       placeholder: searchPlaceholder,
       value: state.search,
     });
+    setTooltip(searchInputEl, "بحث فوري في جميع الحقول", "/");
     searchInputEl.addEventListener("input", () => {
       state.search = searchInputEl.value;
       state.page = 1;
@@ -1981,6 +2276,7 @@ export function createDataTable(config) {
         renderDataViews();
       },
     }, [createIcon("close", { size: 14 })]);
+    setTooltip(searchClearBtn, "مسح نص البحث", "X");
 
     const quickFilterNodes = quickFilterColumns.map((col) => {
       const options = Array.isArray(col.filterOptions) ? col.filterOptions : [];
@@ -2030,6 +2326,7 @@ export function createDataTable(config) {
         sortTriggerLabel,
         createIcon("chevronDown", { size: 14 }),
       ]);
+      setTooltip(sortTriggerBtn, "اختيار عمود الترتيب", "S");
 
       sortDirBtn = el("button", {
         type: "button",
@@ -2066,7 +2363,6 @@ export function createDataTable(config) {
     cardsColsSelect = el("select", {
       className: "select select-compact cards-cols-select",
       "aria-label": "عدد الكروت في كل صف",
-      title: "عدد الكروت في كل صف",
       hidden: state.viewMode !== "cards",
     }, [
       el("option", { value: "auto", text: "كروت/صف: تلقائي", selected: state.cardsPerRow === "auto" }),
@@ -2084,17 +2380,19 @@ export function createDataTable(config) {
       renderDataViews();
     });
 
+    setTooltip(cardsColsSelect, "عدد الكروت في كل صف");
+
     filterBadgeEl = el("span", { className: "filter-count-badge", hidden: true });
     filterBtnEl = el("button", {
       type: "button",
       className: "btn btn-secondary toolbar-filter-btn",
-      title: "تصفية متقدمة لكل الأعمدة",
       onClick: (e) => openColumnFilterPopover(e.currentTarget, null),
     }, [
       createIcon("slidersHorizontal", { size: 15 }),
       el("span", { text: "تصفية" }),
       filterBadgeEl,
     ]);
+    setTooltip(filterBtnEl, "تصفية متقدمة لكل الأعمدة", "F");
 
     const toolbar = el("div", { className: "toolbar" }, [
       el("div", { className: "search-field-wrap" }, [
@@ -2114,6 +2412,7 @@ export function createDataTable(config) {
 
     activeFiltersSlot = el("div", { hidden: true });
     bulkBarSlot = el("div", { hidden: true });
+    quickEntrySlot = el("div", { hidden: true });
     bodySlot = el("div");
     paginationSlot = el("div", { hidden: true });
 
@@ -2129,8 +2428,9 @@ export function createDataTable(config) {
         el("div", { className: "panel-header-actions" }, [
           viewSwitcher,
           el("div", { className: "header-tools-group" }, [
-            refreshBtn,
+            refreshBtnEl,
             excelMenuBtn,
+            quickEntryBtnEl,
             primaryBtn,
           ]),
         ]),
@@ -2138,13 +2438,256 @@ export function createDataTable(config) {
       toolbar,
       activeFiltersSlot,
       bulkBarSlot,
+      quickEntrySlot,
       bodySlot,
       paginationSlot,
     ]);
 
+    registerTableShortcuts();
     syncToolbarControls();
     renderDataViews();
     return rootEl;
+  }
+
+  function moveRowFocus(delta) {
+    const { pageInfo } = getPagedData();
+    const items = pageInfo.pageItems;
+    if (items.length === 0) return;
+
+    const currentIdx = items.findIndex((r) => getRowId(r) === state.focusedRowId);
+    let nextIdx;
+    if (currentIdx < 0) {
+      nextIdx = delta > 0 ? 0 : items.length - 1;
+    } else {
+      nextIdx = Math.max(0, Math.min(items.length - 1, currentIdx + delta));
+    }
+
+    const nextRow = items[nextIdx];
+    const nextId = getRowId(nextRow);
+    state.focusedRowId = nextId;
+    renderDataViews();
+    const node = bodySlot?.querySelector(`[data-row-id="${CSS.escape(String(nextId))}"]`);
+    node?.scrollIntoView({ block: "nearest" });
+  }
+
+  function registerTableShortcuts() {
+    while (shortcutCleanups.length > 0) {
+      shortcutCleanups.pop()?.();
+    }
+
+    const prefix = `table.${id}`;
+    const reg = (subId, cfg) => {
+      shortcutCleanups.push(shortcutManager.register(`${prefix}.${subId}`, { scope: "table", ...cfg }));
+    };
+
+    reg("search", {
+      keys: "/",
+      altKeys: ["Ctrl+K"],
+      label: "التركيز على مربع البحث",
+      category: "الجدول والبيانات",
+      allowInInput: true,
+      when: (e) => {
+        if (e.ctrlKey || e.metaKey) return true;
+        return document.activeElement !== searchInputEl && !e.target?.closest?.("input, textarea, select");
+      },
+      handler: () => {
+        searchInputEl?.focus({ preventScroll: true });
+        searchInputEl?.select?.();
+      },
+    });
+
+    if (primaryAction?.onClick) {
+      reg("new", {
+        keys: "N",
+        altKeys: ["Alt+N"],
+        label: primaryAction.label || "إضافة سجل جديد",
+        category: "الجدول والبيانات",
+        handler: () => primaryAction.onClick(),
+      });
+    }
+
+    if (quickEntryEnabled) {
+      reg("quickEntry", {
+        keys: "Q",
+        altKeys: ["Alt+Q"],
+        label: "تشغيل / إغلاق الإدخال السريع المتواصل",
+        category: "الإدخال السريع",
+        handler: () => toggleQuickEntryBar(),
+      });
+      reg("quickEntryGrid", {
+        keys: "Shift+Q",
+        label: "فتح جدول الإدخال الجماعي (لصق Excel)",
+        category: "الإدخال السريع",
+        handler: () => openBatchQuickEntryGrid(),
+      });
+    }
+
+    if (typeof onRefresh === "function") {
+      reg("refresh", {
+        keys: "R",
+        altKeys: ["Alt+R"],
+        label: "تحديث البيانات",
+        category: "الجدول والبيانات",
+        handler: () => refreshBtnEl?.click(),
+      });
+    }
+
+    reg("toggleView", {
+      keys: "V",
+      altKeys: ["Alt+V"],
+      label: "التبديل بين عرض الجدول والكروت",
+      category: "الجدول والبيانات",
+      handler: () => setViewMode(state.viewMode === "table" ? "cards" : "table"),
+    });
+
+    if (filterableColumns.length > 0) {
+      reg("filter", {
+        keys: "F",
+        altKeys: ["Alt+F"],
+        label: "فتح نافذة التصفية المتقدمة",
+        category: "الجدول والبيانات",
+        handler: () => openColumnFilterPopover(filterBtnEl, null),
+      });
+    }
+
+    if (sortableColumns.length > 0) {
+      reg("sort", {
+        keys: "S",
+        altKeys: ["Alt+S"],
+        label: "فتح قائمة الترتيب",
+        category: "الجدول والبيانات",
+        handler: () => openSortMenu(),
+      });
+    }
+
+    if (excel) {
+      reg("export", {
+        keys: "E",
+        altKeys: ["Alt+E"],
+        label: "تصدير البيانات إلى Excel",
+        category: "Excel والاستيراد",
+        handler: () => handleExportXlsx(),
+      });
+      if (typeof excel.onCreateRow === "function") {
+        reg("import", {
+          keys: "I",
+          altKeys: ["Alt+I"],
+          label: "استيراد بيانات من Excel",
+          category: "Excel والاستيراد",
+          handler: () => handleOpenImport(),
+        });
+      }
+    }
+
+    reg("clearFilters", {
+      keys: "X",
+      altKeys: ["Alt+X"],
+      label: "مسح جميع الفلاتر والبحث",
+      category: "الجدول والبيانات",
+      when: () => Boolean(state.search || Object.keys(state.filters).length > 0),
+      handler: () => clearAllFilters(),
+    });
+
+    if (selectionEnabled) {
+      reg("selectAll", {
+        keys: "Ctrl+A",
+        label: "تحديد كل الصفوف في الصفحة الحالية",
+        category: "التحديد والتنقل",
+        handler: () => {
+          const { pageInfo } = getPagedData();
+          togglePageSelection(pageInfo.pageItems, true);
+        },
+      });
+      if (typeof onBulkDelete === "function") {
+        reg("bulkDelete", {
+          keys: "Delete",
+          label: "حذف الصفوف المحددة",
+          category: "التحديد والتنقل",
+          when: () => state.selectedIds.size > 0,
+          handler: () => handleBulkDeleteClick(),
+        });
+      }
+    }
+
+    reg("nextRow", {
+      keys: "ArrowDown",
+      altKeys: ["J"],
+      label: "الانتقال للصف التالي",
+      category: "التحديد والتنقل",
+      handler: () => moveRowFocus(1),
+    });
+
+    reg("prevRow", {
+      keys: "ArrowUp",
+      altKeys: ["K"],
+      label: "الانتقال للصف السابق",
+      category: "التحديد والتنقل",
+      handler: () => moveRowFocus(-1),
+    });
+
+    reg("openFocusedRow", {
+      keys: "Enter",
+      label: "عرض تفاصيل الصف المحدد",
+      category: "التحديد والتنقل",
+      when: () => state.focusedRowId !== null && state.rows.some((r) => getRowId(r) === state.focusedRowId),
+      handler: () => {
+        const row = state.rows.find((r) => getRowId(r) === state.focusedRowId);
+        if (row) openRowDetailsModal(row);
+      },
+    });
+
+    if (selectionEnabled) {
+      reg("toggleFocusedSelect", {
+        keys: "Space",
+        label: "تحديد / إلغاء تحديد الصف الحالي",
+        category: "التحديد والتنقل",
+        when: () => state.focusedRowId !== null,
+        handler: () => toggleRowSelection(state.focusedRowId),
+      });
+    }
+
+    if (paginationEnabled) {
+      reg("prevPage", {
+        keys: "PageUp",
+        label: "الصفحة السابقة",
+        category: "التحديد والتنقل",
+        when: () => state.page > 1,
+        handler: () => {
+          state.page -= 1;
+          renderDataViews();
+        },
+      });
+      reg("nextPage", {
+        keys: "PageDown",
+        label: "الصفحة التالية",
+        category: "التحديد والتنقل",
+        when: () => {
+          const { pageInfo } = getPagedData();
+          return state.page < pageInfo.totalPages;
+        },
+        handler: () => {
+          state.page += 1;
+          renderDataViews();
+        },
+      });
+    }
+
+    reg("escapeClear", {
+      keys: "Escape",
+      label: "إلغاء التحديد أو إغلاق الإدخال السريع",
+      category: "التحديد والتنقل",
+      when: () => state.selectedIds.size > 0 || state.quickEntryOpen || state.focusedRowId !== null,
+      handler: () => {
+        if (state.selectedIds.size > 0) {
+          clearSelection();
+        } else if (state.quickEntryOpen) {
+          toggleQuickEntryBar(false);
+        } else if (state.focusedRowId !== null) {
+          state.focusedRowId = null;
+          renderDataViews();
+        }
+      },
+    });
   }
 
   return {
@@ -2170,7 +2713,12 @@ export function createDataTable(config) {
     clearAllFilters,
     clearSelection,
     openRowDetailsModal,
+    toggleQuickEntryBar,
+    openBatchQuickEntryGrid,
     destroy() {
+      while (shortcutCleanups.length > 0) {
+        shortcutCleanups.pop()?.();
+      }
       closeFilterPopover();
       closeActiveActionMenu();
       if (typeof window !== "undefined") {

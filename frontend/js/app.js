@@ -1,10 +1,13 @@
 import { pbClient } from "./api/pbClient.js";
+import { openShortcutsHelpModal } from "./components/shortcutsModal.js";
 import { renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
+import { initTooltips, setTooltip } from "./components/tooltip.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
+import { shortcutManager } from "./utils/shortcuts.js";
 
 const SIDEBAR_STORAGE_KEY = "mes_sidebar_collapsed";
 const MOBILE_BREAKPOINT = 980;
@@ -61,7 +64,7 @@ function initSidebarToggle() {
       if (backdrop) backdrop.classList.toggle("is-open", mobileOpen);
       toggleBtn?.setAttribute("aria-expanded", String(mobileOpen));
       toggleBtn?.setAttribute("aria-label", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
-      toggleBtn?.setAttribute("title", mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية");
+      setTooltip(toggleBtn, mobileOpen ? "إغلاق القائمة الجانبية" : "فتح القائمة الجانبية", "B");
       sidebar?.setAttribute("aria-hidden", String(!mobileOpen));
       updateToggleButtonIcon(mobileOpen);
     } else {
@@ -71,7 +74,7 @@ function initSidebarToggle() {
       const desktopVisible = !desktopCollapsed;
       toggleBtn?.setAttribute("aria-expanded", String(desktopVisible));
       toggleBtn?.setAttribute("aria-label", desktopVisible ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية");
-      toggleBtn?.setAttribute("title", desktopVisible ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية");
+      setTooltip(toggleBtn, desktopVisible ? "إخفاء القائمة الجانبية" : "إظهار القائمة الجانبية", "B");
       sidebar?.setAttribute("aria-hidden", String(desktopCollapsed));
       updateToggleButtonIcon(desktopVisible);
     }
@@ -135,7 +138,7 @@ function initSidebarToggle() {
   window.addEventListener("resize", syncSidebarUI);
   syncSidebarUI();
 
-  return closeSidebar;
+  return { closeSidebar, toggleSidebar };
 }
 
 async function resolveBackendHealth() {
@@ -152,15 +155,51 @@ async function bootstrap() {
   if (window.__MES_BOOTSTRAPPED__) return;
   window.__MES_BOOTSTRAPPED__ = true;
 
+  initTooltips();
+  shortcutManager.attach(document);
+
   const sidebarEl = document.getElementById("sidebar");
   const mainEl = document.getElementById("main-content");
   const themeSlotEl = document.getElementById("theme-switcher-slot");
-  const closeSidebar = initSidebarToggle();
+  const shortcutsBtn = document.getElementById("shortcuts-help-btn");
+  const { closeSidebar, toggleSidebar } = initSidebarToggle();
 
-  mountThemeSwitcher(themeSlotEl, {
+  const themeSwitcher = mountThemeSwitcher(themeSlotEl, {
     onThemeChange: (theme) => {
       showToast(`تم تفعيل ثيم "${theme.name}"`, "success", 2500);
     },
+  });
+
+  if (shortcutsBtn) {
+    setTooltip(shortcutsBtn, "دليل اختصارات لوحة المفاتيح", "?");
+    shortcutsBtn.addEventListener("click", () => openShortcutsHelpModal());
+  }
+
+  shortcutManager.register("global.help", {
+    keys: "?",
+    altKeys: ["Ctrl+/"],
+    label: "عرض دليل اختصارات لوحة المفاتيح",
+    category: "عام والتنقل",
+    scope: "global",
+    handler: () => openShortcutsHelpModal(),
+  });
+
+  shortcutManager.register("global.toggleSidebar", {
+    keys: "B",
+    altKeys: ["Alt+B"],
+    label: "إخفاء / إظهار القائمة الجانبية",
+    category: "عام والتنقل",
+    scope: "global",
+    handler: () => toggleSidebar(),
+  });
+
+  shortcutManager.register("global.themeSwitcher", {
+    keys: "T",
+    altKeys: ["Alt+T"],
+    label: "تغيير مظهر النظام (الثيمات)",
+    category: "عام والتنقل",
+    scope: "global",
+    handler: () => themeSwitcher.toggle(),
   });
 
   renderSidebar(sidebarEl, {

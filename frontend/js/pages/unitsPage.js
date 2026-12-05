@@ -4,8 +4,10 @@ import { formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { unitsService, validateUnitPayload } from "../services/unitsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
+import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
 
 /**
  * شاشة إدارة وحدات القياس (Units Management Screen).
@@ -123,6 +125,7 @@ export function createUnitsPage(container) {
     );
 
     let submitting = false;
+    let keepOpenAfterSave = false;
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
     const duplicateBanner = isDuplicate
@@ -181,6 +184,26 @@ export function createUnitsPage(container) {
       className: "btn btn-primary",
       text: submitLabel,
     });
+    setTooltip(saveBtn, submitLabel, "Ctrl+Enter");
+
+    const saveAndAnotherBtn = !isEdit
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary",
+          text: "حفظ وإضافة آخر",
+        })
+      : null;
+    if (saveAndAnotherBtn) {
+      setTooltip(saveAndAnotherBtn, "حفظ هذه الوحدة والبدء فوراً في إضافة وحدة أخرى", "Ctrl+Shift+Enter");
+    }
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary",
+      text: "إلغاء",
+      onClick: () => close(),
+    });
+    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
 
     const form = el("form", {
       className: "form-grid",
@@ -205,26 +228,42 @@ export function createUnitsPage(container) {
         errorBanner.hidden = true;
         submitting = true;
         saveBtn.disabled = true;
+        if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = true;
         saveBtn.textContent = "جاري الحفظ...";
 
         try {
           if (isEdit) {
             await unitsService.update(existingUnit.id, payload);
             showToast("تم تحديث بيانات الوحدة بنجاح.", "success");
+            close();
           } else {
             await unitsService.create(payload);
             showToast(
               isDuplicate ? "تم إنشاء نسخة جديدة من الوحدة بنجاح." : "تمت إضافة الوحدة الجديدة بنجاح.",
               "success"
             );
+            if (keepOpenAfterSave) {
+              keepOpenAfterSave = false;
+              submitting = false;
+              saveBtn.disabled = false;
+              if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
+              saveBtn.textContent = submitLabel;
+              nameInput.value = "";
+              symbolInput.value = "";
+              nameInput.focus({ preventScroll: true });
+              await loadUnits();
+              return;
+            }
+            close();
           }
-          close();
           await loadUnits();
         } catch (err) {
+          keepOpenAfterSave = false;
           errorBanner.textContent = err.message || "تعذر حفظ الوحدة.";
           errorBanner.hidden = false;
           submitting = false;
           saveBtn.disabled = false;
+          if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
           saveBtn.textContent = submitLabel;
         }
       },
@@ -257,7 +296,24 @@ export function createUnitsPage(container) {
       ]),
     ]);
 
-    saveBtn.addEventListener("click", () => form.requestSubmit());
+    saveBtn.addEventListener("click", () => {
+      keepOpenAfterSave = false;
+      form.requestSubmit();
+    });
+    if (saveAndAnotherBtn) {
+      saveAndAnotherBtn.addEventListener("click", () => {
+        keepOpenAfterSave = true;
+        form.requestSubmit();
+      });
+    }
+
+    form.addEventListener("keydown", (e) => {
+      if (!isEdit && matchesShortcutEvent(e, "Ctrl+Shift+Enter")) {
+        e.preventDefault();
+        keepOpenAfterSave = true;
+        form.requestSubmit();
+      }
+    });
 
     const close = openModal({
       title: isEdit
@@ -267,12 +323,8 @@ export function createUnitsPage(container) {
           : "إضافة وحدة قياس جديدة",
       body: [form],
       footer: [
-        el("button", {
-          type: "button",
-          className: "btn btn-secondary",
-          text: "إلغاء",
-          onClick: () => close(),
-        }),
+        cancelBtn,
+        saveAndAnotherBtn,
         saveBtn,
       ],
     });
@@ -536,6 +588,17 @@ export function createUnitsPage(container) {
       onUpdateRow: (id, record) => unitsService.update(id, record),
       onImportComplete: () => loadUnits(),
     },
+    quickEntry: {
+      gridTitle: "إدخال سريع متعدد — وحدات القياس",
+      fields: [
+        { key: "name", label: "اسم الوحدة", type: "text", required: true, unique: true, maxLength: 80, placeholder: "مثال: كيلوجرام" },
+        { key: "symbol", label: "الرمز", type: "text", required: true, unique: true, maxLength: 20, placeholder: "مثال: كجم" },
+        { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
+      ],
+      validate: (record, allRows) => validateUnitPayload(record, allRows, null),
+      onCreateRow: (record) => unitsService.create(record),
+      onComplete: () => loadUnits(),
+    },
     primaryAction: {
       label: "إضافة وحدة جديدة",
       icon: "plus",
@@ -579,26 +642,9 @@ export function createUnitsPage(container) {
     });
   }
 
-  function bindGlobalShortcut() {
-    if (window.__MES_UNITS_SHORTCUT_BOUND__) return;
-    window.__MES_UNITS_SHORTCUT_BOUND__ = true;
-    document.addEventListener("keydown", (e) => {
-      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.body.classList.contains("has-overlay-open")) return;
-      const tag = document.activeElement?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const searchEl = document.getElementById("units-search-input");
-      if (searchEl) {
-        e.preventDefault();
-        searchEl.focus();
-      }
-    });
-  }
-
   return {
     mount() {
       ensureSlots();
-      bindGlobalShortcut();
       loadUnits();
     },
   };

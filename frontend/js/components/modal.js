@@ -1,5 +1,7 @@
 import { clearChildren, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { hideTooltipImmediate, setTooltip } from "./tooltip.js";
 
 const modalRoot = () => document.getElementById("modal-root");
 let modalSeq = 0;
@@ -11,6 +13,7 @@ function syncBodyOverlayLock() {
 }
 
 export function closeModal() {
+  hideTooltipImmediate();
   const root = modalRoot();
   if (root) clearChildren(root);
   syncBodyOverlayLock();
@@ -23,10 +26,11 @@ function getFocusableElements(container) {
   )].filter((node) => node.offsetParent !== null || node === document.activeElement);
 }
 
-export function openModal({ title, body, footer, small = false, onClose = null }) {
+export function openModal({ title, body, footer, small = false, wide = false, onClose = null, onSubmitShortcut = null }) {
   const root = modalRoot();
   if (!root) return () => {};
 
+  hideTooltipImmediate();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   clearChildren(root);
 
@@ -44,8 +48,16 @@ export function openModal({ title, body, footer, small = false, onClose = null }
     if (typeof onClose === "function") onClose();
   };
 
+  const closeIconBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-icon",
+    "aria-label": "إغلاق النافذة",
+    onClick: handleClose,
+  }, [createIcon("close", { size: 18 })]);
+  setTooltip(closeIconBtn, "إغلاق النافذة", "Escape");
+
   const dialog = el("div", {
-    className: `modal-dialog ${small ? "modal-dialog--sm" : ""}`,
+    className: `modal-dialog ${small ? "modal-dialog--sm" : ""} ${wide ? "modal-dialog--wide" : ""}`.trim(),
     role: "dialog",
     "aria-modal": "true",
     "aria-labelledby": titleId,
@@ -53,12 +65,7 @@ export function openModal({ title, body, footer, small = false, onClose = null }
   }, [
     el("div", { className: "modal-header" }, [
       el("h2", { id: titleId, className: "modal-title", text: title }),
-      el("button", {
-        type: "button",
-        className: "btn btn-ghost btn-icon",
-        "aria-label": "إغلاق النافذة",
-        onClick: handleClose,
-      }, [createIcon("close", { size: 18 })]),
+      closeIconBtn,
     ]),
     el("div", { className: "modal-body" }, body),
     footer ? el("div", { className: "modal-footer" }, footer) : null,
@@ -69,6 +76,19 @@ export function openModal({ title, body, footer, small = false, onClose = null }
       e.preventDefault();
       handleClose();
       return;
+    }
+    if (matchesShortcutEvent(e, "Ctrl+Enter") || matchesShortcutEvent(e, "Ctrl+S")) {
+      if (typeof onSubmitShortcut === "function") {
+        e.preventDefault();
+        onSubmitShortcut(e);
+        return;
+      }
+      const formEl = dialog.querySelector("form");
+      if (formEl) {
+        e.preventDefault();
+        formEl.requestSubmit();
+        return;
+      }
     }
     if (e.key === "Tab") {
       const focusables = getFocusableElements(dialog);
