@@ -160,7 +160,7 @@ export function createDataTable(config) {
     selectedIds: new Set(),
     focusedRowId: null,
     quickEntryOpen: false,
-    quickEntryCarryOver: true,
+    quickEntryCarryOver: false,
     quickEntryAddedCount: 0,
     quickEntryLastRecord: null,
   };
