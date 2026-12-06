@@ -31,7 +31,7 @@ const NAV_SECTIONS = [
   },
 ];
 
-export function renderSidebar(container, { activeRoute = "units", onNavigate, onClose } = {}) {
+export function renderSidebar(container, { activeRoute = "units", backendOnline = true, onNavigate, onClose } = {}) {
   clearChildren(container);
 
     const closeBtn = el("button", {
@@ -93,14 +93,20 @@ export function renderSidebar(container, { activeRoute = "units", onNavigate, on
       list.appendChild(el("li", {}, [btn]));
     }
 
-    nav.appendChild(el("div", {}, [
+    nav.appendChild(el("div", { className: "nav-section" }, [
       el("div", { className: "nav-section-title", text: section.title }),
       list,
     ]));
   }
 
   const footer = el("div", { className: "sidebar-footer" }, [
-    el("span", { text: "نظام التصنيع المحلي" }),
+    el("span", { className: "sidebar-status-wrap" }, [
+      el("span", {
+        className: `sidebar-status-dot ${backendOnline ? "is-online" : "is-offline"}`,
+        "aria-hidden": "true",
+      }),
+      el("span", { text: backendOnline ? "متصل بالخادم المحلي" : "الخادم غير متاح" }),
+    ]),
     el("span", { className: "sidebar-version", text: "v1.0" }),
   ]);
 

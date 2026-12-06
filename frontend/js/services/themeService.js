@@ -63,6 +63,20 @@ export const THEMES = [
     },
   },
   {
+    id: "crystal-indigo",
+    name: "الكريستالي النيلي",
+    description: "قائمة جانبية مضيئة وتباين نيلي عصري فائق الوضوح",
+    mode: "light",
+    modeLabel: "مشرق",
+    themeColor: "#f5f7fc",
+    preview: {
+      sidebar: "#ffffff",
+      bg: "#f5f7fc",
+      card: "#ffffff",
+      primary: "#4f46e5",
+    },
+  },
+  {
     id: "midnight-dark",
     name: "الليلي الداكن",
     description: "وضع داكن أنيق قليل التوهج",

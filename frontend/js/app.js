@@ -182,6 +182,7 @@ async function bootstrap() {
 
   let activeRoute = null;
   let activePage = null;
+  let backendOnline = true;
 
   function mountRoute(routeId) {
     const route = ROUTES[routeId] ? routeId : "units";
@@ -239,6 +240,7 @@ async function bootstrap() {
   function renderNav() {
     renderSidebar(sidebarEl, {
       activeRoute,
+      backendOnline,
       onNavigate: (routeId) => {
         closeSidebar({ onlyMobile: true });
         if (routeId !== activeRoute) {
@@ -268,7 +270,7 @@ async function bootstrap() {
     }
   }
 
-  await resolveBackendHealth();
+  backendOnline = await resolveBackendHealth();
   mountRoute("units").mount();
   renderNav();
 }

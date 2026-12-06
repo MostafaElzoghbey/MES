@@ -7,6 +7,7 @@ import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
+import { renderKpiGrid } from "../components/kpiGrid.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
 
 /**
@@ -64,7 +65,11 @@ export function createItemsSetsPage(container) {
       filterable: true,
       searchable: true,
       primary: true,
-      renderCell: (itemSet) => el("strong", { text: itemSet.name }),
+      renderCell: (itemSet) =>
+        el("div", { className: "table-primary-cell" }, [
+          el("strong", { text: itemSet.name }),
+          !itemSet.is_active ? el("span", { className: "badge badge-inactive-inline", text: "معطلة" }) : null,
+        ]),
     },
     {
       key: "notes",
@@ -330,43 +335,37 @@ export function createItemsSetsPage(container) {
     const total = state.itemSets.length;
     const activeCount = state.itemSets.filter((s) => s.is_active).length;
     const inactiveCount = total - activeCount;
+    const activePercent = total > 0 ? (activeCount / total) * 100 : 0;
+    const inactivePercent = total > 0 ? (inactiveCount / total) * 100 : 0;
 
-    const kpis = [
-      {
-        label: "إجمالي فئات الأصناف",
-        value: formatNumber(total, 0),
-        hint: "كافة الفئات المعرّفة في الدليل",
-        icon: "box",
-        tone: "teal",
-      },
-      {
-        label: "الفئات النشطة",
-        value: formatNumber(activeCount, 0),
-        hint: "متاحة للاختيار في الأصناف والفواتير",
-        icon: "checkCircle",
-        tone: "green",
-      },
-      {
-        label: "الفئات المعطلة",
-        value: formatNumber(inactiveCount, 0),
-        hint: "موقوفة مؤقتاً عن الاستخدام الجديد",
-        icon: "power",
-        tone: "amber",
-      },
-    ];
-
-    return el("section", { className: "kpi-grid", "aria-label": "ملخص فئات الأصناف" }, kpis.map((item) =>
-      el("article", { className: "kpi-card" }, [
-        el("div", { className: "kpi-header" }, [
-          el("span", { className: "kpi-label", text: item.label }),
-          el("span", { className: `kpi-icon-badge kpi-icon-badge--${item.tone}` }, [
-            createIcon(item.icon, { size: 18 }),
-          ]),
-        ]),
-        el("div", { className: "kpi-value ltr-num", text: item.value }),
-        el("div", { className: "kpi-hint", text: item.hint }),
-      ])
-    ));
+    return renderKpiGrid(
+      [
+        {
+          label: "إجمالي فئات الأصناف",
+          value: formatNumber(total, 0),
+          hint: "كافة الفئات المعرّفة في الدليل",
+          icon: "box",
+          tone: "teal",
+        },
+        {
+          label: "الفئات النشطة",
+          value: formatNumber(activeCount, 0),
+          hint: "متاحة للاختيار في الأصناف والفواتير",
+          icon: "checkCircle",
+          tone: "green",
+          percent: activePercent,
+        },
+        {
+          label: "الفئات المعطلة",
+          value: formatNumber(inactiveCount, 0),
+          hint: "موقوفة مؤقتاً عن الاستخدام الجديد",
+          icon: "power",
+          tone: "amber",
+          percent: inactivePercent,
+        },
+      ],
+      { ariaLabel: "ملخص فئات الأصناف" }
+    );
   }
 
   const dataTable = createDataTable({
