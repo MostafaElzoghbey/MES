@@ -6,6 +6,7 @@ import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
 import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
+import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
@@ -29,6 +30,11 @@ const ROUTES = {
     title: "فئات الحسابات",
     subtitle: "إدارة وتعريف فئات الحسابات المعتمدة في الدليل المحاسبي والمالي للنظام",
     createPage: createAccountsSetsPage,
+  },
+  "production-lines": {
+    title: "خطوط الإنتاج",
+    subtitle: "إدارة وتعريف خطوط الإنتاج المعتمدة لعمليات التصنيع والتشغيل في النظام",
+    createPage: createProductionLinesPage,
   },
 };
 

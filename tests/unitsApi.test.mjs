@@ -67,14 +67,14 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(jsRes.status, 200);
 
   // 2. Seeded units exist and removed columns are absent from schema
-  const listRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=50&sort=name`);
+  const listRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=100&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
-  assert.equal(listJson.totalItems, 12);
+  assert.equal(listJson.totalItems, 39);
 
-  const kg = listJson.items.find((u) => u.name === "كيلوجرام");
+  const kg = listJson.items.find((u) => u.name === "كيلو");
   assert.ok(kg, "Seeded kg unit should exist");
-  assert.equal(kg.name, "كيلوجرام");
+  assert.equal(kg.name, "كيلو");
   assert.equal(kg.is_active, true);
   for (const col of REMOVED_COLUMNS) {
     assert.equal(col in kg, false, `Column ${col} should be removed from units`);
@@ -96,7 +96,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      name: "كيلوجرام",
+      name: "كيلو",
       is_active: true,
     }),
   });

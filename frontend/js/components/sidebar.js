@@ -10,6 +10,7 @@ const NAV_SECTIONS = [
       { id: "units", label: "وحدات القياس", icon: "scale", status: "live" },
       { id: "item-sets", label: "فئات الأصناف", icon: "box", status: "live" },
       { id: "account-sets", label: "فئات الحسابات", icon: "cards", status: "live" },
+      { id: "production-lines", label: "خطوط الإنتاج", icon: "cog", status: "live" },
       { id: "items", label: "الأصناف والخامات", icon: "clipboardList", status: "soon" },
       { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
     ],

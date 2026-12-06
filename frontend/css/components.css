@@ -1263,22 +1263,26 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 }
 
 .item-set-notes-empty,
-.account-set-notes-empty {
+.account-set-notes-empty,
+.production-line-notes-empty {
   color: var(--color-text-muted);
 }
 
-.account-set-notes {
+.account-set-notes,
+.production-line-notes {
   font-size: 0.8rem;
   color: var(--color-text-secondary);
   line-height: 1.5;
 }
 
-.account-set-notes--empty {
+.account-set-notes--empty,
+.production-line-notes--empty {
   color: var(--color-text-muted);
   font-style: italic;
 }
 
-.account-set-notes-text {
+.account-set-notes-text,
+.production-line-notes-text {
   display: block;
   max-width: 440px;
   font-size: 0.82rem;

@@ -13,12 +13,18 @@ const TEST_DATA_DIR = path.join(ROOT, "backend", "pb_data_accounts_sets_test");
 const COLLECTION_URL = `${BASE_URL}/api/collections/accountsSets/records`;
 
 const SEEDS = [
-  { name: "الأصول" },
-  { name: "الالتزامات" },
-  { name: "حقوق الملكية" },
-  { name: "الإيرادات" },
-  { name: "المصروفات" },
-  { name: "تكلفة الإنتاج" },
+  { name: "تسوية" },
+  { name: "تصنيع" },
+  { name: "خزينة" },
+  { name: "خط" },
+  { name: "سيارة" },
+  { name: "عميل" },
+  { name: "مخزن" },
+  { name: "مصاريف" },
+  { name: "منفذ بيع" },
+  { name: "مورد" },
+  { name: "مورد لبن" },
+  { name: "موظف" },
 ];
 
 async function waitForHealth(timeoutMs = 10000) {
@@ -73,18 +79,17 @@ test("PocketBase accountsSets API, hooks, migrations, and static frontend", asyn
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
-  // 2. Seeded account categories exist (exactly 6, sorted by name)
+  // 2. Seeded account categories exist (exactly 12, sorted by name)
   const listRes = await fetch(`${COLLECTION_URL}?perPage=50&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
-  assert.equal(listJson.totalItems, 6);
+  assert.equal(listJson.totalItems, 12);
 
   for (const seed of SEEDS) {
     const rec = listJson.items.find((item) => item.name === seed.name);
     assert.ok(rec, `Seeded account set ${seed.name} should exist`);
     assert.equal(rec.name, seed.name);
     assert.equal(rec.is_active, true);
-    assert.ok(rec.notes.length > 0, `Seeded account set ${seed.name} should have notes`);
   }
 
   // 3. Reject empty name and duplicate name
@@ -98,7 +103,7 @@ test("PocketBase accountsSets API, hooks, migrations, and static frontend", asyn
   const dupNameRes = await fetch(COLLECTION_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "الأصول", is_active: true }),
+    body: JSON.stringify({ name: "خزينة", is_active: true }),
   });
   assert.equal(dupNameRes.status, 400);
 

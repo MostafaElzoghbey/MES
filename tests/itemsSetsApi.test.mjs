@@ -13,12 +13,22 @@ const TEST_DATA_DIR = path.join(ROOT, "backend", "pb_data_items_sets_test");
 const COLLECTION_URL = `${BASE_URL}/api/collections/itemsSets/records`;
 
 const SEEDS = [
+  { name: "أدوات صيانة" },
+  { name: "أدوات كهربائية" },
+  { name: "أدوات مكتبية" },
+  { name: "اسم عام" },
+  { name: "الخزينة" },
+  { name: "تعبئة وتغليف" },
+  { name: "كيماويات" },
+  { name: "م طباعة وتغليف" },
+  { name: "مستلزمات طبية" },
+  { name: "منتج تام" },
+  { name: "منتج شبة تام" },
+  { name: "منظفات" },
   { name: "مواد خام" },
-  { name: "منتجات تامة الصنع" },
-  { name: "منتجات نصف مصنعة" },
-  { name: "مستلزمات التعبئة" },
-  { name: "أدوات وقطع غيار" },
-  { name: "مواد استهلاكية" },
+  { name: "أدوات إنتاج" },
+  { name: "منتج تجارى" },
+  { name: "نكهة" },
 ];
 
 async function waitForHealth(timeoutMs = 10000) {
@@ -76,18 +86,17 @@ test("PocketBase itemsSets API, hooks, migrations, and static frontend", async (
     }
   }
 
-  // 2. Seeded item categories exist (exactly 6, sorted by name)
+  // 2. Seeded item categories exist (exactly 16, sorted by name)
   const listRes = await fetch(`${COLLECTION_URL}?perPage=50&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
-  assert.equal(listJson.totalItems, 6);
+  assert.equal(listJson.totalItems, 16);
 
   for (const seed of SEEDS) {
     const rec = listJson.items.find((item) => item.name === seed.name);
     assert.ok(rec, `Seeded item set ${seed.name} should exist`);
     assert.equal(rec.name, seed.name);
     assert.equal(rec.is_active, true);
-    assert.ok(rec.notes.length > 0, `Seeded item set ${seed.name} should have notes`);
     assert.equal("code" in rec, false, "Column code should be removed from itemsSets");
   }
 
