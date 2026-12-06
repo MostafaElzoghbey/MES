@@ -13,6 +13,7 @@ import { createIcon } from "./utils/icons.js";
 import { shortcutManager } from "./utils/shortcuts.js";
 
 const SIDEBAR_STORAGE_KEY = "mes_sidebar_collapsed";
+const ROUTE_STORAGE_KEY = "mes_active_route";
 const MOBILE_BREAKPOINT = 980;
 
 const ROUTES = {
@@ -196,7 +197,30 @@ async function bootstrap() {
   let activePage = null;
   let backendOnline = true;
 
-  function mountRoute(routeId) {
+  function readInitialRoute() {
+    const hashRoute = window.location.hash.replace(/^#\/?/, "").trim();
+    if (hashRoute && ROUTES[hashRoute]) return hashRoute;
+    try {
+      const saved = localStorage.getItem(ROUTE_STORAGE_KEY);
+      if (saved && ROUTES[saved]) return saved;
+    } catch (_) {
+      // ignore storage errors
+    }
+    return "units";
+  }
+
+  function persistRoute(route, { updateHash = true } = {}) {
+    try {
+      localStorage.setItem(ROUTE_STORAGE_KEY, route);
+    } catch (_) {
+      // ignore storage errors
+    }
+    if (updateHash && window.location.hash !== `#${route}`) {
+      history.replaceState(null, "", `#${route}`);
+    }
+  }
+
+  function mountRoute(routeId, { updateHash = true } = {}) {
     const route = ROUTES[routeId] ? routeId : "units";
     if (activePage && typeof activePage.destroy === "function") {
       activePage.destroy();
@@ -207,6 +231,7 @@ async function bootstrap() {
     if (pageSubtitleEl) pageSubtitleEl.textContent = subtitle;
     document.title = `نظام إدارة التصنيع الذكي | ${title}`;
     activeRoute = route;
+    persistRoute(route, { updateHash });
     activePage = createPage(mainEl);
     return activePage;
   }
@@ -256,7 +281,10 @@ async function bootstrap() {
       onNavigate: (routeId) => {
         closeSidebar({ onlyMobile: true });
         if (routeId !== activeRoute) {
-          mountRoute(routeId).mount();
+          if (window.location.hash !== `#${routeId}`) {
+            history.pushState(null, "", `#${routeId}`);
+          }
+          mountRoute(routeId, { updateHash: false }).mount();
           renderNav();
         }
       },
@@ -282,8 +310,16 @@ async function bootstrap() {
     }
   }
 
+  window.addEventListener("hashchange", () => {
+    const hashRoute = window.location.hash.replace(/^#\/?/, "").trim();
+    if (hashRoute && ROUTES[hashRoute] && hashRoute !== activeRoute) {
+      mountRoute(hashRoute, { updateHash: false }).mount();
+      renderNav();
+    }
+  });
+
   backendOnline = await resolveBackendHealth();
-  mountRoute("units").mount();
+  mountRoute(readInitialRoute()).mount();
   renderNav();
 }
 

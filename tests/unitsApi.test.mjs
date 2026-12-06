@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,17 +36,38 @@ async function waitForHealth(timeoutMs = 10000) {
 test("PocketBase units API, hooks, migrations, and static frontend", async (t) => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
 
+  const pbBin = path.join(ROOT, "backend", "pocketbase");
+  const commonFlags = [
+    `--dir=${TEST_DATA_DIR}`,
+    `--migrationsDir=${path.join(ROOT, "backend", "pb_migrations")}`,
+    `--hooksDir=${path.join(ROOT, "backend", "pb_hooks")}`,
+  ];
+
+  const seedSuperuser = spawnSync(
+    pbBin,
+    ["superuser", "upsert", "test@local.test", "1234567890", ...commonFlags],
+    { stdio: "ignore" }
+  );
+  assert.equal(seedSuperuser.status, 0, "Superuser upsert should succeed");
+
   const pb = spawn(
-    path.join(ROOT, "backend", "pocketbase"),
+    pbBin,
     [
       "serve",
       `--http=127.0.0.1:${TEST_PORT}`,
-      `--dir=${TEST_DATA_DIR}`,
-      `--migrationsDir=${path.join(ROOT, "backend", "pb_migrations")}`,
-      `--hooksDir=${path.join(ROOT, "backend", "pb_hooks")}`,
+      ...commonFlags,
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
-    { stdio: ["ignore", "pipe", "pipe"] }
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        DISPLAY: "",
+        WAYLAND_DISPLAY: "",
+        DBUS_SESSION_BUS_ADDRESS: "",
+        BROWSER: "true",
+      },
+    }
   );
 
   t.after(() => {
