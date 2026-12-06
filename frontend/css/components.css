@@ -1262,8 +1262,28 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
   line-height: 1.5;
 }
 
-.item-set-notes-empty {
+.item-set-notes-empty,
+.account-set-notes-empty {
   color: var(--color-text-muted);
+}
+
+.account-set-notes {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+.account-set-notes--empty {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.account-set-notes-text {
+  display: block;
+  max-width: 440px;
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
 }
 
 /* Row Action Menu Trigger & Popover */

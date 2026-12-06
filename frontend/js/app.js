@@ -4,6 +4,7 @@ import { renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
+import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
@@ -23,6 +24,11 @@ const ROUTES = {
     title: "فئات الأصناف",
     subtitle: "إدارة وتعريف فئات الأصناف والخامات المعتمدة في دليل النظام",
     createPage: createItemsSetsPage,
+  },
+  "account-sets": {
+    title: "فئات الحسابات",
+    subtitle: "إدارة وتعريف فئات الحسابات المعتمدة في الدليل المحاسبي والمالي للنظام",
+    createPage: createAccountsSetsPage,
   },
 };
 
