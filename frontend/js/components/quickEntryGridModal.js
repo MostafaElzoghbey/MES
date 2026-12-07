@@ -206,13 +206,20 @@ export function openQuickEntryGridModal({
             className: "qe-cell-input",
             dataset: { row: String(rowIdx), col: String(colIdx) },
             "aria-label": `${field.label} - صف ${rowIdx + 1}`,
-          }, field.options.map((opt) =>
+          }, [
             el("option", {
-              value: String(opt.value),
-              text: opt.label,
-              selected: String(opt.value) === String(val),
-            })
-          ));
+              value: "",
+              text: field.placeholder || `اختر ${field.label}...`,
+              selected: String(val) === "",
+            }),
+            ...field.options.map((opt) =>
+              el("option", {
+                value: String(opt.value),
+                text: opt.label,
+                selected: String(opt.value) === String(val),
+              })
+            ),
+          ]);
           inputEl.addEventListener("change", () => {
             rowData[field.key] = inputEl.value;
             runValidationAndSyncSummary();
@@ -284,7 +291,7 @@ export function openQuickEntryGridModal({
             e.preventDefault();
             focusCell(rowIdx - 1, colIdx);
           } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-            const isRtl = getComputedStyle(inputEl).direction === "rtl";
+            const isRtl = getComputedStyle(tbody).direction === "rtl";
             const delta = e.key === "ArrowLeft" ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1);
             const nextCol = colIdx + delta;
             if (nextCol < 0 || nextCol >= fields.length) return;

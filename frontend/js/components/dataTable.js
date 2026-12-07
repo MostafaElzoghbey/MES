@@ -1328,18 +1328,27 @@ export function createDataTable(config) {
     quickEntryFields.forEach((field, idx) => {
       let inputEl;
       if (field.type === "enum" && Array.isArray(field.options)) {
+        const currentVal = String(draft[field.key] ?? "");
         inputEl = el("select", {
           className: "select select-compact qe-inline-input",
           "aria-label": field.label,
-        }, field.options.map((opt) =>
+        }, [
           el("option", {
-            value: String(opt.value),
-            text: opt.label,
-            selected: String(opt.value) === String(draft[field.key]),
-          })
-        ));
+            value: "",
+            text: field.placeholder || `اختر ${field.label}...`,
+            selected: currentVal === "",
+          }),
+          ...field.options.map((opt) =>
+            el("option", {
+              value: String(opt.value),
+              text: opt.label,
+              selected: String(opt.value) === currentVal,
+            })
+          ),
+        ]);
         inputEl.addEventListener("change", () => {
           draft[field.key] = inputEl.value;
+          if (!errorEl.hidden) errorEl.hidden = true;
         });
       } else {
         inputEl = el("input", {
@@ -1371,6 +1380,32 @@ export function createDataTable(config) {
         if (e.altKey && (e.code === "KeyD" || e.key.toLowerCase() === "d")) {
           e.preventDefault();
           carryToggleBtn.click();
+          return;
+        }
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          const isRtl = getComputedStyle(bar).direction === "rtl";
+          const delta = e.key === "ArrowLeft" ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1);
+          const nextIdx = idx + delta;
+          if (nextIdx < 0 || nextIdx >= inputNodes.length) return;
+
+          if (inputEl.tagName === "INPUT" && inputEl.type === "text") {
+            const len = inputEl.value.length;
+            const start = inputEl.selectionStart ?? 0;
+            const end = inputEl.selectionEnd ?? 0;
+            const allSelected = len > 0 && start === 0 && end === len;
+            const atStart = start === 0 && end === 0;
+            const atEnd = start === len && end === len;
+            const movingForward = delta > 0;
+            if (!allSelected && !(movingForward ? atEnd : atStart)) {
+              return;
+            }
+          }
+          e.preventDefault();
+          const target = inputNodes[nextIdx];
+          target?.focus({ preventScroll: true });
+          if (typeof target?.select === "function" && target.tagName === "INPUT") {
+            target.select();
+          }
           return;
         }
         if (e.key === "Enter" && !e.shiftKey) {

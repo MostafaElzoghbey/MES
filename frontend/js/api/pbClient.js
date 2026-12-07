@@ -5,7 +5,10 @@ import { APP_CONFIG } from "../config.js";
  */
 
 const FIELD_LABELS_AR = {
-  name: "اسم الوحدة",
+  name: "الاسم",
+  item_set: "فئة الصنف",
+  item_type: "نوع الصنف",
+  net_weight: "الوزن الصافي",
   is_active: "الحالة",
   notes: "الملاحظات",
 };

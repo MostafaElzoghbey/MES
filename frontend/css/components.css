@@ -1290,6 +1290,41 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
   line-height: 1.5;
 }
 
+.item-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.6rem;
+}
+
+.item-badge-chip,
+.item-type-pill,
+.item-weight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1.35;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle, rgba(148, 163, 184, 0.1));
+  color: var(--color-text-primary);
+}
+
+.item-type-pill {
+  color: var(--color-accent, #0f766e);
+  border-color: color-mix(in srgb, var(--color-accent, #0f766e) 28%, transparent);
+  background: color-mix(in srgb, var(--color-accent, #0f766e) 10%, transparent);
+}
+
+.item-weight-cell {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
 /* Row Action Menu Trigger & Popover */
 .row-actions-menu-wrap {
   display: inline-flex;
@@ -2995,6 +3030,12 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
   font-family: inherit;
   font-size: 0.86rem;
   outline: none;
+}
+
+.qe-cell-input option,
+.qe-cell-input optgroup {
+  background-color: var(--color-surface);
+  color: var(--color-text);
 }
 
 .qe-cell-input:focus {
