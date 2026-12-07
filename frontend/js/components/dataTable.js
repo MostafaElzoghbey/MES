@@ -1327,7 +1327,53 @@ export function createDataTable(config) {
 
     quickEntryFields.forEach((field, idx) => {
       let inputEl;
-      if (field.type === "enum" && Array.isArray(field.options)) {
+      let focusTarget = null;
+      if (field.type === "boolean") {
+        let currentBool = Boolean(draft[field.key]);
+        const trueLabel = field.trueLabel || "نعم";
+        const falseLabel = field.falseLabel || "لا";
+
+        const falseBtn = el("button", {
+          type: "button",
+          className: `segmented-toggle-btn ${!currentBool ? "is-active" : ""}`.trim(),
+          text: falseLabel,
+          "aria-pressed": String(!currentBool),
+        });
+        const trueBtn = el("button", {
+          type: "button",
+          className: `segmented-toggle-btn is-positive ${currentBool ? "is-active" : ""}`.trim(),
+          text: trueLabel,
+          "aria-pressed": String(currentBool),
+        });
+
+        const syncBoolUI = (nextVal) => {
+          currentBool = Boolean(nextVal);
+          draft[field.key] = currentBool;
+          falseBtn.classList.toggle("is-active", !currentBool);
+          falseBtn.setAttribute("aria-pressed", String(!currentBool));
+          trueBtn.classList.toggle("is-active", currentBool);
+          trueBtn.setAttribute("aria-pressed", String(currentBool));
+          if (!errorEl.hidden) errorEl.hidden = true;
+        };
+
+        falseBtn.addEventListener("click", () => syncBoolUI(false));
+        trueBtn.addEventListener("click", () => syncBoolUI(true));
+
+        inputEl = el("div", {
+          className: "segmented-toggle qe-inline-input",
+          role: "group",
+          "aria-label": field.label,
+          tabIndex: 0,
+        }, [falseBtn, trueBtn]);
+
+        inputEl.addEventListener("keydown", (e) => {
+          if (e.key === " " || e.code === "Space") {
+            e.preventDefault();
+            syncBoolUI(!currentBool);
+          }
+        });
+        focusTarget = inputEl;
+      } else if (field.type === "enum" && Array.isArray(field.options)) {
         const currentVal = String(draft[field.key] ?? "");
         inputEl = el("select", {
           className: "select select-compact qe-inline-input",
@@ -1945,7 +1991,135 @@ export function createDataTable(config) {
       tbody,
     ]);
 
-    return el("div", { className: "table-wrap" }, [table]);
+    const tableWrap = el("div", { className: "table-wrap" }, [table]);
+    const scrollStartBtn = el("button", {
+      type: "button",
+      className: "table-scroll-btn table-scroll-btn--start",
+      "aria-label": "التمرير لليمين",
+    }, [createIcon("chevronRight", { size: 16 })]);
+    const scrollEndBtn = el("button", {
+      type: "button",
+      className: "table-scroll-btn table-scroll-btn--end",
+      "aria-label": "التمرير لليسار",
+    }, [createIcon("chevronLeft", { size: 16 })]);
+
+    const shell = el("div", { className: "table-scroll-shell" }, [
+      tableWrap,
+      scrollStartBtn,
+      scrollEndBtn,
+    ]);
+
+    const syncScrollAffordances = () => {
+      const overflow = tableWrap.scrollWidth - tableWrap.clientWidth;
+      tableWrap.classList.toggle("is-pannable", overflow > 4);
+      if (overflow <= 4) {
+        shell.classList.remove("has-scroll-start", "has-scroll-end");
+        return;
+      }
+      const isRtl = getComputedStyle(tableWrap).direction === "rtl";
+      const sl = tableWrap.scrollLeft;
+      if (isRtl) {
+        // In modern Chromium/Firefox RTL, scrollLeft is 0 at right edge and negative toward left
+        const absSl = Math.abs(sl);
+        shell.classList.toggle("has-scroll-start", absSl > 4);
+        shell.classList.toggle("has-scroll-end", absSl < overflow - 4);
+      } else {
+        shell.classList.toggle("has-scroll-start", sl > 4);
+        shell.classList.toggle("has-scroll-end", sl < overflow - 4);
+      }
+    };
+
+    const scrollByStep = (direction) => {
+      const isRtl = getComputedStyle(tableWrap).direction === "rtl";
+      const step = Math.max(220, Math.round(tableWrap.clientWidth * 0.45));
+      const dx = direction === "start" ? (isRtl ? step : -step) : (isRtl ? -step : step);
+      tableWrap.scrollBy({ left: dx, behavior: "smooth" });
+    };
+
+    scrollStartBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      scrollByStep("start");
+    });
+    scrollEndBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      scrollByStep("end");
+    });
+
+    tableWrap.addEventListener("scroll", syncScrollAffordances, { passive: true });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(syncScrollAffordances).observe(tableWrap);
+    }
+
+    // Shift + MouseWheel horizontal smooth scroll
+    tableWrap.addEventListener("wheel", (e) => {
+      if (!e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      if (tableWrap.scrollWidth <= tableWrap.clientWidth) return;
+      e.preventDefault();
+      tableWrap.scrollLeft += e.deltaY;
+    }, { passive: false });
+
+    // Drag-to-pan horizontal scroll on non-interactive table areas
+    let panState = null;
+    let suppressNextClick = false;
+
+    tableWrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || tableWrap.scrollWidth <= tableWrap.clientWidth) return;
+      if (e.target?.closest?.("button, a, input, select, textarea, label, [role='button'], .action-menu-popover")) {
+        return;
+      }
+      panState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startScrollLeft: tableWrap.scrollLeft,
+        moved: false,
+      };
+    });
+
+    tableWrap.addEventListener("pointermove", (e) => {
+      if (!panState || e.pointerId !== panState.pointerId) return;
+      const dx = e.clientX - panState.startX;
+      if (!panState.moved && Math.abs(dx) > 5) {
+        panState.moved = true;
+        tableWrap.classList.add("is-panning");
+        try {
+          tableWrap.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      }
+      if (panState.moved) {
+        tableWrap.scrollLeft = panState.startScrollLeft - dx;
+      }
+    });
+
+    const endPan = (e) => {
+      if (!panState || (e.pointerId !== undefined && e.pointerId !== panState.pointerId)) return;
+      if (panState.moved) {
+        suppressNextClick = true;
+        setTimeout(() => {
+          suppressNextClick = false;
+        }, 0);
+        try {
+          if (tableWrap.hasPointerCapture(panState.pointerId)) {
+            tableWrap.releasePointerCapture(panState.pointerId);
+          }
+        } catch (_) {}
+      }
+      panState = null;
+      tableWrap.classList.remove("is-panning");
+    };
+
+    tableWrap.addEventListener("pointerup", endPan);
+    tableWrap.addEventListener("pointercancel", endPan);
+
+    tableWrap.addEventListener("click", (e) => {
+      if (suppressNextClick) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    requestAnimationFrame(syncScrollAffordances);
+
+    return shell;
   }
 
   function renderDefaultCard(row) {

@@ -39,6 +39,8 @@ export function openQuickEntryGridModal({
   let rows = Array.from({ length: initialRowCount }, () => buildQuickEntryDefaults(fields));
   let saving = false;
   let lastValidation = [];
+  let activeRowIdx = 0;
+  const revealedRows = new Set();
 
   const summaryEl = el("div", { className: "qe-grid-summary" });
   const progressWrap = el("div", { className: "qe-progress-wrap", hidden: true });
@@ -84,24 +86,32 @@ export function openQuickEntryGridModal({
     });
   }
 
-  function runValidationAndSyncSummary() {
+  function runValidationAndSyncSummary({ forceRevealAll = false } = {}) {
     lastValidation = validateQuickEntryBatch(rows, {
       fields,
       existingRows,
       validateRecord,
     });
 
+    if (forceRevealAll) {
+      lastValidation.forEach((res, idx) => {
+        if (!res.empty) revealedRows.add(idx);
+      });
+    }
+
     const nonEmpty = lastValidation.filter((r) => !r.empty);
     const validCount = nonEmpty.filter((r) => r.valid).length;
-    const errorCount = nonEmpty.filter((r) => !r.valid).length;
+    const visibleErrorCount = lastValidation.filter(
+      (res, idx) => !res.empty && !res.valid && (forceRevealAll || (idx !== activeRowIdx && revealedRows.has(idx)))
+    ).length;
 
     clearChildren(summaryEl);
     summaryEl.appendChild(
       el("span", { className: "qe-stat-pill qe-stat-pill--ready", text: `جاهز للحفظ: ${formatNumber(validCount, 0)}` })
     );
-    if (errorCount > 0) {
+    if (visibleErrorCount > 0) {
       summaryEl.appendChild(
-        el("span", { className: "qe-stat-pill qe-stat-pill--error", text: `أخطاء: ${formatNumber(errorCount, 0)}` })
+        el("span", { className: "qe-stat-pill qe-stat-pill--error", text: `أخطاء: ${formatNumber(visibleErrorCount, 0)}` })
       );
     }
 
@@ -110,12 +120,13 @@ export function openQuickEntryGridModal({
     lastValidation.forEach((res, idx) => {
       const tr = trNodes[idx];
       if (!tr) return;
+      const showError = !res.empty && !res.valid && (forceRevealAll || (idx !== activeRowIdx && revealedRows.has(idx)));
       const errCell = tr.querySelector(".qe-row-status");
-      tr.classList.toggle("qe-row--invalid", !res.empty && !res.valid);
+      tr.classList.toggle("qe-row--invalid", showError);
       tr.classList.toggle("qe-row--valid", !res.empty && res.valid);
       if (errCell) {
         clearChildren(errCell);
-        if (!res.empty && !res.valid) {
+        if (showError) {
           const badge = el("span", { className: "qe-row-error-badge", text: "خطأ" });
           setTooltip(badge, res.error);
           errCell.appendChild(badge);
@@ -182,16 +193,19 @@ export function openQuickEntryGridModal({
       rows.push(buildQuickEntryDefaults(fields));
     }
 
-    renderBody();
+    for (let r = 0; r < matrix.length; r++) {
+      revealedRows.add(startRow + r);
+    }
+    renderBody({ forceRevealAll: true });
     showToast(`تم لصق ${formatNumber(matrix.length, 0)} سطر في جدول الإدخال السريع.`, "info", 2200);
     return true;
   }
 
-  function renderBody() {
+  function renderBody({ forceRevealAll = false } = {}) {
     clearChildren(tbody);
 
     rows.forEach((rowData, rowIdx) => {
-      const tr = el("tr", { className: "qe-grid-row" });
+      const tr = el("tr", { className: "qe-grid-row", dataset: { rowIdx: String(rowIdx) } });
 
       tr.appendChild(
         el("td", { className: "qe-col-num ltr-num", text: formatNumber(rowIdx + 1, 0) })
@@ -201,7 +215,60 @@ export function openQuickEntryGridModal({
         const val = rowData[field.key] ?? "";
         let inputEl;
 
-        if (field.type === "enum" && Array.isArray(field.options)) {
+        if (field.type === "boolean") {
+          let currentBool = Boolean(val);
+          const trueLabel = field.trueLabel || "نعم";
+          const falseLabel = field.falseLabel || "لا";
+
+          const falseBtn = el("button", {
+            type: "button",
+            className: `segmented-toggle-btn ${!currentBool ? "is-active" : ""}`.trim(),
+            text: falseLabel,
+            tabIndex: -1,
+            "aria-pressed": String(!currentBool),
+          });
+          const trueBtn = el("button", {
+            type: "button",
+            className: `segmented-toggle-btn is-positive ${currentBool ? "is-active" : ""}`.trim(),
+            text: trueLabel,
+            tabIndex: -1,
+            "aria-pressed": String(currentBool),
+          });
+
+          const syncBoolUI = (nextVal) => {
+            currentBool = Boolean(nextVal);
+            rowData[field.key] = currentBool;
+            falseBtn.classList.toggle("is-active", !currentBool);
+            falseBtn.setAttribute("aria-pressed", String(!currentBool));
+            trueBtn.classList.toggle("is-active", currentBool);
+            trueBtn.setAttribute("aria-pressed", String(currentBool));
+            runValidationAndSyncSummary();
+          };
+
+          falseBtn.addEventListener("click", () => {
+            syncBoolUI(false);
+            inputEl.focus({ preventScroll: true });
+          });
+          trueBtn.addEventListener("click", () => {
+            syncBoolUI(true);
+            inputEl.focus({ preventScroll: true });
+          });
+
+          inputEl = el("div", {
+            className: "segmented-toggle segmented-toggle--cell",
+            role: "group",
+            tabIndex: 0,
+            dataset: { row: String(rowIdx), col: String(colIdx) },
+            "aria-label": `${field.label} - صف ${rowIdx + 1}`,
+          }, [falseBtn, trueBtn]);
+
+          inputEl.addEventListener("keydown", (e) => {
+            if (e.key === " " || e.code === "Space") {
+              e.preventDefault();
+              syncBoolUI(!currentBool);
+            }
+          });
+        } else if (field.type === "enum" && Array.isArray(field.options)) {
           inputEl = el("select", {
             className: "qe-cell-input",
             dataset: { row: String(rowIdx), col: String(colIdx) },
@@ -347,12 +414,39 @@ export function openQuickEntryGridModal({
       tbody.appendChild(tr);
     });
 
-    runValidationAndSyncSummary();
+    runValidationAndSyncSummary({ forceRevealAll });
   }
+
+  tbody.addEventListener("focusin", (e) => {
+    const tr = e.target?.closest?.("tr[data-row-idx]");
+    if (!tr) return;
+    const nextIdx = Number(tr.dataset.rowIdx);
+    if (Number.isInteger(nextIdx) && nextIdx !== activeRowIdx) {
+      const prevIdx = activeRowIdx;
+      activeRowIdx = nextIdx;
+      if (prevIdx >= 0 && prevIdx < rows.length && !isQuickEntryRowEmpty(rows[prevIdx], fields)) {
+        revealedRows.add(prevIdx);
+      }
+      runValidationAndSyncSummary();
+    }
+  });
+
+  tbody.addEventListener("focusout", (e) => {
+    const prevTr = e.target?.closest?.("tr[data-row-idx]");
+    if (!prevTr) return;
+    const nextTarget = e.relatedTarget;
+    if (nextTarget && tbody.contains(nextTarget)) return;
+    const leftIdx = Number(prevTr.dataset.rowIdx);
+    activeRowIdx = -1;
+    if (Number.isInteger(leftIdx) && leftIdx >= 0 && leftIdx < rows.length && !isQuickEntryRowEmpty(rows[leftIdx], fields)) {
+      revealedRows.add(leftIdx);
+    }
+    runValidationAndSyncSummary();
+  });
 
   async function handleBatchSave() {
     if (saving) return;
-    runValidationAndSyncSummary();
+    runValidationAndSyncSummary({ forceRevealAll: true });
 
     const validItems = lastValidation.filter((r) => !r.empty && r.valid);
     const invalidItems = lastValidation.filter((r) => !r.empty && !r.valid);

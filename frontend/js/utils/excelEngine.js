@@ -644,14 +644,21 @@ export function analyzeSheetForImport(rawRows = [], schemaColumns = []) {
     }
   }
 
-  const dataRows = rawRows
-    .slice(headerRowIdx + 1)
-    .filter((r) => Array.isArray(r) && r.some((cell) => normalizeText(cell) !== ""));
+  const dataRows = [];
+  const dataRowNumbers = [];
+  for (let i = headerRowIdx + 1; i < rawRows.length; i++) {
+    const r = rawRows[i];
+    if (Array.isArray(r) && r.some((cell) => normalizeText(cell) !== "")) {
+      dataRows.push(r);
+      dataRowNumbers.push(i + 1);
+    }
+  }
 
   return {
     headerRowIndex: headerRowIdx,
     headers,
     dataRows,
+    dataRowNumbers,
     mapping,
   };
 }
@@ -702,7 +709,7 @@ export function coerceImportedValue(raw, col) {
 /**
  * يحوّل صفوف البيانات الخام إلى كائنات مطابقة لمخطط الجدول حسب ربط الأعمدة.
  */
-export function mapRowsWithSchema(dataRows = [], schemaColumns = [], mapping = {}) {
+export function mapRowsWithSchema(dataRows = [], schemaColumns = [], mapping = {}, dataRowNumbers = null) {
   return dataRows.map((row, idx) => {
     const record = {};
     for (const col of schemaColumns) {
@@ -710,11 +717,45 @@ export function mapRowsWithSchema(dataRows = [], schemaColumns = [], mapping = {
       const rawVal = colIdx !== undefined && colIdx !== null && colIdx >= 0 ? row[colIdx] : undefined;
       record[col.key] = coerceImportedValue(rawVal, col);
     }
+    const excelRowNumber = Array.isArray(dataRowNumbers) && Number.isFinite(dataRowNumbers[idx])
+      ? dataRowNumbers[idx]
+      : idx + 1;
     return {
       rowNumber: idx + 1,
+      excelRowNumber,
       record,
     };
   });
+}
+
+/**
+ * يستخرج رسالة خطأ واضحة من أخطاء الحفظ أو الخادم أثناء الاستيراد.
+ */
+export function extractImportErrorMessage(err) {
+  if (!err) return "حدث خطأ غير معروف أثناء الحفظ.";
+  if (typeof err === "string") return err.trim() || "حدث خطأ غير معروف أثناء الحفظ.";
+  if (typeof err.message === "string" && err.message.trim()) return err.message.trim();
+  return "حدث خطأ غير متوقع أثناء الحفظ.";
+}
+
+/**
+ * يجهز بيانات وأعمدة ملف Excel للسطور التي فشلت أو احتوت على أخطاء لتسهيل مراجعتها وإعادة استيرادها.
+ */
+export function buildFailedImportRowsDataset(reportRows = [], schemaColumns = []) {
+  const failedItems = reportRows.filter((r) => r.status === "failed" || r.status === "error");
+  const columns = [
+    { key: "__excel_row", label: "رقم الصف في الملف الأصلي", type: "number" },
+    { key: "__error_stage", label: "مرحلة الفشل", type: "text" },
+    { key: "__error_reason", label: "سبب الفشل / الخطأ", type: "text" },
+    ...schemaColumns,
+  ];
+  const rows = failedItems.map((item) => ({
+    __excel_row: item.excelRowNumber ?? item.rowNumber,
+    __error_stage: item.status === "failed" ? "فشل الحفظ" : "خطأ فحص مسبق",
+    __error_reason: item.reason || "خطأ غير محدد",
+    ...(item.record || {}),
+  }));
+  return { columns, rows };
 }
 
 /* -------------------------------------------------------------------------- */

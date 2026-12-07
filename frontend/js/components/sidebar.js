@@ -12,6 +12,7 @@ const NAV_SECTIONS = [
       { id: "account-sets", label: "فئات الحسابات", icon: "cards", status: "live" },
       { id: "production-lines", label: "خطوط الإنتاج", icon: "cog", status: "live" },
       { id: "items", label: "الأصناف والخامات", icon: "clipboardList", status: "live" },
+      { id: "item-units-relations", label: "وحدات الأصناف", icon: "scale", status: "live" },
       { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
     ],
   },

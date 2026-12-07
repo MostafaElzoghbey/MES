@@ -5,8 +5,10 @@ import JSZip from "jszip";
 import {
   analyzeSheetForImport,
   buildCsvText,
+  buildFailedImportRowsDataset,
   buildXlsxBytes,
   coerceImportedValue,
+  extractImportErrorMessage,
   mapRowsWithSchema,
   parseSpreadsheetBuffer,
 } from "../frontend/js/utils/excelEngine.js";
@@ -167,4 +169,55 @@ test("coerceImportedValue and buildCsvText handle Arabic numbers, booleans, and 
   assert.ok(csv.startsWith("\uFEFF"));
   assert.match(csv, /"شيكارة ""كبيرة"""/);
   assert.match(csv, /"سطر, مهم"/);
+});
+
+test("analyzeSheetForImport & mapRowsWithSchema track exact 1-based Excel row numbers across banner and blank rows", () => {
+  const rawRows = [
+    ["تقرير الأصناف"], // row 1: banner
+    ["اسم الوحدة", "الرمز", "الملاحظات", "الحالة"], // row 2: headers
+    [], // row 3: blank row
+    ["كيلوجرام", "كجم", "", "نشط"], // row 4: data 1
+    ["", "", "", ""], // row 5: blank row
+    ["طن", "طن", "ملاحظة", "معطلة"], // row 6: data 2
+  ];
+
+  const analysis = analyzeSheetForImport(rawRows, UNIT_SCHEMA);
+  assert.equal(analysis.headerRowIndex, 1);
+  assert.deepEqual(analysis.dataRowNumbers, [4, 6]);
+
+  const mapped = mapRowsWithSchema(analysis.dataRows, UNIT_SCHEMA, analysis.mapping, analysis.dataRowNumbers);
+  assert.equal(mapped.length, 2);
+  assert.equal(mapped[0].rowNumber, 1);
+  assert.equal(mapped[0].excelRowNumber, 4);
+  assert.equal(mapped[1].rowNumber, 2);
+  assert.equal(mapped[1].excelRowNumber, 6);
+});
+
+test("extractImportErrorMessage and buildFailedImportRowsDataset produce exportable failed-rows Excel dataset", async () => {
+  assert.equal(extractImportErrorMessage(new Error("القيمة مكررة في قاعدة البيانات")), "القيمة مكررة في قاعدة البيانات");
+  assert.equal(extractImportErrorMessage("خطأ اتصال"), "خطأ اتصال");
+  assert.match(extractImportErrorMessage(null), /خطأ غير معروف/);
+
+  const reportRows = [
+    { rowNumber: 1, excelRowNumber: 2, status: "created", reason: "تمت الإضافة بنجاح", record: { name: "كيلو", symbol: "ك", notes: "", is_active: true } },
+    { rowNumber: 2, excelRowNumber: 3, status: "failed", reason: "اسم الوحدة مستخدم مسبقاً", record: { name: "جرام", symbol: "جم", notes: "مكرر", is_active: true } },
+    { rowNumber: 3, excelRowNumber: 5, status: "error", reason: "الرمز مطلوب", record: { name: "لتر", symbol: "", notes: "", is_active: true } },
+    { rowNumber: 4, excelRowNumber: 6, status: "skipped", reason: "موجود مسبقاً", record: { name: "طن", symbol: "ط", notes: "", is_active: true } },
+  ];
+
+  const { columns, rows } = buildFailedImportRowsDataset(reportRows, UNIT_SCHEMA);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].__excel_row, 3);
+  assert.equal(rows[0].__error_stage, "فشل الحفظ");
+  assert.equal(rows[0].__error_reason, "اسم الوحدة مستخدم مسبقاً");
+  assert.equal(rows[0].name, "جرام");
+  assert.equal(rows[1].__excel_row, 5);
+  assert.equal(rows[1].__error_stage, "خطأ فحص مسبق");
+  assert.equal(rows[1].__error_reason, "الرمز مطلوب");
+
+  const xlsxBytes = await buildXlsxBytes({ sheetName: "السطور الفاشلة", columns, rows, rtl: true });
+  const parsed = await parseSpreadsheetBuffer(xlsxBytes.buffer, "failed-rows.xlsx");
+  const reAnalysis = analyzeSheetForImport(parsed.sheets[0].rows, UNIT_SCHEMA);
+  assert.equal(reAnalysis.mapping.name, 3);
+  assert.equal(reAnalysis.mapping.symbol, 4);
 });

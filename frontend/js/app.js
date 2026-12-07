@@ -6,6 +6,7 @@ import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
 import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
 import { createItemsPage } from "./pages/itemsPage.js";
+import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
@@ -42,6 +43,11 @@ const ROUTES = {
     title: "الأصناف والخامات",
     subtitle: "إدارة وتعريف دليل الأصناف والمنتجات والخامات المعتمدة في النظام",
     createPage: createItemsPage,
+  },
+  "item-units-relations": {
+    title: "وحدات الأصناف",
+    subtitle: "إدارة ربط الأصناف بوحدات القياس ومعاملات التحويل والأسعار الاسترشادية",
+    createPage: createItemUnitsRelationsPage,
   },
 };
 

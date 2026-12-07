@@ -3,7 +3,9 @@ import { createIcon } from "../utils/icons.js";
 import { formatNumber } from "../utils/format.js";
 import {
   analyzeSheetForImport,
+  buildFailedImportRowsDataset,
   buildXlsxBytes,
+  extractImportErrorMessage,
   mapRowsWithSchema,
   parseSpreadsheetBuffer,
   triggerFileDownload,
@@ -11,14 +13,57 @@ import {
 import { openModal } from "./modal.js";
 import { showToast } from "./toast.js";
 
+const REPORT_STATUS_META = {
+  created: { label: "تمت الإضافة", badgeClass: "badge-active", rowClass: "" },
+  updated: { label: "تم التحديث", badgeClass: "excel-badge-update", rowClass: "" },
+  failed: { label: "فشل الحفظ", badgeClass: "excel-badge-error", rowClass: "excel-row-error" },
+  error: { label: "خطأ فحص", badgeClass: "excel-badge-error", rowClass: "excel-row-error" },
+  skipped: { label: "تم التخطي", badgeClass: "badge-inactive", rowClass: "row-inactive" },
+};
+
+function formatSchemaCell(col, record) {
+  const v = record?.[col.key];
+  if (col.type === "boolean") return v ? "نشطة" : "معطلة";
+  if (v === "" || v === undefined || v === null) return "—";
+  return String(v);
+}
+
+function formatRowNumbersSummary(rowNumbers, maxDisplay = 12) {
+  const formatted = rowNumbers.slice(0, maxDisplay).map((n) => formatNumber(n, 0));
+  const extra = rowNumbers.length - maxDisplay;
+  return extra > 0
+    ? `${formatted.join("، ")} (+${formatNumber(extra, 0)} أخرى)`
+    : formatted.join("، ");
+}
+
+function buildFilterTabsBar(tabs, activeKey, onSelect) {
+  return el(
+    "div",
+    { className: "excel-summary-bar" },
+    tabs
+      .filter((t) => t.alwaysShow || t.count > 0)
+      .map((tab) =>
+        el("button", {
+          type: "button",
+          className: `excel-filter-pill excel-filter-pill--${tab.variant} ${activeKey === tab.key ? "is-active" : ""}`.trim(),
+          "aria-pressed": activeKey === tab.key ? "true" : "false",
+          onClick: () => onSelect(tab.key),
+        }, [
+          el("span", { text: tab.label }),
+          el("span", { className: "excel-filter-count ltr-num", text: formatNumber(tab.count, 0) }),
+        ])
+      )
+  );
+}
+
 /**
  * نافذة الاستيراد الديناميكي لملفات الإكسل والجداول (عامة لكل شاشات النظام).
  * تدعم:
  * - السحب والإفلات أو اختيار ملف بأي صيغة (XLSX / XLS / CSV / TSV / ODS / HTML-XLS)
  * - اختيار الورقة تلقائياً مع إمكانية التبديل بين أوراق العمل
  * - ربط الأعمدة تلقائياً مع إمكانية التعديل اليدوي
- * - معاينة صفوف البيانات والتحقق المسبق قبل الحفظ
- * - خيار تخطي السجلات الموجودة أو تحديثها
+ * - معاينة صفوف البيانات مع تصفية الأخطاء وتحديد أرقام صفوف Excel بدقة
+ * - تتبع التقدم أثناء الاستيراد وعرض تقرير تفصيلي بالصفوف الناجحة والفاشلة مع تصدير الأخطاء
  */
 export function openExcelImportModal({
   title = "استيراد بيانات من ملف Excel",
@@ -35,16 +80,14 @@ export function openExcelImportModal({
   let workbook = null;
   let selectedSheetIndex = 0;
   let analysis = null;
-  let conflictMode = typeof onUpdateRow === "function" ? "skip" : "skip";
+  let conflictMode = "skip";
   let importing = false;
+  let previewFilter = "all";
+  let importReport = null;
+  let reportFilter = "all";
 
   const contentSlot = el("div", { className: "excel-modal-stack" });
-  const importBtn = el("button", {
-    type: "button",
-    className: "btn btn-primary",
-    disabled: true,
-    text: "بدء الاستيراد",
-  });
+  const footerSlot = el("div", { className: "excel-footer-actions" });
 
   const fileInput = el("input", {
     type: "file",
@@ -72,11 +115,37 @@ export function openExcelImportModal({
     }
   }
 
+  async function downloadFailedRowsExcel() {
+    if (!importReport) return;
+    try {
+      const { columns, rows } = buildFailedImportRowsDataset(importReport.rows, schemaColumns);
+      if (rows.length === 0) return;
+      const bytes = await buildXlsxBytes({
+        sheetName: "السطور الفاشلة",
+        columns,
+        rows,
+        rtl: true,
+      });
+      triggerFileDownload(
+        bytes,
+        `${filePrefix}-failed-rows.xlsx`,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      showToast("تم تصدير ملف السطور الفاشلة بنجاح.", "success", 2500);
+    } catch (err) {
+      showToast(err.message || "تعذر تصدير ملف السطور الفاشلة.", "error");
+    }
+  }
+
   function evaluatePreviewRows() {
     if (!analysis || analysis.dataRows.length === 0) return [];
-    const mapped = mapRowsWithSchema(analysis.dataRows, schemaColumns, analysis.mapping);
+    const mapped = mapRowsWithSchema(
+      analysis.dataRows,
+      schemaColumns,
+      analysis.mapping,
+      analysis.dataRowNumbers
+    );
 
-    // Build working snapshot so in-file duplicates are detected sequentially
     const workingExisting = [...existingRows];
     const results = [];
 
@@ -116,17 +185,245 @@ export function openExcelImportModal({
     return results;
   }
 
+  function renderFooter({ actionableCount = 0 } = {}) {
+    clearChildren(footerSlot);
+
+    if (importReport) {
+      const totalErrors = importReport.failed + importReport.preErrors;
+      if (totalErrors > 0) {
+        footerSlot.appendChild(
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary",
+            onClick: downloadFailedRowsExcel,
+          }, [
+            createIcon("download", { size: 15 }),
+            el("span", { text: `تحميل السطور الفاشلة (${formatNumber(totalErrors, 0)})` }),
+          ])
+        );
+      }
+
+      footerSlot.appendChild(
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost",
+          onClick: () => {
+            workbook = null;
+            analysis = null;
+            importReport = null;
+            previewFilter = "all";
+            reportFilter = "all";
+            renderUI();
+          },
+        }, [
+          createIcon("refresh", { size: 15 }),
+          el("span", { text: "استيراد ملف آخر" }),
+        ])
+      );
+
+      footerSlot.appendChild(
+        el("button", {
+          type: "button",
+          className: "btn btn-primary",
+          text: "إغلاق",
+          onClick: () => close(),
+        })
+      );
+      return;
+    }
+
+    footerSlot.appendChild(
+      el("button", {
+        type: "button",
+        className: "btn btn-secondary",
+        text: "إلغاء",
+        disabled: importing,
+        onClick: () => close(),
+      })
+    );
+
+    footerSlot.appendChild(
+      el("button", {
+        type: "button",
+        className: "btn btn-primary",
+        disabled: importing || !workbook || !analysis || actionableCount === 0,
+        text: importing
+          ? "جاري الاستيراد..."
+          : actionableCount > 0
+            ? `استيراد (${formatNumber(actionableCount, 0)})`
+            : "لا توجد صفوف صالحة للاستيراد",
+        onClick: handleStartImport,
+      })
+    );
+  }
+
+  function renderReportView() {
+    const { rows, created, updated, failed, skipped, preErrors } = importReport;
+    const totalSucceeded = created + updated;
+    const totalProblems = failed + preErrors;
+
+    let bannerVariant = "success";
+    let bannerIcon = "checkCircle";
+    let bannerTitle = "تم استيراد البيانات بنجاح";
+    let bannerSub = `تمت معالجة ${formatNumber(rows.length, 0)} صفاً من ملف "${workbook?.filename || ""}".`;
+
+    if (totalProblems > 0 && totalSucceeded > 0) {
+      bannerVariant = "warning";
+      bannerIcon = "alert";
+      bannerTitle = "اكتمل الاستيراد مع وجود سطور تحتاج مراجعة";
+      bannerSub = `نجح ${formatNumber(totalSucceeded, 0)} صف، بينما فشل أو تعذر إدخال ${formatNumber(totalProblems, 0)} صف.`;
+    } else if (totalProblems > 0 && totalSucceeded === 0) {
+      bannerVariant = "danger";
+      bannerIcon = "alert";
+      bannerTitle = "تعذر استيراد السطور المحددة";
+      bannerSub = `فشل إدخال ${formatNumber(totalProblems, 0)} صف. راجع أرقام الصفوف وأسباب الفشل أدناه.`;
+    }
+
+    contentSlot.appendChild(
+      el("div", { className: `excel-report-banner excel-report-banner--${bannerVariant}` }, [
+        el("div", { className: "excel-report-banner-icon" }, [createIcon(bannerIcon, { size: 22 })]),
+        el("div", { className: "excel-report-banner-text" }, [
+          el("strong", { text: bannerTitle }),
+          el("span", { text: bannerSub }),
+        ]),
+      ])
+    );
+
+    const failedRowNums = rows
+      .filter((r) => r.status === "failed")
+      .map((r) => r.excelRowNumber ?? r.rowNumber);
+    const preErrorRowNums = rows
+      .filter((r) => r.status === "error")
+      .map((r) => r.excelRowNumber ?? r.rowNumber);
+
+    if (failedRowNums.length > 0 || preErrorRowNums.length > 0) {
+      const allProblemRows = [...failedRowNums, ...preErrorRowNums].sort((a, b) => a - b);
+      const calloutLines = [];
+      if (failedRowNums.length > 0) {
+        calloutLines.push(
+          el("div", { className: "excel-problem-line" }, [
+            el("strong", { text: "سطور فشل حفظها في قاعدة البيانات (صف Excel): " }),
+            el("span", { className: "ltr-num", text: formatRowNumbersSummary(failedRowNums, 15) }),
+          ])
+        );
+      }
+      if (preErrorRowNums.length > 0) {
+        calloutLines.push(
+          el("div", { className: "excel-problem-line" }, [
+            el("strong", { text: "سطور بها أخطاء فحص مسبق (صف Excel): " }),
+            el("span", { className: "ltr-num", text: formatRowNumbersSummary(preErrorRowNums, 15) }),
+          ])
+        );
+      }
+
+      contentSlot.appendChild(
+        el("div", { className: "excel-problem-callout" }, [
+          el("div", { className: "excel-problem-callout-body" }, calloutLines),
+          navigator?.clipboard?.writeText
+            ? el("button", {
+                type: "button",
+                className: "btn btn-ghost btn-sm",
+                onClick: async () => {
+                  try {
+                    await navigator.clipboard.writeText(allProblemRows.join(", "));
+                    showToast("تم نسخ أرقام السطور الفاشلة.", "success", 2000);
+                  } catch (_) {
+                    showToast("تعذر النسخ إلى الحافظة.", "error", 2000);
+                  }
+                },
+              }, [
+                createIcon("copy", { size: 14 }),
+                el("span", { text: "نسخ أرقام السطور" }),
+              ])
+            : null,
+        ])
+      );
+    }
+
+    const tabs = [
+      { key: "all", label: "الكل", count: rows.length, variant: "neutral", alwaysShow: true },
+      { key: "failed", label: "فشل الحفظ", count: failed, variant: "danger" },
+      { key: "error", label: "أخطاء فحص", count: preErrors, variant: "danger" },
+      { key: "created", label: "تمت الإضافة", count: created, variant: "success" },
+      { key: "updated", label: "تم التحديث", count: updated, variant: "accent" },
+      { key: "skipped", label: "تم التخطي", count: skipped, variant: "muted" },
+    ];
+
+    const filteredRows = reportFilter === "all"
+      ? rows
+      : rows.filter((r) => r.status === reportFilter);
+    const displayLimit = 200;
+    const visibleRows = filteredRows.slice(0, displayLimit);
+
+    const reportTable = el("div", { className: "excel-preview-wrap excel-report-wrap" }, [
+      el("table", { className: "data-table excel-preview-table" }, [
+        el("thead", {}, [
+          el("tr", {}, [
+            el("th", { text: "صف Excel" }),
+            el("th", { text: "الحالة" }),
+            el("th", { text: "التفاصيل / سبب الفشل" }),
+            ...schemaColumns.map((c) => el("th", { text: c.label })),
+          ]),
+        ]),
+        el("tbody", {}, visibleRows.map((item) => {
+          const meta = REPORT_STATUS_META[item.status] || REPORT_STATUS_META.failed;
+          const rowNum = item.excelRowNumber ?? item.rowNumber;
+          return el("tr", { className: meta.rowClass }, [
+            el("td", {}, [
+              el("span", { className: "excel-row-chip ltr-num", text: `صف ${formatNumber(rowNum, 0)}` }),
+            ]),
+            el("td", {}, [
+              el("span", { className: `badge ${meta.badgeClass}`, text: meta.label }),
+            ]),
+            el("td", {}, [
+              el("span", {
+                className: `excel-status-note excel-status-note--${item.status === "skipped" ? "skip" : item.status === "failed" ? "error" : item.status}`,
+                text: item.reason || "—",
+              }),
+            ]),
+            ...schemaColumns.map((c) => el("td", { text: formatSchemaCell(c, item.record) })),
+          ]);
+        })),
+      ]),
+    ]);
+
+    contentSlot.appendChild(
+      el("div", { className: "excel-section" }, [
+        buildFilterTabsBar(tabs, reportFilter, (key) => {
+          reportFilter = key;
+          renderUI();
+        }),
+        visibleRows.length > 0
+          ? reportTable
+          : el("p", { className: "unit-notes", text: "لا توجد سطور مطابقة للتصفية المحددة." }),
+        filteredRows.length > displayLimit
+          ? el("p", {
+              className: "form-help",
+              text: `تُعرض أول ${formatNumber(displayLimit, 0)} صفاً من أصل ${formatNumber(filteredRows.length, 0)} صف في هذه التصفية.`,
+            })
+          : null,
+      ])
+    );
+
+    renderFooter();
+  }
+
   function renderUI(errorMessage = null) {
     clearChildren(contentSlot);
+
+    if (importReport) {
+      renderReportView();
+      return;
+    }
 
     const dropzone = el("div", {
       className: "excel-dropzone",
       tabindex: "0",
       role: "button",
       "aria-label": "اضغط لاختيار ملف إكسل أو اسحب الملف هنا",
-      onClick: () => fileInput.click(),
+      onClick: () => !importing && fileInput.click(),
       onKeydown: (e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if ((e.key === "Enter" || e.key === " ") && !importing) {
           e.preventDefault();
           fileInput.click();
         }
@@ -147,6 +444,7 @@ export function openExcelImportModal({
         el("button", {
           type: "button",
           className: "btn btn-secondary btn-sm",
+          disabled: importing,
           onClick: (e) => {
             e.stopPropagation();
             fileInput.click();
@@ -155,6 +453,7 @@ export function openExcelImportModal({
         el("button", {
           type: "button",
           className: "btn btn-ghost btn-sm",
+          disabled: importing,
           onClick: (e) => {
             e.stopPropagation();
             downloadTemplate();
@@ -164,6 +463,7 @@ export function openExcelImportModal({
     ]);
 
     dropzone.addEventListener("dragover", (e) => {
+      if (importing) return;
       e.preventDefault();
       dropzone.classList.add("is-dragover");
     });
@@ -171,6 +471,7 @@ export function openExcelImportModal({
       dropzone.classList.remove("is-dragover");
     });
     dropzone.addEventListener("drop", (e) => {
+      if (importing) return;
       e.preventDefault();
       dropzone.classList.remove("is-dragover");
       const file = e.dataTransfer?.files?.[0];
@@ -182,14 +483,12 @@ export function openExcelImportModal({
 
     if (errorMessage) {
       contentSlot.appendChild(el("div", { className: "form-error", text: errorMessage }));
-      importBtn.disabled = true;
-      importBtn.textContent = "بدء الاستيراد";
+      renderFooter({ actionableCount: 0 });
       return;
     }
 
     if (!workbook || !analysis) {
-      importBtn.disabled = true;
-      importBtn.textContent = "بدء الاستيراد";
+      renderFooter({ actionableCount: 0 });
       return;
     }
 
@@ -197,7 +496,7 @@ export function openExcelImportModal({
     const configRow = el("div", { className: "excel-config-grid" });
 
     if (workbook.sheets.length > 1) {
-      const sheetSelect = el("select", { className: "select" },
+      const sheetSelect = el("select", { className: "select", disabled: importing },
         workbook.sheets.map((s, idx) =>
           el("option", { value: String(idx), text: `${s.name} (${s.rows.length} صف)`, selected: idx === selectedSheetIndex })
         )
@@ -205,6 +504,7 @@ export function openExcelImportModal({
       sheetSelect.addEventListener("change", () => {
         selectedSheetIndex = Number(sheetSelect.value);
         analysis = analyzeSheetForImport(workbook.sheets[selectedSheetIndex]?.rows || [], schemaColumns);
+        previewFilter = "all";
         renderUI();
       });
       configRow.appendChild(
@@ -216,7 +516,7 @@ export function openExcelImportModal({
     }
 
     if (typeof onUpdateRow === "function") {
-      const conflictSelect = el("select", { className: "select" }, [
+      const conflictSelect = el("select", { className: "select", disabled: importing }, [
         el("option", { value: "skip", text: "تخطي السجلات الموجودة مسبقاً", selected: conflictMode === "skip" }),
         el("option", { value: "update", text: "تحديث السجلات الموجودة مسبقاً", selected: conflictMode === "update" }),
       ]);
@@ -239,7 +539,7 @@ export function openExcelImportModal({
     // Dynamic Column Mapping section
     const mappingGrid = el("div", { className: "excel-mapping-grid" },
       schemaColumns.map((col) => {
-        const select = el("select", { className: "select" }, [
+        const select = el("select", { className: "select", disabled: importing }, [
           el("option", { value: "-1", text: "— غير مربوط (افتراضي) —", selected: analysis.mapping[col.key] === undefined }),
           ...analysis.headers.map((h, idx) =>
             el("option", {
@@ -280,58 +580,82 @@ export function openExcelImportModal({
     const skipCount = previewRows.filter((r) => r.status === "skip").length;
     const errorCount = previewRows.filter((r) => r.status === "error").length;
 
-    const summaryBar = el("div", { className: "excel-summary-bar" }, [
-      el("span", { className: "badge badge-active", text: `إضافة جديدة: ${formatNumber(createCount, 0)}` }),
-      updateCount > 0 ? el("span", { className: "badge excel-badge-update", text: `تحديث: ${formatNumber(updateCount, 0)}` }) : null,
-      skipCount > 0 ? el("span", { className: "badge badge-inactive", text: `تخطي: ${formatNumber(skipCount, 0)}` }) : null,
-      errorCount > 0 ? el("span", { className: "badge excel-badge-error", text: `أخطاء: ${formatNumber(errorCount, 0)}` }) : null,
-    ]);
+    const previewTabs = [
+      { key: "all", label: "الكل", count: previewRows.length, variant: "neutral", alwaysShow: true },
+      { key: "create", label: "إضافة جديدة", count: createCount, variant: "success", alwaysShow: true },
+      { key: "update", label: "تحديث", count: updateCount, variant: "accent" },
+      { key: "skip", label: "تخطي", count: skipCount, variant: "muted" },
+      { key: "error", label: "أخطاء الفحص", count: errorCount, variant: "danger" },
+    ];
+
+    if (previewFilter !== "all" && !previewRows.some((r) => r.status === previewFilter)) {
+      previewFilter = "all";
+    }
+
+    const filteredPreview = previewFilter === "all"
+      ? previewRows
+      : previewRows.filter((r) => r.status === previewFilter);
+    const displayLimit = 150;
+    const visiblePreview = filteredPreview.slice(0, displayLimit);
 
     const previewTable = el("div", { className: "excel-preview-wrap" }, [
       el("table", { className: "data-table excel-preview-table" }, [
         el("thead", {}, [
           el("tr", {}, [
-            el("th", { text: "#" }),
+            el("th", { text: "صف Excel" }),
             ...schemaColumns.map((c) => el("th", { text: c.label })),
             el("th", { text: "نتيجة الفحص" }),
           ]),
         ]),
-        el("tbody", {}, previewRows.slice(0, 50).map((item) =>
-          el("tr", { className: item.status === "error" ? "excel-row-error" : item.status === "skip" ? "row-inactive" : "" }, [
-            el("td", { className: "ltr-num", text: String(item.rowNumber) }),
-            ...schemaColumns.map((c) => {
-              const v = item.record[c.key];
-              const display = c.type === "boolean" ? (v ? "نشطة" : "معطلة") : (v === "" || v === undefined ? "—" : String(v));
-              return el("td", { text: display });
-            }),
+        el("tbody", {}, visiblePreview.map((item) => {
+          const rowNum = item.excelRowNumber ?? item.rowNumber;
+          return el("tr", { className: item.status === "error" ? "excel-row-error" : item.status === "skip" ? "row-inactive" : "" }, [
+            el("td", {}, [
+              el("span", { className: "excel-row-chip ltr-num", text: `صف ${formatNumber(rowNum, 0)}` }),
+            ]),
+            ...schemaColumns.map((c) => el("td", { text: formatSchemaCell(c, item.record) })),
             el("td", {}, [
               el("span", {
                 className: `excel-status-note excel-status-note--${item.status}`,
                 text: item.reason,
               }),
             ]),
-          ])
-        )),
+          ]);
+        })),
       ]),
     ]);
 
+    const errorRowNumbers = previewRows
+      .filter((r) => r.status === "error")
+      .map((r) => r.excelRowNumber ?? r.rowNumber);
+
     contentSlot.appendChild(
       el("div", { className: "excel-section" }, [
-        summaryBar,
-        previewRows.length > 0
+        buildFilterTabsBar(previewTabs, previewFilter, (key) => {
+          previewFilter = key;
+          renderUI();
+        }),
+        errorRowNumbers.length > 0
+          ? el("div", { className: "excel-precheck-alert" }, [
+              createIcon("alert", { size: 15 }),
+              el("span", {
+                text: `تم رصد أخطاء فحص مسبق في صفوف Excel: ${formatRowNumbersSummary(errorRowNumbers, 10)}`,
+              }),
+            ])
+          : null,
+        visiblePreview.length > 0
           ? previewTable
           : el("p", { className: "unit-notes", text: "لا توجد صفوف بيانات تحت صف العناوين." }),
-        previewRows.length > 50
-          ? el("p", { className: "form-help", text: `تُعرض أول 50 صفاً فقط في المعاينة من إجمالي ${formatNumber(previewRows.length, 0)} صف.` })
+        filteredPreview.length > displayLimit
+          ? el("p", {
+              className: "form-help",
+              text: `تُعرض أول ${formatNumber(displayLimit, 0)} صفاً فقط في المعاينة من إجمالي ${formatNumber(filteredPreview.length, 0)} صف.`,
+            })
           : null,
       ])
     );
 
-    const actionableCount = createCount + updateCount;
-    importBtn.disabled = importing || actionableCount === 0;
-    importBtn.textContent = actionableCount > 0
-      ? `استيراد (${formatNumber(actionableCount, 0)})`
-      : "لا توجد صفوف صالحة للاستيراد";
+    renderFooter({ actionableCount: createCount + updateCount });
   }
 
   async function handleFileSelected(file) {
@@ -340,11 +664,14 @@ export function openExcelImportModal({
       const parsed = await parseSpreadsheetBuffer(buffer, file.name);
       workbook = { ...parsed, filename: file.name };
       selectedSheetIndex = 0;
+      previewFilter = "all";
+      importReport = null;
       analysis = analyzeSheetForImport(workbook.sheets[0]?.rows || [], schemaColumns);
       renderUI();
     } catch (err) {
       workbook = null;
       analysis = null;
+      importReport = null;
       renderUI(err.message || "تعذر قراءة الملف المحدد.");
     } finally {
       fileInput.value = "";
@@ -356,36 +683,74 @@ export function openExcelImportModal({
     if (file) handleFileSelected(file);
   });
 
-  importBtn.addEventListener("click", async () => {
+  async function handleStartImport() {
     if (importing) return;
     const previewRows = evaluatePreviewRows();
     const actionable = previewRows.filter((r) => r.status === "create" || r.status === "update");
     if (actionable.length === 0) return;
 
     importing = true;
-    importBtn.disabled = true;
-    importBtn.textContent = "جاري الاستيراد...";
+    renderFooter({ actionableCount: actionable.length });
+
+    const progressFill = el("div", { className: "excel-progress-fill", style: "width: 0%" });
+    const progressText = el("span", {
+      className: "excel-progress-text",
+      text: `جاري استيراد 0 من ${formatNumber(actionable.length, 0)}...`,
+    });
+    const progressBox = el("div", { className: "excel-progress-box" }, [
+      el("div", { className: "excel-progress-header" }, [progressText]),
+      el("div", { className: "excel-progress-track" }, [progressFill]),
+    ]);
+    contentSlot.prepend(progressBox);
 
     let created = 0;
     let updated = 0;
     let failed = 0;
+    const outcomesByRow = new Map();
 
-    for (const item of actionable) {
+    for (let i = 0; i < actionable.length; i++) {
+      const item = actionable[i];
+      const rowKey = item.excelRowNumber ?? item.rowNumber;
       try {
         if (item.status === "update" && typeof onUpdateRow === "function" && item.existing) {
           await onUpdateRow(item.existing.id, item.record);
           updated++;
+          outcomesByRow.set(rowKey, { status: "updated", reason: "تم التحديث بنجاح" });
         } else if (item.status === "create" && typeof onCreateRow === "function") {
           await onCreateRow(item.record);
           created++;
+          outcomesByRow.set(rowKey, { status: "created", reason: "تمت الإضافة بنجاح" });
         }
-      } catch (_) {
+      } catch (err) {
         failed++;
+        outcomesByRow.set(rowKey, { status: "failed", reason: extractImportErrorMessage(err) });
       }
+
+      const doneCount = i + 1;
+      const pct = Math.round((doneCount / actionable.length) * 100);
+      progressFill.style.width = `${pct}%`;
+      progressText.textContent = `جاري استيراد ${formatNumber(doneCount, 0)} من ${formatNumber(actionable.length, 0)}...`;
     }
 
+    const reportRows = previewRows.map((item) => {
+      const rowKey = item.excelRowNumber ?? item.rowNumber;
+      const execOutcome = outcomesByRow.get(rowKey);
+      if (execOutcome) {
+        return { ...item, status: execOutcome.status, reason: execOutcome.reason };
+      }
+      if (item.status === "skip") {
+        return { ...item, status: "skipped", reason: "موجود مسبقاً (تم تخطيه)" };
+      }
+      return item;
+    });
+
+    const skipped = reportRows.filter((r) => r.status === "skipped").length;
+    const preErrors = reportRows.filter((r) => r.status === "error").length;
+
     importing = false;
-    close();
+    importReport = { rows: reportRows, created, updated, failed, skipped, preErrors };
+    reportFilter = failed > 0 ? "failed" : preErrors > 0 ? "error" : "all";
+    renderUI();
 
     const parts = [];
     if (created > 0) parts.push(`إضافة ${formatNumber(created, 0)}`);
@@ -394,28 +759,25 @@ export function openExcelImportModal({
 
     showToast(
       parts.length > 0 ? `نتيجة الاستيراد: ${parts.join("، ")}.` : "لم يتم استيراد أي سجلات.",
-      failed > 0 && created === 0 && updated === 0 ? "error" : "success",
+      failed > 0 && created === 0 && updated === 0
+        ? "error"
+        : failed > 0 || preErrors > 0
+          ? "warning"
+          : "success",
       4500
     );
 
     if (typeof onComplete === "function") {
-      await onComplete({ created, updated, failed });
+      await onComplete({ created, updated, failed, skipped, preErrors, results: reportRows });
     }
-  });
+  }
 
   renderUI();
 
   const close = openModal({
     title,
+    wide: true,
     body: [contentSlot],
-    footer: [
-      el("button", {
-        type: "button",
-        className: "btn btn-secondary",
-        text: "إلغاء",
-        onClick: () => close(),
-      }),
-      importBtn,
-    ],
+    footer: [footerSlot],
   });
 }

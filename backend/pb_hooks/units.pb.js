@@ -22,3 +22,31 @@ onRecordValidate((e) => {
 
   return e.next();
 }, "units");
+
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  let relCol = null;
+  try {
+    relCol = $app.findCollectionByNameOrId("itemUnitsRelations");
+  } catch (_) {
+    return e.next();
+  }
+  if (!relCol) return e.next();
+
+  const linkedRelations = $app.findRecordsByFilter(
+    "itemUnitsRelations",
+    "unit = {:unit}",
+    "",
+    1,
+    0,
+    { unit: record.id }
+  );
+
+  if (linkedRelations.length > 0) {
+    throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في علاقات الأصناف بالوحدات.");
+  }
+
+  return e.next();
+}, "units");

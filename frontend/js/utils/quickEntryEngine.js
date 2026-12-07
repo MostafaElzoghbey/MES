@@ -68,7 +68,7 @@ export function coerceQuickEntryValue(field, rawValue) {
     if (typeof rawValue === "boolean") return rawValue;
     const norm = normalizeText(rawValue).toLowerCase();
     if (!norm) return field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
-    return !["0", "false", "no", "لا", "معطل", "معطلة", "غير نشط"].includes(norm);
+    return !["0", "false", "no", "لا", "معطل", "معطلة", "غير نشط", "فرعي", "فرعية", "غير أساسي", "غير أساسية"].includes(norm);
   }
   if (field.type === "number") {
     const western = toWesternDigits(rawValue).replace(/,/g, "").trim();
