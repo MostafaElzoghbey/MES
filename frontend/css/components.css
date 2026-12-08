@@ -949,14 +949,20 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 .table-wrap {
   width: 100%;
   max-width: 100%;
-  max-height: min(68vh, 640px);
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
+  overflow-x: clip;
   scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
 }
 
 .table-wrap.is-pannable {
+  overflow-x: auto;
+  overflow-y: visible;
+  -webkit-overflow-scrolling: touch;
   cursor: grab;
+}
+
+.table-wrap.is-pannable .data-table thead th {
+  position: static;
 }
 
 .table-wrap.is-panning {
@@ -983,7 +989,7 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 
 .data-table thead th {
   position: sticky;
-  top: 0;
+  top: var(--topbar-height, 74px);
   z-index: 15;
   background: var(--color-surface-muted);
   box-shadow: inset 0 -1px 0 var(--color-border-strong);

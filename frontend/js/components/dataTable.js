@@ -2047,7 +2047,9 @@ export function createDataTable(config) {
 
     tableWrap.addEventListener("scroll", syncScrollAffordances, { passive: true });
     if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(syncScrollAffordances).observe(tableWrap);
+      const ro = new ResizeObserver(syncScrollAffordances);
+      ro.observe(tableWrap);
+      ro.observe(table);
     }
 
     // Shift + MouseWheel horizontal smooth scroll
