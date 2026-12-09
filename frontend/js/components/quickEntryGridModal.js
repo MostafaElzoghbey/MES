@@ -2,6 +2,7 @@ import { clearChildren, el } from "../utils/dom.js";
 import { formatNumber } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 import {
+  applyQuickEntryPasteMatrix,
   buildQuickEntryDefaults,
   isQuickEntryRowEmpty,
   parseClipboardGridText,
@@ -169,24 +170,16 @@ export function openQuickEntryGridModal({
   function handlePasteAt(startRow, startCol, text) {
     const matrix = parseClipboardGridText(text);
     if (matrix.length === 0) return false;
-    // Single-cell paste without tabs/newlines: let native paste happen normally
-    if (matrix.length === 1 && matrix[0].length === 1) return false;
 
-    const neededRows = startRow + matrix.length;
-    while (rows.length < neededRows) {
-      rows.push(buildQuickEntryDefaults(fields));
+    const startField = fields[startCol];
+    const isSingleCell = matrix.length === 1 && matrix[0].length === 1;
+    // Single-cell paste into text/number inputs: let native paste happen normally;
+    // for select/boolean cells or multi-cell pastes, resolve & apply via matrix helper.
+    if (isSingleCell && startField?.type !== "enum" && startField?.type !== "boolean") {
+      return false;
     }
 
-    for (let r = 0; r < matrix.length; r++) {
-      const targetRow = rows[startRow + r];
-      const cells = matrix[r];
-      for (let c = 0; c < cells.length; c++) {
-        const colIdx = startCol + c;
-        if (colIdx >= fields.length) break;
-        const field = fields[colIdx];
-        targetRow[field.key] = cells[c];
-      }
-    }
+    const { unmatched } = applyQuickEntryPasteMatrix(rows, fields, matrix, startRow, startCol);
 
     // Always keep 1 spare empty row at the bottom
     if (!isQuickEntryRowEmpty(rows[rows.length - 1], fields)) {
@@ -197,7 +190,21 @@ export function openQuickEntryGridModal({
       revealedRows.add(startRow + r);
     }
     renderBody({ forceRevealAll: true });
-    showToast(`تم لصق ${formatNumber(matrix.length, 0)} سطر في جدول الإدخال السريع.`, "info", 2200);
+
+    if (unmatched.length > 0) {
+      const preview = unmatched
+        .slice(0, 3)
+        .map((u) => `"${u.rawValue}" في ${u.fieldLabel} (صف ${formatNumber(u.rowNumber, 0)})`)
+        .join("، ");
+      const extra = unmatched.length > 3 ? ` و${formatNumber(unmatched.length - 3, 0)} قيم أخرى` : "";
+      showToast(
+        `تنبيه: لم يتم العثور على بعض الاختيارات في قاعدة البيانات: ${preview}${extra}. يرجى إضافتها أولاً أو اختيارها يدوياً.`,
+        "warning",
+        6000
+      );
+    } else {
+      showToast(`تم لصق ${formatNumber(matrix.length, 0)} سطر في جدول الإدخال السريع.`, "info", 2200);
+    }
     return true;
   }
 

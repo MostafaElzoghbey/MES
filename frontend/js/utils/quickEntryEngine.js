@@ -63,12 +63,41 @@ export function isQuickEntryRowEmpty(row, fields = []) {
   return true;
 }
 
+export function resolveQuickEntryEnumOption(field, rawValue) {
+  const norm = normalizeText(rawValue);
+  if (!norm) {
+    return { matched: true, value: "" };
+  }
+  if (!Array.isArray(field?.options)) {
+    return { matched: true, value: norm };
+  }
+
+  const lower = norm.toLowerCase();
+  const matched =
+    field.options.find((opt) => normalizeText(opt.value) === norm || normalizeText(opt.label) === norm) ||
+    field.options.find(
+      (opt) =>
+        normalizeText(opt.value).toLowerCase() === lower ||
+        normalizeText(opt.label).toLowerCase() === lower
+    );
+
+  if (matched) {
+    return { matched: true, value: String(matched.value), label: matched.label };
+  }
+
+  return { matched: false, value: "", raw: norm };
+}
+
 export function coerceQuickEntryValue(field, rawValue) {
   if (field.type === "boolean") {
     if (typeof rawValue === "boolean") return rawValue;
     const norm = normalizeText(rawValue).toLowerCase();
     if (!norm) return field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
     return !["0", "false", "no", "لا", "معطل", "معطلة", "غير نشط", "فرعي", "فرعية", "غير أساسي", "غير أساسية"].includes(norm);
+  }
+  if (field.type === "enum" && Array.isArray(field.options)) {
+    const resolved = resolveQuickEntryEnumOption(field, rawValue);
+    return resolved.matched ? resolved.value : "";
   }
   if (field.type === "number") {
     const western = toWesternDigits(rawValue).replace(/,/g, "").trim();
@@ -77,6 +106,50 @@ export function coerceQuickEntryValue(field, rawValue) {
     return Number.isFinite(num) ? num : rawValue;
   }
   return normalizeText(rawValue);
+}
+
+/**
+ * تطبيق مصفوفة خلايا منسوخة من الحافظة على صفوف الإدخال السريع
+ * مع مطابقة حقول القوائم المنسدلة (enum) بالاسم أو المعرّف وإرجاع القيم غير المطابقة.
+ */
+export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, startCol = 0) {
+  const neededRows = startRow + matrix.length;
+  while (rows.length < neededRows) {
+    rows.push(buildQuickEntryDefaults(fields));
+  }
+
+  const unmatched = [];
+  for (let r = 0; r < matrix.length; r++) {
+    const targetRow = rows[startRow + r];
+    const cells = matrix[r];
+    for (let c = 0; c < cells.length; c++) {
+      const colIdx = startCol + c;
+      if (colIdx >= fields.length) break;
+      const field = fields[colIdx];
+      const rawCell = cells[c];
+
+      if (field.type === "enum") {
+        const resolved = resolveQuickEntryEnumOption(field, rawCell);
+        if (resolved.matched) {
+          targetRow[field.key] = resolved.value;
+        } else {
+          targetRow[field.key] = "";
+          unmatched.push({
+            rowNumber: startRow + r + 1,
+            fieldKey: field.key,
+            fieldLabel: field.label,
+            rawValue: resolved.raw,
+          });
+        }
+      } else if (field.type === "boolean") {
+        targetRow[field.key] = coerceQuickEntryValue(field, rawCell);
+      } else {
+        targetRow[field.key] = rawCell;
+      }
+    }
+  }
+
+  return { unmatched };
 }
 
 /**
