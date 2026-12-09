@@ -3,11 +3,17 @@ import assert from "node:assert/strict";
 import {
   applyQuickEntryPasteMatrix,
   buildQuickEntryDefaults,
+  clearQuickEntryRange,
+  deleteQuickEntryRows,
   deriveQuickEntryFields,
+  fillDownQuickEntryRange,
+  isCellInRange,
   isQuickEntryRowEmpty,
+  normalizeSelectionRange,
   parseClipboardGridText,
   resolveQuickEntryEnumOption,
   runConcurrentBatchSave,
+  serializeQuickEntryRangeTsv,
   validateQuickEntryBatch,
 } from "../frontend/js/utils/quickEntryEngine.js";
 
@@ -160,4 +166,55 @@ test("resolveQuickEntryEnumOption and applyQuickEntryPasteMatrix match select la
     fieldLabel: "عائلة الصنف",
     rawValue: "شيدر",
   });
+});
+
+test("Excel-like range helpers support normalization, fill-down, TSV copy, clear, and row deletion", () => {
+  const fields = [
+    { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true },
+    {
+      key: "item_set",
+      label: "فئة الصنف",
+      type: "enum",
+      options: [{ value: "set_fg", label: "منتج تام" }],
+    },
+    { key: "net_weight", label: "الوزن", type: "number" },
+  ];
+
+  const range = normalizeSelectionRange({ row: 2, col: 2 }, { row: 0, col: 1 });
+  assert.deepEqual(range, { r1: 0, r2: 2, c1: 1, c2: 2 });
+  assert.equal(isCellInRange(1, 1, range), true);
+  assert.equal(isCellInRange(1, 0, range), false);
+
+  const rows = [
+    { name: "صنف 1", item_set: "set_fg", net_weight: 5 },
+    { name: "صنف 2", item_set: "", net_weight: "" },
+    { name: "صنف 3", item_set: "", net_weight: "" },
+  ];
+
+  // Fill down item_set and net_weight from row 0 to rows 1..2
+  const filled = fillDownQuickEntryRange(rows, fields, range);
+  assert.equal(filled, 4);
+  assert.equal(rows[1].item_set, "set_fg");
+  assert.equal(rows[2].net_weight, 5);
+
+  // Serialize range to TSV (uses enum labels for Excel compatibility)
+  const tsv = serializeQuickEntryRangeTsv(rows, fields, { r1: 0, r2: 1, c1: 0, c2: 2 });
+  assert.equal(tsv, "صنف 1\tمنتج تام\t5\nصنف 2\tمنتج تام\t5");
+
+  // Clear selected columns/rows
+  const cleared = clearQuickEntryRange(rows, fields, { r1: 1, r2: 2, c1: 1, c2: 2 });
+  assert.equal(cleared, 4);
+  assert.equal(rows[1].item_set, "");
+  assert.equal(rows[2].net_weight, "");
+  assert.equal(rows[1].name, "صنف 2");
+
+  // Delete rows 1..2
+  deleteQuickEntryRows(rows, fields, 1, 2);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].name, "صنف 1");
+
+  // Deleting all rows leaves 1 clean default row
+  deleteQuickEntryRows(rows, fields, 0, 0);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].name, "");
 });

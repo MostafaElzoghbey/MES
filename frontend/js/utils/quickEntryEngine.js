@@ -152,6 +152,95 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
   return { unmatched };
 }
 
+export function normalizeSelectionRange(anchor, focus) {
+  if (!anchor || !focus) return null;
+  return {
+    r1: Math.min(anchor.row, focus.row),
+    r2: Math.max(anchor.row, focus.row),
+    c1: Math.min(anchor.col, focus.col),
+    c2: Math.max(anchor.col, focus.col),
+  };
+}
+
+export function isCellInRange(rowIdx, colIdx, range) {
+  if (!range) return false;
+  return rowIdx >= range.r1 && rowIdx <= range.r2 && colIdx >= range.c1 && colIdx <= range.c2;
+}
+
+export function clearQuickEntryRange(rows, fields, range) {
+  if (!range || !Array.isArray(rows) || !Array.isArray(fields)) return 0;
+  let cleared = 0;
+  for (let r = range.r1; r <= range.r2; r++) {
+    const row = rows[r];
+    if (!row) continue;
+    for (let c = range.c1; c <= range.c2; c++) {
+      const field = fields[c];
+      if (!field) continue;
+      if (field.type === "boolean") {
+        row[field.key] = field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
+      } else {
+        row[field.key] = "";
+      }
+      cleared++;
+    }
+  }
+  return cleared;
+}
+
+export function fillDownQuickEntryRange(rows, fields, range) {
+  if (!range || range.r2 <= range.r1 || !Array.isArray(rows) || !Array.isArray(fields)) return 0;
+  const sourceRow = rows[range.r1];
+  if (!sourceRow) return 0;
+  let updated = 0;
+  for (let r = range.r1 + 1; r <= range.r2; r++) {
+    const targetRow = rows[r];
+    if (!targetRow) continue;
+    for (let c = range.c1; c <= range.c2; c++) {
+      const field = fields[c];
+      if (!field) continue;
+      targetRow[field.key] = sourceRow[field.key] ?? "";
+      updated++;
+    }
+  }
+  return updated;
+}
+
+export function serializeQuickEntryRangeTsv(rows, fields, range) {
+  if (!range || !Array.isArray(rows) || !Array.isArray(fields)) return "";
+  const lines = [];
+  for (let r = range.r1; r <= range.r2; r++) {
+    const row = rows[r];
+    if (!row) continue;
+    const cells = [];
+    for (let c = range.c1; c <= range.c2; c++) {
+      const field = fields[c];
+      if (!field) continue;
+      const raw = row[field.key];
+      if (field.type === "enum" && Array.isArray(field.options)) {
+        const opt = field.options.find((o) => String(o.value) === String(raw ?? ""));
+        cells.push(opt ? opt.label : String(raw ?? ""));
+      } else if (field.type === "boolean") {
+        cells.push(raw ? (field.trueLabel || "نعم") : (field.falseLabel || "لا"));
+      } else {
+        cells.push(String(raw ?? ""));
+      }
+    }
+    lines.push(cells.join("\t"));
+  }
+  return lines.join("\n");
+}
+
+export function deleteQuickEntryRows(rows, fields, r1, r2) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const start = Math.max(0, r1);
+  const count = Math.max(1, r2 - start + 1);
+  rows.splice(start, count);
+  if (rows.length === 0) {
+    rows.push(buildQuickEntryDefaults(fields));
+  }
+  return rows;
+}
+
 /**
  * تحليل نص منسوخ من Excel / Google Sheets (Tab-separated أو أسطر متعددة).
  */

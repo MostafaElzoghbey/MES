@@ -4,9 +4,15 @@ import { createIcon } from "../utils/icons.js";
 import {
   applyQuickEntryPasteMatrix,
   buildQuickEntryDefaults,
+  clearQuickEntryRange,
+  deleteQuickEntryRows,
+  fillDownQuickEntryRange,
+  isCellInRange,
   isQuickEntryRowEmpty,
+  normalizeSelectionRange,
   parseClipboardGridText,
   runConcurrentBatchSave,
+  serializeQuickEntryRangeTsv,
   validateQuickEntryBatch,
 } from "../utils/quickEntryEngine.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
@@ -42,8 +48,13 @@ export function openQuickEntryGridModal({
   let lastValidation = [];
   let activeRowIdx = 0;
   const revealedRows = new Set();
+  let selAnchor = null;
+  let selFocus = null;
+  let isDraggingSelection = false;
+  let dragMode = "cell"; // "cell" | "row" | "col"
 
   const summaryEl = el("div", { className: "qe-grid-summary" });
+  const selectionActionsEl = el("div", { className: "qe-selection-actions", hidden: true });
   const progressWrap = el("div", { className: "qe-progress-wrap", hidden: true });
   const progressFill = el("div", { className: "qe-progress-fill" });
   const progressText = el("span", { className: "qe-progress-text" });
@@ -70,6 +81,168 @@ export function openQuickEntryGridModal({
     text: "تنظيف الفارغ",
   });
   setTooltip(clearEmptyBtn, "إزالة الصفوف الفارغة الزائدة");
+
+  const clearSelectedBtn = el("button", {
+    type: "button",
+    className: "btn btn-secondary btn-sm",
+    text: "مسح المحدد",
+  });
+  setTooltip(clearSelectedBtn, "مسح محتوى الخلايا المحددة", "Delete");
+
+  const fillDownBtn = el("button", {
+    type: "button",
+    className: "btn btn-secondary btn-sm",
+    text: "تعبئة لأسفل",
+  });
+  setTooltip(fillDownBtn, "نسخ قيم الصف الأول في التحديد إلى باقي الصفوف المحددة", "Ctrl+D");
+
+  const deleteSelectedRowsBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm",
+    text: "حذف الصفوف المحددة",
+  });
+  setTooltip(deleteSelectedRowsBtn, "حذف الصفوف التي يشملها التحديد نهائياً");
+
+  selectionActionsEl.append(clearSelectedBtn, fillDownBtn, deleteSelectedRowsBtn);
+
+  function getSelectionRange() {
+    if (!selAnchor || !selFocus) return null;
+    const maxRow = Math.max(0, rows.length - 1);
+    const maxCol = Math.max(0, fields.length - 1);
+    return normalizeSelectionRange(
+      {
+        row: Math.max(0, Math.min(maxRow, selAnchor.row)),
+        col: Math.max(0, Math.min(maxCol, selAnchor.col)),
+      },
+      {
+        row: Math.max(0, Math.min(maxRow, selFocus.row)),
+        col: Math.max(0, Math.min(maxCol, selFocus.col)),
+      }
+    );
+  }
+
+  function hasMultiSelection() {
+    const range = getSelectionRange();
+    return Boolean(range && (range.r2 > range.r1 || range.c2 > range.c1));
+  }
+
+  function syncSelectionUI() {
+    const range = getSelectionRange();
+    const isMulti = hasMultiSelection();
+
+    const cellTds = tbody.querySelectorAll("td.qe-cell-td");
+    cellTds.forEach((td) => {
+      const r = Number(td.dataset.row);
+      const c = Number(td.dataset.col);
+      const inRange = isMulti && isCellInRange(r, c, range);
+      const isAnchor = Boolean(selAnchor && selAnchor.row === r && selAnchor.col === c && isMulti);
+      td.classList.toggle("is-selected", inRange);
+      td.classList.toggle("is-selection-anchor", isAnchor);
+    });
+
+    const rowHeaders = tbody.querySelectorAll("td.qe-col-num[data-row-select]");
+    rowHeaders.forEach((td) => {
+      const r = Number(td.dataset.rowSelect);
+      const fullRowSelected = Boolean(
+        isMulti && range && r >= range.r1 && r <= range.r2 && range.c1 === 0 && range.c2 === fields.length - 1
+      );
+      td.classList.toggle("is-selected-header", fullRowSelected);
+    });
+
+    const colHeaders = table?.querySelectorAll("thead th[data-col-idx]") || [];
+    colHeaders.forEach((th) => {
+      const c = Number(th.dataset.colIdx);
+      const fullColSelected = Boolean(
+        isMulti && range && c >= range.c1 && c <= range.c2 && range.r1 === 0 && range.r2 === rows.length - 1
+      );
+      th.classList.toggle("is-selected-header", fullColSelected);
+    });
+
+    selectionActionsEl.hidden = !isMulti;
+    fillDownBtn.hidden = !(range && range.r2 > range.r1);
+
+    const existingPill = summaryEl.querySelector(".qe-stat-pill--selection");
+    if (isMulti && range) {
+      const rowCount = range.r2 - range.r1 + 1;
+      const colCount = range.c2 - range.c1 + 1;
+      const cellCount = rowCount * colCount;
+      const text = colCount === fields.length
+        ? `محدد: ${formatNumber(rowCount, 0)} صف`
+        : `محدد: ${formatNumber(cellCount, 0)} خلية`;
+      if (existingPill) {
+        existingPill.textContent = text;
+      } else {
+        summaryEl.appendChild(el("span", { className: "qe-stat-pill qe-stat-pill--selection", text }));
+      }
+    } else if (existingPill) {
+      existingPill.remove();
+    }
+  }
+
+  function clearSelection() {
+    selAnchor = null;
+    selFocus = null;
+    syncSelectionUI();
+  }
+
+  function setSelection(anchor, focus = anchor) {
+    selAnchor = anchor;
+    selFocus = focus;
+    syncSelectionUI();
+  }
+
+  function handleClearSelectedRange() {
+    const range = getSelectionRange();
+    if (!range) return;
+    const cleared = clearQuickEntryRange(rows, fields, range);
+    if (cleared > 0) {
+      renderBody({ forceRevealAll: true });
+      syncSelectionUI();
+      showToast(`تم مسح ${formatNumber(cleared, 0)} خلية محددة.`, "info", 2000);
+    }
+  }
+
+  function handleFillDownSelectedRange() {
+    const range = getSelectionRange();
+    if (!range || range.r2 <= range.r1) return;
+    const updated = fillDownQuickEntryRange(rows, fields, range);
+    if (updated > 0) {
+      for (let r = range.r1; r <= range.r2; r++) {
+        revealedRows.add(r);
+      }
+      renderBody({ forceRevealAll: true });
+      syncSelectionUI();
+      showToast(`تمت تعبئة ${formatNumber(range.r2 - range.r1, 0)} صفوف لأسفل بنجاح.`, "info", 2200);
+    }
+  }
+
+  function handleDeleteSelectedRows() {
+    const range = getSelectionRange();
+    if (!range) return;
+    const deletedCount = range.r2 - range.r1 + 1;
+    deleteQuickEntryRows(rows, fields, range.r1, range.r2);
+    const nextRow = Math.min(range.r1, rows.length - 1);
+    selAnchor = { row: nextRow, col: 0 };
+    selFocus = { row: nextRow, col: 0 };
+    renderBody();
+    focusCell(nextRow, 0);
+    showToast(`تم حذف ${formatNumber(deletedCount, 0)} صف.`, "info", 2200);
+  }
+
+  async function handleCopySelectedRange() {
+    const range = getSelectionRange();
+    if (!range) return false;
+    const tsv = serializeQuickEntryRangeTsv(rows, fields, range);
+    if (!tsv && tsv !== "") return false;
+    try {
+      await navigator.clipboard.writeText(tsv);
+      const count = (range.r2 - range.r1 + 1) * (range.c2 - range.c1 + 1);
+      showToast(`تم نسخ ${formatNumber(count, 0)} خلية إلى الحافظة.`, "info", 1800);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function getCellInput(rowIdx, colIdx) {
     return tbody.querySelector(`[data-row="${rowIdx}"][data-col="${colIdx}"]`);
@@ -142,6 +315,7 @@ export function openQuickEntryGridModal({
     });
 
     saveAllBtn.disabled = saving || validCount === 0;
+    syncSelectionUI();
   }
 
   function appendRows(count = 1) {
@@ -214,9 +388,36 @@ export function openQuickEntryGridModal({
     rows.forEach((rowData, rowIdx) => {
       const tr = el("tr", { className: "qe-grid-row", dataset: { rowIdx: String(rowIdx) } });
 
-      tr.appendChild(
-        el("td", { className: "qe-col-num ltr-num", text: formatNumber(rowIdx + 1, 0) })
-      );
+      const rowNumTd = el("td", {
+        className: "qe-col-num ltr-num",
+        text: formatNumber(rowIdx + 1, 0),
+        dataset: { rowSelect: String(rowIdx) },
+        title: "اضغط أو اسحب لتحديد الصف بالكامل",
+      });
+      rowNumTd.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        dragMode = "row";
+        isDraggingSelection = true;
+        table.classList.add("is-dragging-selection");
+        if (e.shiftKey && selAnchor) {
+          setSelection(
+            { row: selAnchor.row, col: 0 },
+            { row: rowIdx, col: fields.length - 1 }
+          );
+        } else {
+          setSelection({ row: rowIdx, col: 0 }, { row: rowIdx, col: fields.length - 1 });
+        }
+        focusCell(rowIdx, 0);
+      });
+      rowNumTd.addEventListener("mouseenter", () => {
+        if (!isDraggingSelection || dragMode !== "row") return;
+        setSelection(
+          { row: selAnchor.row, col: 0 },
+          { row: rowIdx, col: fields.length - 1 }
+        );
+      });
+      tr.appendChild(rowNumTd);
 
       fields.forEach((field, colIdx) => {
         const val = rowData[field.key] ?? "";
@@ -345,9 +546,42 @@ export function openQuickEntryGridModal({
         });
 
         inputEl.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && hasMultiSelection()) {
+            e.preventDefault();
+            e.stopPropagation();
+            setSelection({ row: rowIdx, col: colIdx }, { row: rowIdx, col: colIdx });
+            return;
+          }
+          if (matchesShortcutEvent(e, "Ctrl+A")) {
+            const isTextEditable = inputEl.tagName === "INPUT" && (inputEl.type === "text" || inputEl.type === "number");
+            const valLen = String(inputEl.value || "").length;
+            const allTextSelected = isTextEditable && inputEl.selectionStart === 0 && inputEl.selectionEnd === valLen;
+            if (!isTextEditable || valLen === 0 || allTextSelected) {
+              e.preventDefault();
+              setSelection({ row: 0, col: 0 }, { row: rows.length - 1, col: fields.length - 1 });
+              return;
+            }
+          }
+          if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C" || e.code === "KeyC")) {
+            if (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean") {
+              e.preventDefault();
+              handleCopySelectedRange();
+              return;
+            }
+          }
+          if ((e.key === "Delete" || e.key === "Backspace") && (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean")) {
+            e.preventDefault();
+            handleClearSelectedRange();
+            return;
+          }
           if (matchesShortcutEvent(e, "Ctrl+D")) {
             e.preventDefault();
-            duplicateRowToNext(rowIdx);
+            const range = getSelectionRange();
+            if (range && range.r2 > range.r1) {
+              handleFillDownSelectedRange();
+            } else {
+              duplicateRowToNext(rowIdx);
+            }
             return;
           }
           if (matchesShortcutEvent(e, "Ctrl+Enter") || matchesShortcutEvent(e, "Ctrl+S")) {
@@ -355,14 +589,35 @@ export function openQuickEntryGridModal({
             handleBatchSave();
             return;
           }
+          if (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+            e.preventDefault();
+            const anchor = selAnchor || { row: rowIdx, col: colIdx };
+            const cur = selFocus || { row: rowIdx, col: colIdx };
+            const isRtl = getComputedStyle(tbody).direction === "rtl";
+            let nextR = cur.row;
+            let nextC = cur.col;
+            if (e.key === "ArrowDown") {
+              nextR = Math.min(rows.length - 1, cur.row + 1);
+            } else if (e.key === "ArrowUp") {
+              nextR = Math.max(0, cur.row - 1);
+            } else if (e.key === "ArrowLeft") {
+              nextC = Math.max(0, Math.min(fields.length - 1, cur.col + (isRtl ? 1 : -1)));
+            } else if (e.key === "ArrowRight") {
+              nextC = Math.max(0, Math.min(fields.length - 1, cur.col + (isRtl ? -1 : 1)));
+            }
+            setSelection(anchor, { row: nextR, col: nextC });
+            return;
+          }
           if (e.key === "ArrowDown") {
             e.preventDefault();
             if (rowIdx + 1 >= rows.length) {
               appendRows(1);
             }
+            setSelection({ row: rowIdx + 1, col: colIdx });
             focusCell(rowIdx + 1, colIdx);
           } else if (e.key === "ArrowUp" && rowIdx > 0) {
             e.preventDefault();
+            setSelection({ row: rowIdx - 1, col: colIdx });
             focusCell(rowIdx - 1, colIdx);
           } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             const isRtl = getComputedStyle(tbody).direction === "rtl";
@@ -383,21 +638,46 @@ export function openQuickEntryGridModal({
               }
             }
             e.preventDefault();
+            setSelection({ row: rowIdx, col: nextCol });
             focusCell(rowIdx, nextCol);
           } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
             if (colIdx < fields.length - 1) {
+              setSelection({ row: rowIdx, col: colIdx + 1 });
               focusCell(rowIdx, colIdx + 1);
             } else {
               if (rowIdx + 1 >= rows.length) {
                 appendRows(1);
               }
+              setSelection({ row: rowIdx + 1, col: 0 });
               focusCell(rowIdx + 1, 0);
             }
           }
         });
 
-        tr.appendChild(el("td", { className: "qe-cell-td" }, [inputEl]));
+        const cellTd = el("td", {
+          className: "qe-cell-td",
+          dataset: { row: String(rowIdx), col: String(colIdx) },
+        }, [inputEl]);
+
+        cellTd.addEventListener("mousedown", (e) => {
+          if (e.button !== 0) return;
+          dragMode = "cell";
+          isDraggingSelection = true;
+          table.classList.add("is-dragging-selection");
+          if (e.shiftKey && selAnchor) {
+            e.preventDefault();
+            setSelection(selAnchor, { row: rowIdx, col: colIdx });
+          } else {
+            setSelection({ row: rowIdx, col: colIdx }, { row: rowIdx, col: colIdx });
+          }
+        });
+        cellTd.addEventListener("mouseenter", (e) => {
+          if (!isDraggingSelection || dragMode !== "cell" || e.buttons !== 1) return;
+          setSelection(selAnchor || { row: rowIdx, col: colIdx }, { row: rowIdx, col: colIdx });
+        });
+
+        tr.appendChild(cellTd);
       });
 
       tr.appendChild(el("td", { className: "qe-row-status" }));
@@ -527,20 +807,63 @@ export function openQuickEntryGridModal({
   clearEmptyBtn.addEventListener("click", () => {
     const nonEmpty = rows.filter((r) => !isQuickEntryRowEmpty(r, fields));
     rows = nonEmpty.length > 0 ? [...nonEmpty, buildQuickEntryDefaults(fields)] : [buildQuickEntryDefaults(fields)];
+    clearSelection();
     renderBody();
   });
+  clearSelectedBtn.addEventListener("click", handleClearSelectedRange);
+  fillDownBtn.addEventListener("click", handleFillDownSelectedRange);
+  deleteSelectedRowsBtn.addEventListener("click", handleDeleteSelectedRows);
   saveAllBtn.addEventListener("click", handleBatchSave);
+
+  const selectAllTh = el("th", {
+    className: "qe-col-num",
+    text: "#",
+    title: "اضغط لتحديد الجدول بالكامل",
+  });
+  selectAllTh.addEventListener("click", () => {
+    setSelection({ row: 0, col: 0 }, { row: rows.length - 1, col: fields.length - 1 });
+    focusCell(0, 0);
+  });
+
+  const colHeaderThs = fields.map((f, colIdx) => {
+    const th = el("th", {
+      dataset: { colIdx: String(colIdx) },
+      title: `اضغط أو اسحب لتحديد عمود ${f.label} بالكامل`,
+    }, [
+      el("span", { text: f.label }),
+      f.required ? el("span", { className: "form-required", text: " *" }) : null,
+    ]);
+    th.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragMode = "col";
+      isDraggingSelection = true;
+      table.classList.add("is-dragging-selection");
+      if (e.shiftKey && selAnchor) {
+        setSelection(
+          { row: 0, col: selAnchor.col },
+          { row: rows.length - 1, col: colIdx }
+        );
+      } else {
+        setSelection({ row: 0, col: colIdx }, { row: rows.length - 1, col: colIdx });
+      }
+      focusCell(0, colIdx);
+    });
+    th.addEventListener("mouseenter", () => {
+      if (!isDraggingSelection || dragMode !== "col") return;
+      setSelection(
+        { row: 0, col: selAnchor.col },
+        { row: rows.length - 1, col: colIdx }
+      );
+    });
+    return th;
+  });
 
   const table = el("table", { className: "qe-grid-table" }, [
     el("thead", {}, [
       el("tr", {}, [
-        el("th", { className: "qe-col-num", text: "#" }),
-        ...fields.map((f) =>
-          el("th", {}, [
-            el("span", { text: f.label }),
-            f.required ? el("span", { className: "form-required", text: " *" }) : null,
-          ])
-        ),
+        selectAllTh,
+        ...colHeaderThs,
         el("th", { className: "qe-row-status", text: "الحالة" }),
         el("th", { className: "qe-col-remove" }),
       ]),
@@ -548,15 +871,27 @@ export function openQuickEntryGridModal({
     tbody,
   ]);
 
+  const stopDraggingSelection = () => {
+    if (!table.isConnected) {
+      document.removeEventListener("mouseup", stopDraggingSelection);
+      return;
+    }
+    if (!isDraggingSelection) return;
+    isDraggingSelection = false;
+    table.classList.remove("is-dragging-selection");
+  };
+  document.addEventListener("mouseup", stopDraggingSelection);
+
   const tipBanner = el("div", { className: "bulk-info-banner qe-tip-banner" }, [
     el("span", {
-      text: "لإدخال مئات السطور فوراً: انسخ الأعمدة من Excel والصقها هنا (Ctrl+V)، أو تنقّل بـ Tab و Enter، واضغط Ctrl+D لتكرار السطر.",
+      text: "مثل Excel: انسخ والصق من Excel (Ctrl+V)، حدد خلايا أو صفوفاً أو أعمدة بالسحب أو Shift+الأسهم، اضغط Delete لمسح المحدد، Ctrl+D للتعبئة لأسفل، وCtrl+C للنسخ.",
     }),
   ]);
 
   const toolbarRow = el("div", { className: "qe-grid-toolbar" }, [
     summaryEl,
     el("div", { className: "qe-grid-toolbar-actions" }, [
+      selectionActionsEl,
       clearEmptyBtn,
       addRowsBtn,
     ]),
