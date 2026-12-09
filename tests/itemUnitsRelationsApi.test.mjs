@@ -219,7 +219,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
     body: JSON.stringify({
       name: "صنف مؤقت للحذف المتتالي",
       item_set: setsJson.items[0].id,
-      item_type: "مادة خام",
       net_weight: 1,
       is_active: true,
     }),

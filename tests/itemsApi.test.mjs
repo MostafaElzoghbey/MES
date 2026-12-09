@@ -89,7 +89,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
 
   const rawMilk = listJson.items.find((i) => i.name === "لبن جاموسي خام");
   assert.ok(rawMilk, "Seeded item لبن جاموسي خام should exist");
-  assert.equal(rawMilk.item_type, "مادة خام");
+  assert.equal("item_type" in rawMilk, false, "Column item_type should be removed from items");
   assert.equal(rawMilk.net_weight, 1);
   assert.equal(rawMilk.is_active, true);
   assert.equal(rawMilk.expand?.item_set?.name, "مواد خام");
@@ -99,32 +99,18 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   const fgSet = setsJson.items.find((s) => s.name === "منتج تام");
   assert.ok(fgSet, "منتج تام itemSet should exist");
 
-  // 3. Reject empty name, invalid type, negative weight, and duplicate name
+  // 3. Reject empty name, negative weight, and duplicate name
   const emptyNameRes = await fetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       name: "   ",
       item_set: fgSet.id,
-      item_type: "منتج تام",
       net_weight: 1,
       is_active: true,
     }),
   });
   assert.equal(emptyNameRes.status, 400);
-
-  const emptyTypeRes = await fetch(ITEMS_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      name: "صنف بنوع فارغ",
-      item_set: fgSet.id,
-      item_type: "   ",
-      net_weight: 1,
-      is_active: true,
-    }),
-  });
-  assert.equal(emptyTypeRes.status, 400);
 
   const negWeightRes = await fetch(ITEMS_URL, {
     method: "POST",
@@ -132,7 +118,6 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
     body: JSON.stringify({
       name: "صنف بوزن سالب",
       item_set: fgSet.id,
-      item_type: "منتج تام",
       net_weight: -5,
       is_active: true,
     }),
@@ -145,7 +130,6 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
     body: JSON.stringify({
       name: "لبن جاموسي خام",
       item_set: fgSet.id,
-      item_type: "مادة خام",
       net_weight: 1,
       is_active: true,
     }),
@@ -159,7 +143,6 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
     body: JSON.stringify({
       name: "  قشطة   فلاحي   250 جم ",
       item_set: fgSet.id,
-      item_type: "منتج تام",
       net_weight: 0.25,
       notes: "  وصف   تجريبي ",
       is_active: true,
@@ -169,7 +152,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   const created = await createRes.json();
   assert.equal(created.name, "قشطة فلاحي 250 جم");
   assert.equal(created.item_set, fgSet.id);
-  assert.equal(created.item_type, "منتج تام");
+  assert.equal("item_type" in created, false, "Column item_type should be removed from items");
   assert.equal(created.net_weight, 0.25);
   assert.equal(created.notes, "وصف تجريبي");
   assert.equal(created.is_active, true);

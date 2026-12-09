@@ -5,6 +5,7 @@ import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
 import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
+import { createItemFamiliesPage } from "./pages/itemFamiliesPage.js";
 import { createItemsPage } from "./pages/itemsPage.js";
 import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
@@ -28,6 +29,11 @@ const ROUTES = {
     title: "فئات الأصناف",
     subtitle: "إدارة وتعريف فئات الأصناف والخامات المعتمدة في دليل النظام",
     createPage: createItemsSetsPage,
+  },
+  "item-families": {
+    title: "عائلات الأصناف",
+    subtitle: "إدارة وتعريف عائلات الأصناف المشتركة (مثل رومي، شيدر، ألبان خام) لربط الأصناف المتقاربة",
+    createPage: createItemFamiliesPage,
   },
   "account-sets": {
     title: "فئات الحسابات",

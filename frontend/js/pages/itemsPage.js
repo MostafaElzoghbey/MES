@@ -3,7 +3,8 @@ import { createIcon } from "../utils/icons.js";
 import { formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { itemsSetsService } from "../services/itemsSetsService.js";
-import { ITEM_TYPES, itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
+import { itemFamiliesService } from "../services/itemFamiliesService.js";
+import { itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
@@ -18,17 +19,27 @@ export function createItemsPage(container) {
   const state = {
     items: [],
     itemSets: [],
+    itemFamilies: [],
     loading: true,
     error: null,
   };
 
   const itemSetFilterOptions = [];
   const itemSetSelectOptions = [];
+  const itemFamilyFilterOptions = [];
+  const itemFamilySelectOptions = [];
 
   function getItemSetName(item) {
     if (!item) return "—";
     if (item.expand?.item_set?.name) return item.expand.item_set.name;
     const found = state.itemSets.find((s) => s.id === item.item_set);
+    return found ? found.name : "—";
+  }
+
+  function getItemFamilyName(item) {
+    if (!item || !item.item_family) return "—";
+    if (item.expand?.item_family?.name) return item.expand.item_family.name;
+    const found = state.itemFamilies.find((f) => f.id === item.item_family);
     return found ? found.name : "—";
   }
 
@@ -40,6 +51,18 @@ export function createItemsPage(container) {
       itemSetFilterOptions.push({ value: itemSet.id, label: itemSet.name });
       if (itemSet.is_active !== false) {
         itemSetSelectOptions.push({ value: itemSet.id, label: itemSet.name });
+      }
+    }
+  }
+
+  function syncItemFamilyOptions() {
+    itemFamilyFilterOptions.length = 0;
+    itemFamilySelectOptions.length = 0;
+
+    for (const family of state.itemFamilies) {
+      itemFamilyFilterOptions.push({ value: family.id, label: family.name });
+      if (family.is_active !== false) {
+        itemFamilySelectOptions.push({ value: family.id, label: family.name });
       }
     }
   }
@@ -65,13 +88,16 @@ export function createItemsPage(container) {
     }
 
     try {
-      const [items, itemSets] = await Promise.all([
+      const [items, itemSets, itemFamilies] = await Promise.all([
         itemsService.list(),
         itemsSetsService.list(),
+        itemFamiliesService.list(),
       ]);
       state.items = items;
       state.itemSets = itemSets;
+      state.itemFamilies = itemFamilies;
       syncItemSetOptions();
+      syncItemFamilyOptions();
     } catch (err) {
       state.error = err.message || "تعذر تحميل بيانات الأصناف.";
     } finally {
@@ -119,16 +145,23 @@ export function createItemsPage(container) {
         el("span", { className: "item-badge-chip", text: getItemSetName(item) }),
     },
     {
-      key: "item_type",
-      label: "نوع الصنف",
-      type: "text",
-      required: true,
-      aliases: ["النوع", "نوع الصنف", "item_type", "type"],
+      key: "item_family",
+      label: "عائلة الصنف",
+      type: "enum",
+      required: false,
+      aliases: ["العائلة", "عائلة الصنف", "عيلة الصنف", "item_family", "family"],
+      accessor: (item) => getItemFamilyName(item),
+      filterValue: (item) => item.item_family || "",
+      sortValue: (item) => getItemFamilyName(item),
+      exportValue: (item) => (item.item_family ? getItemFamilyName(item) : ""),
+      filterOptions: itemFamilyFilterOptions,
       sortable: true,
       filterable: true,
       searchable: true,
       renderCell: (item) =>
-        el("span", { className: "item-type-pill", text: item.item_type || "—" }),
+        item.item_family
+          ? el("span", { className: "item-badge-chip", text: getItemFamilyName(item) })
+          : el("span", { className: "item-set-notes-empty", text: "—" }),
     },
     {
       key: "net_weight",
@@ -197,7 +230,7 @@ export function createItemsPage(container) {
     const duplicateBanner = isDuplicate
       ? el("div", {
           className: "bulk-info-banner",
-          text: `نسخ من "${duplicateFrom.name}": تم نسخ الفئة والنوع والوزن والبيانات المشتركة، وتفريغ الاسم لتفادي التكرار.`,
+          text: `نسخ من "${duplicateFrom.name}": تم نسخ الفئة والعائلة والوزن والبيانات المشتركة، وتفريغ الاسم لتفادي التكرار.`,
         })
       : null;
 
@@ -235,28 +268,23 @@ export function createItemsPage(container) {
       ]
     );
 
-    const suggestedTypes = Array.from(
-      new Set([
-        ...ITEM_TYPES,
-        ...state.items.map((i) => normalizeText(i.item_type)).filter(Boolean),
-      ])
+    const availableFamilies = state.itemFamilies.filter(
+      (f) => f.is_active !== false || f.id === initialData?.item_family
     );
-    const itemTypeDatalistId = `item-types-list-${Date.now()}`;
-    const itemTypeDatalist = el(
-      "datalist",
-      { id: itemTypeDatalistId },
-      suggestedTypes.map((type) => el("option", { value: type }))
+    const itemFamilySelect = el(
+      "select",
+      { className: "select" },
+      [
+        el("option", { value: "", text: "بدون عائلة (اختياري)..." }),
+        ...availableFamilies.map((f) =>
+          el("option", {
+            value: f.id,
+            text: f.is_active === false ? `${f.name} (معطلة)` : f.name,
+            selected: f.id === initialData?.item_family,
+          })
+        ),
+      ]
     );
-
-    const itemTypeInput = el("input", {
-      className: "input",
-      type: "text",
-      list: itemTypeDatalistId,
-      maxLength: 120,
-      placeholder: "مثال: مادة خام أو منتج تام",
-      value: initialData?.item_type || "",
-      required: true,
-    });
 
     const netWeightInput = el("input", {
       className: "input ltr-num",
@@ -317,7 +345,7 @@ export function createItemsPage(container) {
         const payload = {
           name: nameInput.value,
           item_set: itemSetSelect.value,
-          item_type: itemTypeInput.value,
+          item_family: itemFamilySelect.value,
           net_weight: netWeightInput.value,
           is_active: isEdit ? Boolean(existingItem.is_active) : true,
           notes: notesInput.value,
@@ -393,12 +421,8 @@ export function createItemsPage(container) {
         itemSetSelect,
       ]),
       el("div", { className: "form-field" }, [
-        el("label", { className: "form-label" }, [
-          "نوع الصنف",
-          el("span", { className: "form-required", text: "*" }),
-        ]),
-        itemTypeInput,
-        itemTypeDatalist,
+        el("label", { className: "form-label", text: "عائلة الصنف" }),
+        itemFamilySelect,
       ]),
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label" }, [
@@ -524,7 +548,7 @@ export function createItemsPage(container) {
     title: "دليل الأصناف والخامات",
     icon: "clipboardList",
     itemLabel: "صنف مسجل",
-    searchPlaceholder: "ابحث باسم الصنف أو الفئة أو النوع... (اضغط /)",
+    searchPlaceholder: "ابحث باسم الصنف أو الفئة أو العائلة... (اضغط /)",
     searchInputId: "items-search-input",
     defaultSort: { key: "name", direction: "asc" },
     columns: itemColumns,
@@ -533,7 +557,7 @@ export function createItemsPage(container) {
     detailFields: (item) => [
       { label: "اسم الصنف", value: el("strong", { text: item.name }) },
       { label: "فئة الصنف", value: getItemSetName(item) },
-      { label: "نوع الصنف", value: item.item_type || "—" },
+      { label: "عائلة الصنف", value: getItemFamilyName(item) },
       { label: "الوزن الصافي", value: el("span", { className: "ltr-num", text: formatNumber(item.net_weight ?? 0, 3) }) },
       { label: "الملاحظات", value: item.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(item.created) },
@@ -586,7 +610,9 @@ export function createItemsPage(container) {
         el("div", { className: "data-card-body" }, [
           el("div", { className: "item-card-meta" }, [
             el("span", { className: "item-badge-chip", text: getItemSetName(item) }),
-            el("span", { className: "item-type-pill", text: item.item_type || "—" }),
+            item.item_family
+              ? el("span", { className: "item-badge-chip", text: getItemFamilyName(item) })
+              : null,
             el("span", { className: "item-weight-pill" }, [
               el("span", { text: "الوزن: " }),
               el("strong", { className: "ltr-num", text: formatNumber(item.net_weight ?? 0, 3) }),
@@ -619,7 +645,7 @@ export function createItemsPage(container) {
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", unique: true, maxLength: 120 },
         { key: "item_set", label: "فئة الصنف", type: "enum", options: itemSetSelectOptions },
-        { key: "item_type", label: "نوع الصنف", type: "text", maxLength: 120, placeholder: "مثال: مادة خام" },
+        { key: "item_family", label: "عائلة الصنف", type: "enum", options: itemFamilySelectOptions },
         { key: "net_weight", label: "الوزن الصافي", type: "number" },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
         {
@@ -633,11 +659,6 @@ export function createItemsPage(container) {
         if (selectedRows.length === 1) {
           const target = selectedRows[0];
           return validateItemPayload({ ...target, ...patch }, state.items, target.id);
-        }
-        if ("item_type" in patch) {
-          const t = normalizeText(patch.item_type);
-          if (!t) return "يرجى إدخال نوع الصنف.";
-          if (t.length > 120) return "نوع الصنف يجب ألا يتجاوز 120 حرفاً.";
         }
         if ("net_weight" in patch) {
           const w = parseNetWeight(patch.net_weight);
@@ -658,7 +679,7 @@ export function createItemsPage(container) {
             await itemsService.update(item.id, {
               name: "name" in patch ? patch.name : item.name,
               item_set: "item_set" in patch ? patch.item_set : item.item_set,
-              item_type: "item_type" in patch ? patch.item_type : item.item_type,
+              item_family: "item_family" in patch ? patch.item_family : (item.item_family || ""),
               net_weight: "net_weight" in patch ? patch.net_weight : item.net_weight,
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(item.is_active),
               notes: "notes" in patch ? patch.notes : (item.notes || ""),
@@ -707,7 +728,7 @@ export function createItemsPage(container) {
         {
           name: "لبن جاموسي خام",
           item_set: state.itemSets[0]?.id || "",
-          item_type: "مادة خام",
+          item_family: state.itemFamilies[0]?.id || "",
           net_weight: 1,
           notes: "مثال لصنف مادة خام",
           is_active: true,
@@ -715,7 +736,7 @@ export function createItemsPage(container) {
         {
           name: "جبن أبيض طازج 500 جم",
           item_set: state.itemSets[0]?.id || "",
-          item_type: "منتج تام",
+          item_family: state.itemFamilies[0]?.id || "",
           net_weight: 0.5,
           notes: "مثال لمنتج تام الصنع",
           is_active: true,
@@ -735,7 +756,7 @@ export function createItemsPage(container) {
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: لبن جاموسي خام" },
         { key: "item_set", label: "فئة الصنف", type: "enum", required: true, options: itemSetSelectOptions, placeholder: "اختر فئة الصنف...", carryOver: true },
-        { key: "item_type", label: "نوع الصنف", type: "text", required: true, maxLength: 120, placeholder: "مثال: مادة خام", carryOver: true },
+        { key: "item_family", label: "عائلة الصنف", type: "enum", required: false, options: itemFamilySelectOptions, placeholder: "بدون عائلة...", carryOver: true },
         { key: "net_weight", label: "الوزن الصافي", type: "number", required: true, placeholder: "1.000" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
