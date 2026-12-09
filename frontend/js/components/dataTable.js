@@ -2921,6 +2921,7 @@ export function createDataTable(config) {
       if (rootEl) renderDataViews();
     },
     setViewMode,
+    setColumnFilter,
     clearAllFilters,
     clearSelection,
     openRowDetailsModal,

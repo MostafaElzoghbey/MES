@@ -13,8 +13,25 @@ export function renderKpiGrid(items, { ariaLabel = "ملخص المؤشرات" }
     items.map((item) => {
       const hasPercent = typeof item.percent === "number" && Number.isFinite(item.percent);
       const clampedPercent = hasPercent ? Math.max(0, Math.min(100, Math.round(item.percent))) : 0;
+      const isClickable = typeof item.onClick === "function";
 
-      return el("article", { className: `kpi-card kpi-card--${item.tone || "teal"}` }, [
+      const cardProps = {
+        className: `kpi-card kpi-card--${item.tone || "teal"} ${isClickable ? "kpi-card--clickable" : ""}`.trim(),
+      };
+      if (item.title) cardProps.title = item.title;
+      if (isClickable) {
+        cardProps.role = "button";
+        cardProps.tabIndex = 0;
+        cardProps.onClick = () => item.onClick();
+        cardProps.onKeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            item.onClick();
+          }
+        };
+      }
+
+      return el("article", cardProps, [
         el("div", { className: "kpi-header" }, [
           el("span", { className: "kpi-label", text: item.label }),
           el("span", { className: `kpi-icon-badge kpi-icon-badge--${item.tone || "teal"}` }, [

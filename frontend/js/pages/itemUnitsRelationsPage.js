@@ -711,6 +711,13 @@ export function createItemUnitsRelationsPage(container) {
           icon: "scale",
           tone: unassignedBaseCount > 0 ? "amber" : "green",
           percent: unassignedBasePercent,
+          title: "اضغط لتصفية الجدول وعرض الوحدات غير المعينة فقط",
+          onClick: () => {
+            dataTable.setColumnFilter("is_base", {
+              operator: "in",
+              values: ["unassigned"],
+            });
+          },
         },
         {
           label: "علاقات بدون تسعير",
