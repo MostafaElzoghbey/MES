@@ -22,7 +22,7 @@ export function validateItemFamilyPayload(payload, allFamilies = [], editingId =
 export const itemFamiliesService = {
   async list() {
     return pbClient.listAll("itemFamilies", {
-      sort: "name",
+      sort: "-updated",
     });
   },
 

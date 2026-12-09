@@ -125,7 +125,7 @@ function buildRelationBody(data, { isUpdate = false } = {}) {
 export const itemUnitsRelationsService = {
   async list() {
     return pbClient.listAll("itemUnitsRelations", {
-      sort: "-created",
+      sort: "-updated",
       expand: "item,unit",
     });
   },

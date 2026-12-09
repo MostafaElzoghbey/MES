@@ -22,7 +22,7 @@ export function validateItemSetPayload(payload, allItemSets = [], editingId = nu
 export const itemsSetsService = {
   async list() {
     return pbClient.listAll("itemsSets", {
-      sort: "name",
+      sort: "-updated",
     });
   },
 

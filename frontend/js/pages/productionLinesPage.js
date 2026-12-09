@@ -381,7 +381,7 @@ export function createProductionLinesPage(container) {
     itemLabel: "خط إنتاج مسجل",
     searchPlaceholder: "ابحث باسم خط الإنتاج أو الملاحظة... (اضغط /)",
     searchInputId: "production-lines-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: productionLineColumns,
     isRowInactive: (productionLine) => !productionLine.is_active,
     detailTitle: (productionLine) => `بيانات خط الإنتاج: ${productionLine.name}`,

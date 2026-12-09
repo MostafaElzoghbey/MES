@@ -375,7 +375,7 @@ export function createAccountsSetsPage(container) {
     itemLabel: "فئة حساب مسجلة",
     searchPlaceholder: "ابحث باسم فئة الحساب أو الملاحظة... (اضغط /)",
     searchInputId: "accounts-sets-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: accountSetColumns,
     isRowInactive: (accountSet) => !accountSet.is_active,
     detailTitle: (accountSet) => `بيانات الفئة: ${accountSet.name}`,

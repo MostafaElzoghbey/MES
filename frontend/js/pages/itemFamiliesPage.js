@@ -375,7 +375,7 @@ export function createItemFamiliesPage(container) {
     itemLabel: "عائلة صنف مسجلة",
     searchPlaceholder: "ابحث باسم العائلة أو الملاحظة... (اضغط /)",
     searchInputId: "item-families-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: familyColumns,
     isRowInactive: (family) => !family.is_active,
     detailTitle: (family) => `بيانات العائلة: ${family.name}`,

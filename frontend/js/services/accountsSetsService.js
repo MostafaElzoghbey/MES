@@ -22,7 +22,7 @@ export function validateAccountSetPayload(payload, allAccountSets = [], editingI
 export const accountsSetsService = {
   async list() {
     return pbClient.listAll("accountsSets", {
-      sort: "name",
+      sort: "-updated",
     });
   },
 

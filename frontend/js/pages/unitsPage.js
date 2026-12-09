@@ -375,7 +375,7 @@ export function createUnitsPage(container) {
     itemLabel: "وحدة مسجلة",
     searchPlaceholder: "ابحث باسم الوحدة أو الملاحظة... (اضغط /)",
     searchInputId: "units-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: unitColumns,
     isRowInactive: (unit) => !unit.is_active,
     detailTitle: (unit) => `بيانات الوحدة: ${unit.name}`,

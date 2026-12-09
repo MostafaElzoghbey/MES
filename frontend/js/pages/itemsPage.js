@@ -550,7 +550,7 @@ export function createItemsPage(container) {
     itemLabel: "صنف مسجل",
     searchPlaceholder: "ابحث باسم الصنف أو الفئة أو العائلة... (اضغط /)",
     searchInputId: "items-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: itemColumns,
     isRowInactive: (item) => !item.is_active,
     detailTitle: (item) => `بيانات الصنف: ${item.name}`,

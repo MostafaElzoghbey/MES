@@ -533,7 +533,7 @@ export function createAccountsPage(container) {
     itemLabel: "حساب مسجل",
     searchPlaceholder: "ابحث باسم الحساب أو الفئة أو المسؤول أو الهاتف... (اضغط /)",
     searchInputId: "accounts-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: accountColumns,
     isRowInactive: (account) => !account.is_active,
     detailTitle: (account) => `بيانات الحساب: ${account.name}`,

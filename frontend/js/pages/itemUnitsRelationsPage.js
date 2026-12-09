@@ -739,7 +739,7 @@ export function createItemUnitsRelationsPage(container) {
     itemLabel: "علاقة وحدة",
     searchPlaceholder: "ابحث باسم الصنف أو الوحدة... (اضغط /)",
     searchInputId: "item-units-relations-search-input",
-    defaultSort: { key: "item", direction: "asc" },
+    defaultSort: null,
     columns: relationColumns,
     isRowInactive: (rel) => !rel.is_active,
     detailTitle: (rel) => `${getItemName(rel)} — ${rel.unit ? getUnitName(rel) : "غير معينة"}`,

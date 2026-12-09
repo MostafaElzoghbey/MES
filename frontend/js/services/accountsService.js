@@ -37,7 +37,7 @@ export function validateAccountPayload(payload, allAccounts = [], editingId = nu
 export const accountsService = {
   async list() {
     return pbClient.listAll("accounts", {
-      sort: "name",
+      sort: "-updated",
       expand: "account_set",
     });
   },

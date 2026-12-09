@@ -24,7 +24,7 @@ export function validateProductionLinePayload(payload, allProductionLines = [], 
 export const productionLinesService = {
   async list() {
     return pbClient.listAll("productionLines", {
-      sort: "name",
+      sort: "-updated",
     });
   },
 

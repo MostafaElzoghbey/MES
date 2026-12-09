@@ -22,7 +22,7 @@ export function validateUnitPayload(payload, allUnits = [], editingId = null) {
 export const unitsService = {
   async list() {
     return pbClient.listAll("units", {
-      sort: "name",
+      sort: "-updated",
     });
   },
 

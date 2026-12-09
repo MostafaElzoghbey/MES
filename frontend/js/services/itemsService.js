@@ -37,7 +37,7 @@ export function validateItemPayload(payload, allItems = [], editingId = null) {
 export const itemsService = {
   async list() {
     return pbClient.listAll("items", {
-      sort: "name",
+      sort: "-updated",
       expand: "item_set,item_family",
     });
   },

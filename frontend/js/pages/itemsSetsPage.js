@@ -375,7 +375,7 @@ export function createItemsSetsPage(container) {
     itemLabel: "فئة صنف مسجلة",
     searchPlaceholder: "ابحث باسم الصنف أو الملاحظة... (اضغط /)",
     searchInputId: "items-sets-search-input",
-    defaultSort: { key: "name", direction: "asc" },
+    defaultSort: null,
     columns: itemSetColumns,
     isRowInactive: (itemSet) => !itemSet.is_active,
     detailTitle: (itemSet) => `بيانات الفئة: ${itemSet.name}`,
