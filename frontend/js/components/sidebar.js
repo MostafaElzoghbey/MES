@@ -11,6 +11,7 @@ const NAV_SECTIONS = [
       { id: "item-sets", label: "فئات الأصناف", icon: "box", status: "live" },
       { id: "item-families", label: "عائلات الأصناف", icon: "tag", status: "live" },
       { id: "account-sets", label: "فئات الحسابات", icon: "cards", status: "live" },
+      { id: "accounts", label: "دليل الحسابات", icon: "cards", status: "live" },
       { id: "production-lines", label: "خطوط الإنتاج", icon: "cog", status: "live" },
       { id: "items", label: "الأصناف والخامات", icon: "clipboardList", status: "live" },
       { id: "item-units-relations", label: "وحدات الأصناف", icon: "scale", status: "live" },

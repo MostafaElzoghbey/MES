@@ -4,6 +4,7 @@ import { renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
+import { createAccountsPage } from "./pages/accountsPage.js";
 import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
 import { createItemFamiliesPage } from "./pages/itemFamiliesPage.js";
 import { createItemsPage } from "./pages/itemsPage.js";
@@ -39,6 +40,11 @@ const ROUTES = {
     title: "فئات الحسابات",
     subtitle: "إدارة وتعريف فئات الحسابات المعتمدة في الدليل المحاسبي والمالي للنظام",
     createPage: createAccountsSetsPage,
+  },
+  accounts: {
+    title: "دليل الحسابات",
+    subtitle: "إدارة وتعريف دليل الحسابات والعملاء والموردين وجهات التعامل المعتمدة في النظام",
+    createPage: createAccountsPage,
   },
   "production-lines": {
     title: "خطوط الإنتاج",

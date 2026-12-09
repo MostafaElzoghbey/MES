@@ -1,0 +1,59 @@
+/// <reference path="../pb_data/types.d.ts" />
+
+/**
+ * Server-side business validation rules for `accounts`.
+ */
+
+onRecordValidate((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const normalizeText = (val) => String(val || "").trim().replace(/\s+/g, " ");
+  const toWesternDigits = (val) =>
+    String(val || "")
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+
+  const name = normalizeText(record.getString("name"));
+  const accountSet = normalizeText(record.getString("account_set"));
+  const contactName = normalizeText(record.getString("contact_name"));
+  const phone = normalizeText(toWesternDigits(record.getString("phone")));
+  const address = normalizeText(record.getString("address"));
+  const notes = normalizeText(record.getString("notes"));
+
+  if (!name) {
+    throw new BadRequestError("اسم الحساب مطلوب ولا يمكن أن يكون فارغاً.");
+  }
+
+  if (name.length > 120) {
+    throw new BadRequestError("اسم الحساب يجب ألا يتجاوز 120 حرفاً.");
+  }
+
+  if (!accountSet) {
+    throw new BadRequestError("فئة الحساب مطلوبة.");
+  }
+
+  if (contactName.length > 120) {
+    throw new BadRequestError("اسم المسؤول يجب ألا يتجاوز 120 حرفاً.");
+  }
+
+  if (phone.length > 40) {
+    throw new BadRequestError("رقم الهاتف يجب ألا يتجاوز 40 حرفاً.");
+  }
+
+  if (address.length > 250) {
+    throw new BadRequestError("العنوان يجب ألا يتجاوز 250 حرفاً.");
+  }
+
+  if (notes.length > 500) {
+    throw new BadRequestError("الملاحظات يجب ألا تتجاوز 500 حرف.");
+  }
+
+  record.set("name", name);
+  record.set("contact_name", contactName);
+  record.set("phone", phone);
+  record.set("address", address);
+  record.set("notes", notes);
+
+  return e.next();
+}, "accounts");
