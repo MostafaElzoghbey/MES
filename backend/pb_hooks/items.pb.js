@@ -34,3 +34,38 @@ onRecordValidate((e) => {
 
   return e.next();
 }, "items");
+
+onRecordAfterCreateSuccess((e) => {
+  const itemRecord = e.record;
+  if (!itemRecord) return e.next();
+
+  let relCol = null;
+  try {
+    relCol = $app.findCollectionByNameOrId("itemUnitsRelations");
+  } catch (_) {
+    return e.next();
+  }
+  if (!relCol) return e.next();
+
+  const existing = $app.findRecordsByFilter(
+    "itemUnitsRelations",
+    "item = {:item} && is_base = true",
+    "",
+    1,
+    0,
+    { item: itemRecord.id }
+  );
+
+  if (existing.length === 0) {
+    const rel = new Record(relCol);
+    rel.set("item", itemRecord.id);
+    rel.set("unit", "");
+    rel.set("is_base", true);
+    rel.set("conversion_factor", 1);
+    rel.set("notes", "");
+    rel.set("is_active", true);
+    $app.save(rel);
+  }
+
+  return e.next();
+}, "items");

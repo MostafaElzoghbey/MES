@@ -153,7 +153,9 @@ export function createItemUnitsRelationsPage(container) {
       filterable: true,
       searchable: true,
       renderCell: (rel) =>
-        el("span", { className: "item-type-pill", text: getUnitName(rel) }),
+        rel.unit
+          ? el("span", { className: "item-type-pill", text: getUnitName(rel) })
+          : el("span", { className: "badge badge-inactive-inline", text: "غير معينة" }),
     },
     {
       key: "is_base",
@@ -162,14 +164,19 @@ export function createItemUnitsRelationsPage(container) {
       aliases: ["أساسي", "أساسية", "وحدة أساسية", "is_base", "base", "نوع الوحدة"],
       defaultValue: false,
       quickFilter: true,
-      quickFilterAllLabel: "الكل (أساسية/فرعية)",
+      quickFilterAllLabel: "الكل (أساسي/فرعي/غير معين)",
       sortable: true,
       filterable: true,
       searchable: false,
       exportLabels: ["أساسية", "فرعية"],
+      filterValue: (rel) => {
+        if (!normalizeText(rel.unit)) return "unassigned";
+        return rel.is_base ? "base" : "sub";
+      },
       filterOptions: [
-        { value: true, label: "وحدة أساسية" },
-        { value: false, label: "وحدة فرعية" },
+        { value: "base", label: "وحدة أساسية" },
+        { value: "sub", label: "وحدة فرعية" },
+        { value: "unassigned", label: "غير معين" },
       ],
       renderCell: (rel) =>
         el("span", {
@@ -238,6 +245,21 @@ export function createItemUnitsRelationsPage(container) {
         }),
     },
     {
+      key: "special_price",
+      label: "سعر خاص",
+      type: "number",
+      required: false,
+      aliases: ["سعر خاص", "خاص", "special_price", "special"],
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      renderCell: (rel) =>
+        el("span", {
+          className: "ltr-num",
+          text: formatOptionalPriceDisplay(rel.special_price),
+        }),
+    },
+    {
       key: "notes",
       label: "الملاحظات",
       type: "text",
@@ -276,6 +298,7 @@ export function createItemUnitsRelationsPage(container) {
   function openRelationFormModal(existingRel = null, { duplicateFrom = null } = {}) {
     const isEdit = Boolean(existingRel);
     const isDuplicate = Boolean(!isEdit && duplicateFrom);
+    const isBaseEditing = Boolean(isEdit && existingRel.is_base);
     const duplicateInfo = isDuplicate ? buildDuplicateDraft(duplicateFrom, relationColumns) : null;
     const initialData = isEdit ? existingRel : isDuplicate ? duplicateInfo.draft : null;
 
@@ -283,6 +306,12 @@ export function createItemUnitsRelationsPage(container) {
     let keepOpenAfterSave = false;
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
+    const baseInfoBanner = isBaseEditing
+      ? el("div", {
+          className: "bulk-info-banner",
+          text: "هذه هي الوحدة الأساسية للصنف (معامل التحويل ثابت = 1 ولا يمكن حذفها أو تحويلها إلى فرعية). يمكنك تعيين أو تعديل الوحدة والأسعار والملاحظات فقط.",
+        })
+      : null;
     const duplicateBanner = isDuplicate
       ? el("div", {
           className: "bulk-info-banner",
@@ -295,7 +324,7 @@ export function createItemUnitsRelationsPage(container) {
     );
     const itemSelect = el(
       "select",
-      { className: "select", required: true },
+      { className: "select", required: true, disabled: isBaseEditing },
       [
         el("option", { value: "", text: "اختر الصنف..." }),
         ...availableItems.map((i) =>
@@ -326,53 +355,22 @@ export function createItemUnitsRelationsPage(container) {
       ]
     );
 
-    let isBaseValue = isDuplicate ? false : Boolean(initialData?.is_base);
+    const isBaseValue = isBaseEditing;
 
     const conversionFactorInput = el("input", {
       className: "input ltr-num",
       type: "number",
       step: "any",
       min: "0.000001",
-      placeholder: "مثال: 1 أو 0.001 أو 24",
-      value:
-        initialData?.conversion_factor !== undefined && initialData?.conversion_factor !== null
+      placeholder: "مثال: 0.001 أو 24",
+      value: isBaseEditing
+        ? "1"
+        : initialData?.conversion_factor !== undefined && initialData?.conversion_factor !== null
           ? String(initialData.conversion_factor)
           : "",
       required: true,
+      disabled: isBaseEditing,
     });
-
-    const subUnitBtn = el("button", {
-      type: "button",
-      className: `segmented-toggle-btn ${!isBaseValue ? "is-active" : ""}`.trim(),
-      text: "وحدة فرعية",
-      "aria-pressed": String(!isBaseValue),
-    });
-    const baseUnitBtn = el("button", {
-      type: "button",
-      className: `segmented-toggle-btn is-positive ${isBaseValue ? "is-active" : ""}`.trim(),
-      text: "وحدة أساسية",
-      "aria-pressed": String(isBaseValue),
-    });
-
-    function setIsBase(nextVal) {
-      isBaseValue = Boolean(nextVal);
-      subUnitBtn.classList.toggle("is-active", !isBaseValue);
-      subUnitBtn.setAttribute("aria-pressed", String(!isBaseValue));
-      baseUnitBtn.classList.toggle("is-active", isBaseValue);
-      baseUnitBtn.setAttribute("aria-pressed", String(isBaseValue));
-      if (isBaseValue && !String(conversionFactorInput.value).trim()) {
-        conversionFactorInput.value = "1";
-      }
-    }
-
-    subUnitBtn.addEventListener("click", () => setIsBase(false));
-    baseUnitBtn.addEventListener("click", () => setIsBase(true));
-
-    const isBaseToggle = el("div", {
-      className: "segmented-toggle segmented-toggle--full",
-      role: "group",
-      "aria-label": "نوع الوحدة",
-    }, [subUnitBtn, baseUnitBtn]);
 
     const priceInputValue = (val) => {
       const num = Number(val);
@@ -404,6 +402,15 @@ export function createItemUnitsRelationsPage(container) {
       min: "0",
       placeholder: "اختياري (استرشادي)",
       value: priceInputValue(initialData?.wholesale_price),
+    });
+
+    const specialPriceInput = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "اختياري (استرشادي)",
+      value: priceInputValue(initialData?.special_price),
     });
 
     const notesInput = el("textarea", {
@@ -456,10 +463,11 @@ export function createItemUnitsRelationsPage(container) {
           item: itemSelect.value,
           unit: unitSelect.value,
           is_base: isBaseValue,
-          conversion_factor: conversionFactorInput.value,
+          conversion_factor: isBaseEditing ? 1 : conversionFactorInput.value,
           purchase_price: purchasePriceInput.value,
           retail_price: retailPriceInput.value,
           wholesale_price: wholesalePriceInput.value,
+          special_price: specialPriceInput.value,
           is_active: isEdit ? Boolean(existingRel.is_active) : true,
           notes: notesInput.value,
         };
@@ -499,11 +507,11 @@ export function createItemUnitsRelationsPage(container) {
               if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
               saveBtn.textContent = submitLabel;
               unitSelect.value = "";
-              setIsBase(false);
               conversionFactorInput.value = "";
               purchasePriceInput.value = "";
               retailPriceInput.value = "";
               wholesalePriceInput.value = "";
+              specialPriceInput.value = "";
               unitSelect.focus({ preventScroll: true });
               await loadRelations();
               return;
@@ -522,6 +530,7 @@ export function createItemUnitsRelationsPage(container) {
         }
       },
     }, [
+      baseInfoBanner ? el("div", { className: "form-field form-field--full" }, [baseInfoBanner]) : null,
       duplicateBanner ? el("div", { className: "form-field form-field--full" }, [duplicateBanner]) : null,
       el("div", { className: "form-field form-field--full" }, [errorBanner]),
       el("div", { className: "form-field" }, [
@@ -538,11 +547,7 @@ export function createItemUnitsRelationsPage(container) {
         ]),
         unitSelect,
       ]),
-      el("div", { className: "form-field" }, [
-        el("label", { className: "form-label", text: "نوع الوحدة" }),
-        isBaseToggle,
-      ]),
-      el("div", { className: "form-field" }, [
+      el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label" }, [
           "معامل التحويل (يقبل الكسور)",
           el("span", { className: "form-required", text: "*" }),
@@ -566,6 +571,10 @@ export function createItemUnitsRelationsPage(container) {
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label", text: "سعر البيع جملة (اختياري)" }),
         wholesalePriceInput,
+      ]),
+      el("div", { className: "form-field" }, [
+        el("label", { className: "form-label", text: "سعر خاص (اختياري)" }),
+        specialPriceInput,
       ]),
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات (تكميلي)" }),
@@ -602,7 +611,11 @@ export function createItemUnitsRelationsPage(container) {
       footer: [cancelBtn, saveAndAnotherBtn, saveBtn],
     });
 
-    itemSelect.focus({ preventScroll: true });
+    if (isBaseEditing) {
+      unitSelect.focus({ preventScroll: true });
+    } else {
+      itemSelect.focus({ preventScroll: true });
+    }
   }
 
   async function handleToggleActive(rel) {
@@ -621,6 +634,11 @@ export function createItemUnitsRelationsPage(container) {
   }
 
   async function handleDeleteRelation(rel) {
+    if (rel.is_base) {
+      showToast("لا يمكن حذف الوحدة الأساسية للصنف.", "error");
+      return;
+    }
+
     const confirmed = await confirmDialog({
       title: "تأكيد حذف علاقة الوحدة",
       message: `هل أنت متأكد من حذف ربط الصنف "${getItemName(rel)}" بالوحدة "${getUnitName(rel)}" نهائياً؟`,
@@ -640,54 +658,67 @@ export function createItemUnitsRelationsPage(container) {
     }
   }
 
+  function hasAnyPrice(rel) {
+    return ["purchase_price", "retail_price", "wholesale_price", "special_price"].some((key) => {
+      const num = Number(rel?.[key]);
+      return Number.isFinite(num) && num > 0;
+    });
+  }
+
   function renderKpis() {
     const itemIds = new Set(state.items.map((i) => i.id));
     const totalItems = itemIds.size;
 
-    const itemsWithAnyUnit = new Set();
-    const itemsWithBaseUnit = new Set();
+    const itemsWithAssignedBase = new Set();
+    const itemsWithUnassignedBase = new Set();
     for (const rel of state.relations) {
       if (!rel.item || !itemIds.has(rel.item)) continue;
-      itemsWithAnyUnit.add(rel.item);
       if (rel.is_base) {
-        itemsWithBaseUnit.add(rel.item);
+        if (normalizeText(rel.unit)) {
+          itemsWithAssignedBase.add(rel.item);
+        } else {
+          itemsWithUnassignedBase.add(rel.item);
+        }
       }
     }
 
-    const withUnitsCount = itemsWithAnyUnit.size;
-    const withBaseCount = itemsWithBaseUnit.size;
-    const withUnitsPercent = totalItems > 0 ? (withUnitsCount / totalItems) * 100 : 0;
-    const withBasePercent = totalItems > 0 ? (withBaseCount / totalItems) * 100 : 0;
+    const assignedBaseCount = itemsWithAssignedBase.size;
+    const unassignedBaseCount = itemsWithUnassignedBase.size;
+    const assignedBasePercent = totalItems > 0 ? (assignedBaseCount / totalItems) * 100 : 0;
+    const unassignedBasePercent = totalItems > 0 ? (unassignedBaseCount / totalItems) * 100 : 0;
 
     const totalRelations = state.relations.length;
-    const activeCount = state.relations.filter((r) => r.is_active).length;
-    const activePercent = totalRelations > 0 ? (activeCount / totalRelations) * 100 : 0;
+    const unpricedCount = state.relations.filter((r) => !hasAnyPrice(r)).length;
+    const unpricedPercent = totalRelations > 0 ? (unpricedCount / totalRelations) * 100 : 0;
 
     return renderKpiGrid(
       [
         {
-          label: "نسبة الأصناف المعين لها وحدات",
-          value: `${formatNumber(withUnitsPercent, 1)}%`,
-          hint: `${formatNumber(withUnitsCount, 0)} من أصل ${formatNumber(totalItems, 0)} صنف مسجل له وحدات`,
-          icon: "scale",
-          tone: "teal",
-          percent: withUnitsPercent,
-        },
-        {
-          label: "نسبة الأصناف بوحدة أساسية",
-          value: `${formatNumber(withBasePercent, 1)}%`,
-          hint: `${formatNumber(withBaseCount, 0)} من أصل ${formatNumber(totalItems, 0)} صنف له وحدة أساسية`,
+          label: "الأصناف المعين وحدتها الأساسية",
+          value: `${formatNumber(assignedBasePercent, 1)}%`,
+          hint: `${formatNumber(assignedBaseCount, 0)} من أصل ${formatNumber(totalItems, 0)} صنف تم تعيين وحدته الأساسية`,
           icon: "checkCircle",
           tone: "green",
-          percent: withBasePercent,
+          percent: assignedBasePercent,
         },
         {
-          label: "العلاقات النشطة",
-          value: formatNumber(activeCount, 0),
-          hint: `من أصل ${formatNumber(totalRelations, 0)} علاقة مسجلة في الجدول`,
+          label: "أصناف بانتظار تعيين الوحدة الأساسية",
+          value: formatNumber(unassignedBaseCount, 0),
+          hint:
+            unassignedBaseCount > 0
+              ? `من أصل ${formatNumber(totalItems, 0)} صنف بحاجة لاختيار الوحدة الأساسية`
+              : "جميع الأصناف تم تعيين وحدتها الأساسية",
+          icon: "scale",
+          tone: unassignedBaseCount > 0 ? "amber" : "green",
+          percent: unassignedBasePercent,
+        },
+        {
+          label: "علاقات بدون تسعير",
+          value: formatNumber(unpricedCount, 0),
+          hint: `من أصل ${formatNumber(totalRelations, 0)} علاقة بدون أي سعر استرشادي`,
           icon: "layers",
-          tone: "amber",
-          percent: activePercent,
+          tone: unpricedCount > 0 ? "teal" : "green",
+          percent: unpricedPercent,
         },
       ],
       { ariaLabel: "ملخص علاقات الأصناف بالوحدات" }
@@ -704,10 +735,10 @@ export function createItemUnitsRelationsPage(container) {
     defaultSort: { key: "item", direction: "asc" },
     columns: relationColumns,
     isRowInactive: (rel) => !rel.is_active,
-    detailTitle: (rel) => `${getItemName(rel)} — ${getUnitName(rel)}`,
+    detailTitle: (rel) => `${getItemName(rel)} — ${rel.unit ? getUnitName(rel) : "غير معينة"}`,
     detailFields: (rel) => [
       { label: "اسم الصنف", value: el("strong", { text: getItemName(rel) }) },
-      { label: "الوحدة", value: getUnitName(rel) },
+      { label: "الوحدة", value: rel.unit ? getUnitName(rel) : "غير معينة" },
       { label: "نوع الوحدة", value: rel.is_base ? "وحدة أساسية" : "وحدة فرعية" },
       {
         label: "معامل التحويل",
@@ -725,38 +756,47 @@ export function createItemUnitsRelationsPage(container) {
         label: "سعر البيع جملة (استرشادي)",
         value: el("span", { className: "ltr-num", text: formatOptionalPriceDisplay(rel.wholesale_price) }),
       },
+      {
+        label: "سعر خاص (استرشادي)",
+        value: el("span", { className: "ltr-num", text: formatOptionalPriceDisplay(rel.special_price) }),
+      },
       { label: "الملاحظات", value: rel.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(rel.created) },
       { label: "آخر تحديث", value: formatDateTime(rel.updated) },
     ],
-    getRowActions: (rel) => [
-      {
-        id: "edit",
-        label: "تعديل البيانات",
-        icon: "edit",
-        onSelect: () => openRelationFormModal(rel),
-      },
-      {
-        id: "duplicate",
-        label: "نسخ إلى علاقة جديدة",
-        icon: "copy",
-        onSelect: () => openRelationFormModal(null, { duplicateFrom: rel }),
-      },
-      {
-        id: "toggle",
-        label: rel.is_active ? "تعطيل العلاقة" : "تفعيل العلاقة",
-        icon: "power",
-        onSelect: () => handleToggleActive(rel),
-      },
-      {
-        id: "delete",
-        label: "حذف العلاقة",
-        icon: "trash",
-        danger: true,
-        dividerBefore: true,
-        onSelect: () => handleDeleteRelation(rel),
-      },
-    ],
+    getRowActions: (rel) => {
+      const actions = [
+        {
+          id: "edit",
+          label: "تعديل البيانات",
+          icon: "edit",
+          onSelect: () => openRelationFormModal(rel),
+        },
+        {
+          id: "duplicate",
+          label: "نسخ إلى علاقة جديدة",
+          icon: "copy",
+          onSelect: () => openRelationFormModal(null, { duplicateFrom: rel }),
+        },
+        {
+          id: "toggle",
+          label: rel.is_active ? "تعطيل العلاقة" : "تفعيل العلاقة",
+          icon: "power",
+          onSelect: () => handleToggleActive(rel),
+        },
+      ];
+      if (!rel.is_base) {
+        actions.push({
+          id: "delete",
+          label: "حذف العلاقة",
+          icon: "trash",
+          danger: true,
+          dividerBefore: true,
+          onSelect: () => handleDeleteRelation(rel),
+        });
+      }
+      return actions;
+    },
     renderCard: (rel, { actionMenuButton, cardCheckbox, isInactive, isSelected }) =>
       el("article", {
         className: `data-card ${isInactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
@@ -775,7 +815,9 @@ export function createItemUnitsRelationsPage(container) {
         ]),
         el("div", { className: "data-card-body" }, [
           el("div", { className: "item-card-meta" }, [
-            el("span", { className: "item-type-pill", text: getUnitName(rel) }),
+            rel.unit
+              ? el("span", { className: "item-type-pill", text: getUnitName(rel) })
+              : el("span", { className: "badge badge-inactive-inline", text: "غير معينة" }),
             el("span", {
               className: `badge ${rel.is_base ? "badge-success" : "badge-neutral"}`,
               text: rel.is_base ? "أساسية" : "فرعية",
@@ -797,6 +839,10 @@ export function createItemUnitsRelationsPage(container) {
             el("span", { className: "item-weight-pill" }, [
               el("span", { text: "جملة: " }),
               el("strong", { className: "ltr-num", text: formatOptionalPriceDisplay(rel.wholesale_price) }),
+            ]),
+            el("span", { className: "item-weight-pill" }, [
+              el("span", { text: "خاص: " }),
+              el("strong", { className: "ltr-num", text: formatOptionalPriceDisplay(rel.special_price) }),
             ]),
           ]),
           rel.notes
@@ -828,6 +874,7 @@ export function createItemUnitsRelationsPage(container) {
         { key: "purchase_price", label: "سعر الشراء (اختياري)", type: "number" },
         { key: "retail_price", label: "سعر البيع قطاعي (اختياري)", type: "number" },
         { key: "wholesale_price", label: "سعر البيع جملة (اختياري)", type: "number" },
+        { key: "special_price", label: "سعر خاص (اختياري)", type: "number" },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
         {
           key: "is_active",
@@ -846,11 +893,15 @@ export function createItemUnitsRelationsPage(container) {
           if (Number.isNaN(cf) || cf <= 0) {
             return "معامل التحويل يجب أن يكون رقماً موجباً أكبر من الصفر.";
           }
+          if (selectedRows.some((r) => r.is_base) && cf !== 1) {
+            return "لا يمكن تعديل معامل التحويل للوحدات الأساسية (ثابت = 1).";
+          }
         }
         for (const [key, label] of [
           ["purchase_price", "سعر الشراء"],
           ["retail_price", "سعر البيع قطاعي"],
           ["wholesale_price", "سعر البيع جملة"],
+          ["special_price", "سعر خاص"],
         ]) {
           if (key in patch) {
             const p = parseOptionalPrice(patch[key]);
@@ -877,6 +928,7 @@ export function createItemUnitsRelationsPage(container) {
               purchase_price: "purchase_price" in patch ? patch.purchase_price : rel.purchase_price,
               retail_price: "retail_price" in patch ? patch.retail_price : rel.retail_price,
               wholesale_price: "wholesale_price" in patch ? patch.wholesale_price : rel.wholesale_price,
+              special_price: "special_price" in patch ? patch.special_price : rel.special_price,
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(rel.is_active),
               notes: "notes" in patch ? patch.notes : (rel.notes || ""),
             });
@@ -898,9 +950,17 @@ export function createItemUnitsRelationsPage(container) {
       },
     },
     onBulkDelete: async (selectedRows) => {
+      const deletable = selectedRows.filter((rel) => !rel.is_base);
+      const skippedBase = selectedRows.length - deletable.length;
+
+      if (deletable.length === 0) {
+        showToast("لا يمكن حذف الوحدات الأساسية للصنف.", "warning");
+        return;
+      }
+
       let deleted = 0;
       let failed = 0;
-      for (const rel of selectedRows) {
+      for (const rel of deletable) {
         try {
           await itemUnitsRelationsService.remove(rel.id);
           deleted++;
@@ -909,10 +969,11 @@ export function createItemUnitsRelationsPage(container) {
         }
       }
       await loadRelations();
+      const baseNote = skippedBase > 0 ? ` (تم استثناء ${formatNumber(skippedBase, 0)} وحدة أساسية لا يمكن حذفها)` : "";
       showToast(
         failed > 0
-          ? `تم حذف ${formatNumber(deleted, 0)} علاقة وتعذر حذف ${formatNumber(failed, 0)}.`
-          : `تم حذف ${formatNumber(deleted, 0)} علاقة بنجاح.`,
+          ? `تم حذف ${formatNumber(deleted, 0)} علاقة وتعذر حذف ${formatNumber(failed, 0)}${baseNote}.`
+          : `تم حذف ${formatNumber(deleted, 0)} علاقة بنجاح${baseNote}.`,
         failed > 0 && deleted === 0 ? "error" : "success"
       );
     },
@@ -924,12 +985,13 @@ export function createItemUnitsRelationsPage(container) {
         {
           item: state.items[0]?.id || "",
           unit: state.units[0]?.id || "",
-          is_base: true,
-          conversion_factor: 1,
+          is_base: false,
+          conversion_factor: 24,
           purchase_price: 25,
           retail_price: 35,
           wholesale_price: 30,
-          notes: "مثال لوحدة أساسية",
+          special_price: 32,
+          notes: "مثال لوحدة فرعية",
           is_active: true,
         },
       ],
@@ -946,15 +1008,15 @@ export function createItemUnitsRelationsPage(container) {
       onImportComplete: () => loadRelations(),
     },
     quickEntry: {
-      gridTitle: "إدخال سريع متعدد — وحدات الأصناف",
+      gridTitle: "إدخال سريع متعدد — وحدات الأصناف الفرعية",
       fields: [
         { key: "item", label: "اسم الصنف", type: "enum", required: true, options: itemSelectOptions, placeholder: "اختر الصنف...", carryOver: true },
         { key: "unit", label: "الوحدة", type: "enum", required: true, options: unitSelectOptions, placeholder: "اختر الوحدة..." },
-        { key: "is_base", label: "النوع", type: "boolean", defaultValue: false, trueLabel: "أساسية", falseLabel: "فرعية" },
-        { key: "conversion_factor", label: "معامل التحويل", type: "number", required: true, placeholder: "1" },
+        { key: "conversion_factor", label: "معامل التحويل", type: "number", required: true, placeholder: "24" },
         { key: "purchase_price", label: "سعر الشراء", type: "number", placeholder: "اختياري" },
         { key: "retail_price", label: "سعر قطاعي", type: "number", placeholder: "اختياري" },
         { key: "wholesale_price", label: "سعر جملة", type: "number", placeholder: "اختياري" },
+        { key: "special_price", label: "سعر خاص", type: "number", placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       validate: (record, allRows) => validateItemUnitRelationPayload(record, allRows, null),

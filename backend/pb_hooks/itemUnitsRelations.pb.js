@@ -4,6 +4,22 @@
  * Server-side business validation rules for `itemUnitsRelations`.
  */
 
+onRecordCreateRequest((e) => {
+  const record = e.record;
+  if (record && record.getBool("is_base")) {
+    throw new BadRequestError("لا يمكن إضافة وحدة أساسية يدوياً؛ تُنشأ الوحدة الأساسية تلقائياً مع الصنف، وما يُضاف يدوياً يكون وحدة فرعية فقط.");
+  }
+  return e.next();
+}, "itemUnitsRelations");
+
+onRecordDeleteRequest((e) => {
+  const record = e.record;
+  if (record && record.getBool("is_base")) {
+    throw new BadRequestError("لا يمكن حذف الوحدة الأساسية للصنف.");
+  }
+  return e.next();
+}, "itemUnitsRelations");
+
 onRecordValidate((e) => {
   const record = e.record;
   if (!record) return e.next();
@@ -26,8 +42,16 @@ onRecordValidate((e) => {
     throw new BadRequestError("الصنف المحدد غير موجود.");
   }
 
-  if (!unitId) {
+  if (!isBase && !unitId) {
     throw new BadRequestError("الوحدة مطلوبة.");
+  }
+
+  if (unitId) {
+    try {
+      $app.findRecordById("units", unitId);
+    } catch (_) {
+      throw new BadRequestError("الوحدة المحددة غير موجودة.");
+    }
   }
 
   const conversionFactor = Number(rawFactor);
@@ -41,10 +65,35 @@ onRecordValidate((e) => {
     throw new BadRequestError("معامل التحويل يجب أن يكون رقماً موجباً أكبر من الصفر.");
   }
 
+  if (isBase && conversionFactor !== 1) {
+    throw new BadRequestError("معامل التحويل للوحدة الأساسية يجب أن يكون 1.");
+  }
+
+  if (!record.isNew()) {
+    const orig = record.original();
+    if (orig) {
+      const origIsBase = Boolean(orig.getBool("is_base"));
+      if (origIsBase) {
+        if (!isBase) {
+          throw new BadRequestError("لا يمكن تغيير الوحدة الأساسية إلى فرعية.");
+        }
+        if (itemId !== normalizeText(orig.getString("item"))) {
+          throw new BadRequestError("لا يمكن تغيير الصنف للوحدة الأساسية.");
+        }
+        if (conversionFactor !== 1) {
+          throw new BadRequestError("معامل التحويل للوحدة الأساسية ثابت ويساوي 1.");
+        }
+      } else if (isBase) {
+        throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
+      }
+    }
+  }
+
   const priceFields = [
     { key: "purchase_price", label: "سعر الشراء" },
     { key: "retail_price", label: "سعر البيع قطاعي" },
     { key: "wholesale_price", label: "سعر البيع جملة" },
+    { key: "special_price", label: "سعر خاص" },
   ];
 
   for (const field of priceFields) {
@@ -71,7 +120,7 @@ onRecordValidate((e) => {
 
   for (const existing of existingForItem) {
     if (existing.id === record.id) continue;
-    if (existing.getString("unit") === unitId) {
+    if (unitId && existing.getString("unit") === unitId) {
       throw new BadRequestError("هذه الوحدة مرتبطة بالفعل بنفس الصنف.");
     }
     if (isBase && existing.getBool("is_base")) {

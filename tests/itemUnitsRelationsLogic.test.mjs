@@ -96,6 +96,16 @@ test("validateItemUnitRelationPayload enforces required fields, positive factor,
     /سعر البيع جملة/
   );
 
+  assert.match(
+    validateItemUnitRelationPayload({
+      item: "itm_milk",
+      unit: "unit_gram",
+      conversion_factor: 0.001,
+      special_price: -3,
+    }, SAMPLE_RELATIONS),
+    /سعر خاص/
+  );
+
   // Duplicate (item, unit) pair rejected
   assert.match(
     validateItemUnitRelationPayload({
@@ -107,15 +117,15 @@ test("validateItemUnitRelationPayload enforces required fields, positive factor,
     /مرتبطة بالفعل/
   );
 
-  // Duplicate base unit for same item rejected
+  // Creating a base unit manually is rejected
   assert.match(
     validateItemUnitRelationPayload({
-      item: "itm_milk",
-      unit: "unit_gram",
+      item: "itm_cheese",
+      unit: "unit_piece",
       is_base: true,
-      conversion_factor: 0.001,
+      conversion_factor: 1,
     }, SAMPLE_RELATIONS),
-    /وحدة أساسية مسجلة بالفعل/
+    /لا يمكن إضافة وحدة أساسية يدوياً/
   );
 
   // Valid fractional conversion factor with all prices omitted
@@ -128,33 +138,78 @@ test("validateItemUnitRelationPayload enforces required fields, positive factor,
       purchase_price: "",
       retail_price: "",
       wholesale_price: "",
+      special_price: "",
       notes: "تحويل بالجرام",
     }, SAMPLE_RELATIONS),
     null
   );
 
-  // Valid with only one indicative price entered (retail_price only)
+  // Valid with only special_price entered
   assert.equal(
     validateItemUnitRelationPayload({
       item: "itm_cheese",
       unit: "unit_piece",
-      is_base: true,
-      conversion_factor: 1,
+      is_base: false,
+      conversion_factor: 12,
       purchase_price: "",
-      retail_price: "٦٥.٥",
+      retail_price: "",
       wholesale_price: "",
+      special_price: "٦٥.٥",
     }, SAMPLE_RELATIONS),
     null
   );
 
-  // Editing existing base relation is allowed
-  assert.equal(
+  // Editing existing base relation: cannot change is_base to false, cannot change factor, cannot change item
+  assert.match(
+    validateItemUnitRelationPayload({
+      item: "itm_milk",
+      unit: "unit_kg",
+      is_base: false,
+      conversion_factor: 1,
+    }, SAMPLE_RELATIONS, "rel_milk_kg"),
+    /لا يمكن تغيير الوحدة الأساسية إلى فرعية/
+  );
+
+  assert.match(
     validateItemUnitRelationPayload({
       item: "itm_milk",
       unit: "unit_kg",
       is_base: true,
+      conversion_factor: 2,
+    }, SAMPLE_RELATIONS, "rel_milk_kg"),
+    /ثابت ويساوي 1/
+  );
+
+  assert.match(
+    validateItemUnitRelationPayload({
+      item: "itm_cheese",
+      unit: "unit_kg",
+      is_base: true,
+      conversion_factor: 1,
+    }, SAMPLE_RELATIONS, "rel_milk_kg"),
+    /لا يمكن تغيير الصنف/
+  );
+
+  // Editing existing sub relation: cannot convert to base
+  assert.match(
+    validateItemUnitRelationPayload({
+      item: "itm_milk",
+      unit: "unit_ton",
+      is_base: true,
+      conversion_factor: 1000,
+    }, SAMPLE_RELATIONS, "rel_milk_ton"),
+    /لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية/
+  );
+
+  // Editing existing base relation: updating unit & prices (including special_price) is allowed
+  assert.equal(
+    validateItemUnitRelationPayload({
+      item: "itm_milk",
+      unit: "unit_gram",
+      is_base: true,
       conversion_factor: 1,
       purchase_price: 29,
+      special_price: 31,
     }, SAMPLE_RELATIONS, "rel_milk_kg"),
     null
   );

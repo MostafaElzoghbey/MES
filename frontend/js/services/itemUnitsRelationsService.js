@@ -35,10 +35,35 @@ export function validateItemUnitRelationPayload(payload, allRelations = [], edit
     return "يرجى إدخال معامل تحويل صالح أكبر من 0.";
   }
 
+  if (!editingId) {
+    if (isBase) {
+      return "لا يمكن إضافة وحدة أساسية يدوياً؛ تُنشأ تلقائياً مع الصنف، وما يُضاف يدوياً يكون وحدة فرعية فقط.";
+    }
+  } else {
+    const existingRel = allRelations.find((rel) => rel.id === editingId);
+    if (existingRel) {
+      const origIsBase = Boolean(existingRel.is_base);
+      if (origIsBase) {
+        if (!isBase) {
+          return "لا يمكن تغيير الوحدة الأساسية إلى فرعية.";
+        }
+        if (normalizeText(existingRel.item) !== item) {
+          return "لا يمكن تغيير الصنف للوحدة الأساسية.";
+        }
+        if (conversionFactor !== 1) {
+          return "معامل التحويل للوحدة الأساسية ثابت ويساوي 1.";
+        }
+      } else if (isBase) {
+        return "لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.";
+      }
+    }
+  }
+
   const priceFields = [
     { key: "purchase_price", label: "سعر الشراء" },
     { key: "retail_price", label: "سعر البيع قطاعي" },
     { key: "wholesale_price", label: "سعر البيع جملة" },
+    { key: "special_price", label: "سعر خاص" },
   ];
 
   for (const field of priceFields) {
@@ -79,15 +104,17 @@ function buildRelationBody(data, { isUpdate = false } = {}) {
   const purchasePrice = parseOptionalPrice(data.purchase_price);
   const retailPrice = parseOptionalPrice(data.retail_price);
   const wholesalePrice = parseOptionalPrice(data.wholesale_price);
+  const specialPrice = parseOptionalPrice(data.special_price);
 
   const body = {
     item: normalizeText(data.item),
     unit: normalizeText(data.unit),
-    is_base: Boolean(data.is_base),
+    is_base: isUpdate ? Boolean(data.is_base) : false,
     conversion_factor: parseNumericInput(data.conversion_factor),
     purchase_price: purchasePrice === null ? 0 : purchasePrice,
     retail_price: retailPrice === null ? 0 : retailPrice,
     wholesale_price: wholesalePrice === null ? 0 : wholesalePrice,
+    special_price: specialPrice === null ? 0 : specialPrice,
     is_active: isUpdate ? Boolean(data.is_active) : data.is_active !== false,
     notes: normalizeText(data.notes),
   };
