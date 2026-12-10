@@ -6,7 +6,7 @@
 1. **الخلفية (`backend/`):**
    - `pb_migrations/`: تعريف الجدول والبيانات التأسيسية (Seed).
    - `pb_hooks/<entity>.pb.js`: قواعد التحقق ومنطق العمل (Validation Hooks).
-   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`.
+   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`, `dailyTransactions`.
 
 2. **الواجهة الأمامية (`frontend/js/`):**
    - `services/<entity>Service.js`: طبقة الاتصال عبر `api/pbClient.js`.

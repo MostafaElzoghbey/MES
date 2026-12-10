@@ -56,7 +56,7 @@ export function computeStockAlertStatus(record) {
 
   const safeReorder = Number.isFinite(reorderPoint) && reorderPoint > 0 ? reorderPoint : 0;
   const safeSafety = Number.isFinite(safetyStock) && safetyStock > 0 ? safetyStock : 0;
-  const safeCurrent = Number.isFinite(currentStock) && currentStock >= 0 ? currentStock : 0;
+  const safeCurrent = Number.isFinite(currentStock) ? currentStock : 0;
   const safeMax = Number.isFinite(maxStock) && maxStock > 0 ? maxStock : 0;
 
   const criticalThreshold = safeSafety > 0 ? safeSafety : 0;
@@ -65,8 +65,15 @@ export function computeStockAlertStatus(record) {
   let label = "مستوى آمن";
   let shortLabel = "آمن";
   let tone = "success";
+  let isNegative = false;
 
-  if (safeReorder > 0 && safeCurrent <= criticalThreshold) {
+  if (safeCurrent < 0) {
+    level = "critical";
+    label = "خطأ: رصيد سالب (يستلزم المراجعة أو التسوية)";
+    shortLabel = "رصيد سالب";
+    tone = "danger";
+    isNegative = true;
+  } else if (safeReorder > 0 && safeCurrent <= criticalThreshold) {
     level = "critical";
     label = safeCurrent <= 0 ? "نفاد المخزون (حرج)" : "دون حد الأمان (حرج)";
     shortLabel = safeCurrent <= 0 ? "نفاد" : "حرج";
@@ -78,7 +85,7 @@ export function computeStockAlertStatus(record) {
     tone = "warning";
   }
 
-  const deficit = safeReorder > safeCurrent ? safeReorder - safeCurrent : 0;
+  const deficit = safeReorder > safeCurrent ? safeReorder - safeCurrent : (safeCurrent < 0 ? Math.abs(safeCurrent) : 0);
   let suggestedQty = 0;
   if (level === "critical" || level === "warning") {
     const targetLevel = safeMax > safeCurrent ? safeMax : safeReorder;
@@ -86,14 +93,17 @@ export function computeStockAlertStatus(record) {
   }
 
   const actionLabel =
-    level === "critical" || level === "warning"
-      ? record.warehouse_type === "سحب من مخزن آخر"
-        ? "تحويل مخزني"
-        : "أمر شراء"
-      : "—";
+    isNegative
+      ? "مراجعة / تسوية"
+      : level === "critical" || level === "warning"
+        ? record.warehouse_type === "سحب من مخزن آخر"
+          ? "تحويل مخزني"
+          : "أمر شراء"
+        : "—";
 
   return {
     level,
+    isNegative,
     label,
     shortLabel,
     tone,
@@ -113,7 +123,6 @@ export function validateReorderLevelPayload(payload, allRecords = [], editingId 
 
   const reorderPoint = parseThresholdNumber(payload.reorder_point);
   const safetyStock = parseOptionalThresholdNumber(payload.safety_stock);
-  const currentStock = parseOptionalThresholdNumber(payload.current_stock);
   const maxStock = parseOptionalThresholdNumber(payload.max_stock);
 
   if (!warehouse) return "يرجى اختيار المخزن.";
@@ -133,10 +142,6 @@ export function validateReorderLevelPayload(payload, allRecords = [], editingId 
 
   if (safetyStock !== null && reorderPoint > 0 && safetyStock > reorderPoint) {
     return "حد الأمان الحرج يجب ألا يتجاوز حد الطلب.";
-  }
-
-  if (currentStock !== null && (Number.isNaN(currentStock) || currentStock < 0)) {
-    return "الرصيد الحالي يجب أن يكون رقماً موجباً أو صفراً.";
   }
 
   if (maxStock !== null && (Number.isNaN(maxStock) || maxStock < 0)) {
@@ -172,7 +177,6 @@ function buildReorderBody(data, { isUpdate = false } = {}) {
   const warehouseType = normalizeText(data.warehouse_type);
   const reorderPoint = parseThresholdNumber(data.reorder_point);
   const safetyStock = parseOptionalThresholdNumber(data.safety_stock);
-  const currentStock = parseOptionalThresholdNumber(data.current_stock);
   const maxStock = parseOptionalThresholdNumber(data.max_stock);
 
   return {
@@ -182,7 +186,6 @@ function buildReorderBody(data, { isUpdate = false } = {}) {
     unit: normalizeText(data.unit),
     reorder_point: reorderPoint,
     safety_stock: safetyStock === null ? 0 : safetyStock,
-    current_stock: currentStock === null ? 0 : currentStock,
     max_stock: maxStock === null ? 0 : maxStock,
     source_warehouse: warehouseType === "سحب من مخزن آخر" ? normalizeText(data.source_warehouse) : "",
     is_active: isUpdate ? Boolean(data.is_active) : data.is_active !== false,

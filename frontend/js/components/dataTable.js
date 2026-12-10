@@ -1,10 +1,12 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber } from "../utils/format.js";
+import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
 import {
   buildQuickEntryDefaults,
   coerceQuickEntryValue,
   deriveQuickEntryFields,
+  getQuickEntryFieldOptions,
+  isQuickEntryFieldReadOnly,
 } from "../utils/quickEntryEngine.js";
 import { shortcutManager } from "../utils/shortcuts.js";
 import {
@@ -20,6 +22,7 @@ import {
 } from "../utils/tableEngine.js";
 import { buildCsvText, buildXlsxBytes, triggerFileDownload } from "../utils/excelEngine.js";
 import { closeActiveActionMenu, createActionMenuTrigger } from "./actionMenu.js";
+import { createDateInput } from "./dateInput.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
@@ -119,6 +122,7 @@ export function createDataTable(config) {
     selectable = false,
     bulkEdit = null,
     onBulkDelete = null,
+    canBulkDelete = null,
     pagination = { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50, 100] },
     excel = null,
     quickEntry = null,
@@ -476,6 +480,14 @@ export function createDataTable(config) {
     const selectedRows = getSelectedRows();
     if (selectedRows.length === 0) return;
 
+    if (typeof bulkEdit.canEdit === "function") {
+      const guardMsg = bulkEdit.canEdit(selectedRows);
+      if (guardMsg) {
+        showToast(guardMsg, "warning", 4000);
+        return;
+      }
+    }
+
     const evaluatedFields = getBulkMatchingFields(selectedRows, bulkEdit.fields);
     const editableFields = evaluatedFields.filter((f) => f.editable);
 
@@ -483,6 +495,31 @@ export function createDataTable(config) {
     const errorBanner = el("div", { className: "form-error", hidden: true });
     const draftValues = {};
     const fieldInputs = [];
+    const editableSelectRefs = new Map();
+
+    const refreshDynamicBulkSelects = () => {
+      for (const [fKey, { field, select }] of editableSelectRefs.entries()) {
+        if (typeof field.getOptions !== "function") continue;
+        const opts = field.getOptions(selectedRows, draftValues) || [];
+        const curVal = String(draftValues[fKey] ?? "");
+        select.replaceChildren(
+          el("option", { value: "", text: field.placeholder || `اختر ${field.label}...` }),
+          ...opts.map((opt) =>
+            el("option", {
+              value: String(opt.value),
+              text: opt.label,
+              selected: String(opt.value) === curVal,
+            })
+          )
+        );
+        if (curVal && opts.some((o) => String(o.value) === curVal)) {
+          select.value = curVal;
+        } else {
+          select.value = "";
+          draftValues[fKey] = "";
+        }
+      }
+    };
 
     for (const field of evaluatedFields) {
       if (!field.editable) {
@@ -519,19 +556,33 @@ export function createDataTable(config) {
           },
         });
         inputEl = sw.element;
-      } else if (field.type === "enum" && Array.isArray(field.options)) {
-        const sel = el("select", { className: "select" },
-          field.options.map((opt) =>
+      } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
+        const resolvedOpts = typeof field.getOptions === "function"
+          ? (field.getOptions(selectedRows, draftValues) || [])
+          : field.options;
+        const sel = el("select", { className: "select" }, [
+          typeof field.getOptions === "function"
+            ? el("option", { value: "", text: field.placeholder || `اختر ${field.label}...` })
+            : null,
+          ...resolvedOpts.map((opt) =>
             el("option", {
               value: String(opt.value),
               text: opt.label,
               selected: String(opt.value) === String(field.sharedValue),
             })
-          )
-        );
+          ),
+        ]);
+        editableSelectRefs.set(field.key, { field, select: sel });
         sel.addEventListener("change", () => {
-          const matched = field.options.find((o) => String(o.value) === sel.value);
+          const currentOpts = typeof field.getOptions === "function"
+            ? (field.getOptions(selectedRows, draftValues) || [])
+            : field.options;
+          const matched = currentOpts.find((o) => String(o.value) === sel.value);
           draftValues[field.key] = matched ? matched.value : sel.value;
+          if (typeof bulkEdit.onFieldChange === "function") {
+            bulkEdit.onFieldChange(draftValues, field.key, selectedRows);
+          }
+          refreshDynamicBulkSelects();
         });
         inputEl = sel;
       } else if (field.multiline) {
@@ -546,6 +597,18 @@ export function createDataTable(config) {
           draftValues[field.key] = ta.value;
         });
         inputEl = ta;
+      } else if (field.type === "date") {
+        const dateCtrl = createDateInput({
+          value: String(field.sharedValue ?? ""),
+          ariaLabel: field.label,
+          onInput: (val) => {
+            draftValues[field.key] = parseDateToIso(val) || val;
+          },
+          onChange: (iso) => {
+            draftValues[field.key] = iso;
+          },
+        });
+        inputEl = dateCtrl.element;
       } else {
         const inp = el("input", {
           className: "input",
@@ -651,6 +714,14 @@ export function createDataTable(config) {
     if (typeof onBulkDelete !== "function") return;
     const selectedRows = getSelectedRows();
     if (selectedRows.length === 0) return;
+
+    if (typeof canBulkDelete === "function") {
+      const guardMsg = canBulkDelete(selectedRows);
+      if (guardMsg) {
+        showToast(guardMsg, "warning", 4000);
+        return;
+      }
+    }
 
     const confirmed = await confirmDialog({
       title: "تأكيد الحذف الجماعي",
@@ -1109,53 +1180,100 @@ export function createDataTable(config) {
 
         const opMeta = operators.find((o) => o.id === draftOperator) || operators[0];
         if (opMeta?.needsValue) {
-          const inputType = colType === "number" ? "number" : colType === "date" ? "date" : "text";
-          const valInput = el("input", {
-            className: "input",
-            type: inputType,
-            step: colType === "number" ? "any" : undefined,
-            placeholder: opMeta.needsRange ? "من..." : "أدخل القيمة...",
-            value: draftValue,
-          });
-          valInput.addEventListener("input", () => {
-            draftValue = valInput.value;
-          });
-          valInput.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              applyDraft();
-            }
-          });
-
-          controlsSlot.appendChild(
-            el("div", { className: "col-filter-field" }, [
-              el("label", { className: "col-filter-label", text: opMeta.needsRange ? "من القيمة" : "القيمة" }),
-              valInput,
-            ])
-          );
-
-          if (opMeta.needsRange) {
-            const valToInput = el("input", {
+          let valEl;
+          if (colType === "date") {
+            const dateCtrl = createDateInput({
+              value: draftValue,
+              placeholder: opMeta.needsRange ? "من (DD/MM/YYYY)" : "DD/MM/YYYY",
+              ariaLabel: opMeta.needsRange ? "من القيمة" : "القيمة",
+              onInput: (v) => {
+                draftValue = parseDateToIso(v) || v;
+              },
+              onChange: (iso) => {
+                draftValue = iso;
+              },
+              onKeydown: (e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  applyDraft();
+                }
+              },
+            });
+            valEl = dateCtrl.element;
+          } else {
+            const inputType = colType === "number" ? "number" : "text";
+            const valInput = el("input", {
               className: "input",
               type: inputType,
               step: colType === "number" ? "any" : undefined,
-              placeholder: "إلى...",
-              value: draftValueTo,
+              placeholder: opMeta.needsRange ? "من..." : "أدخل القيمة...",
+              value: draftValue,
             });
-            valToInput.addEventListener("input", () => {
-              draftValueTo = valToInput.value;
+            valInput.addEventListener("input", () => {
+              draftValue = valInput.value;
             });
-            valToInput.addEventListener("keydown", (e) => {
+            valInput.addEventListener("keydown", (e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
                 applyDraft();
               }
             });
+            valEl = valInput;
+          }
+
+          controlsSlot.appendChild(
+            el("div", { className: "col-filter-field" }, [
+              el("label", { className: "col-filter-label", text: opMeta.needsRange ? "من القيمة" : "القيمة" }),
+              valEl,
+            ])
+          );
+
+          if (opMeta.needsRange) {
+            let valToEl;
+            if (colType === "date") {
+              const dateToCtrl = createDateInput({
+                value: draftValueTo,
+                placeholder: "إلى (DD/MM/YYYY)",
+                ariaLabel: "إلى القيمة",
+                onInput: (v) => {
+                  draftValueTo = parseDateToIso(v) || v;
+                },
+                onChange: (iso) => {
+                  draftValueTo = iso;
+                },
+                onKeydown: (e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    applyDraft();
+                  }
+                },
+              });
+              valToEl = dateToCtrl.element;
+            } else {
+              const inputType = colType === "number" ? "number" : "text";
+              const valToInput = el("input", {
+                className: "input",
+                type: inputType,
+                step: colType === "number" ? "any" : undefined,
+                placeholder: "إلى...",
+                value: draftValueTo,
+              });
+              valToInput.addEventListener("input", () => {
+                draftValueTo = valToInput.value;
+              });
+              valToInput.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  applyDraft();
+                }
+              });
+              valToEl = valToInput;
+            }
 
             controlsSlot.appendChild(
               el("div", { className: "col-filter-field" }, [
                 el("label", { className: "col-filter-label", text: "إلى القيمة" }),
-                valToInput,
+                valToEl,
               ])
             );
           }
@@ -1212,8 +1330,10 @@ export function createDataTable(config) {
       fields: quickEntryFields,
       existingRows: state.rows,
       validateRecord: quickEntry.validate || null,
+      onFieldChange: quickEntry.onFieldChange || null,
       onCreateRow: quickEntry.onCreateRow,
       onComplete: quickEntry.onComplete || onRefresh || null,
+      concurrency: quickEntry.concurrency || 6,
     });
   }
 
@@ -1238,8 +1358,12 @@ export function createDataTable(config) {
     const draft = buildQuickEntryDefaults(quickEntryFields, state.quickEntryLastRecord, {
       carryOver: state.quickEntryCarryOver,
     });
+    if (typeof quickEntry.onFieldChange === "function") {
+      quickEntry.onFieldChange(draft, null);
+    }
     const errorEl = el("div", { className: "qe-inline-error", hidden: true });
     const inputNodes = [];
+    const fieldWrappers = [];
     let submitting = false;
 
     const counterBadge = el("span", {
@@ -1286,7 +1410,7 @@ export function createDataTable(config) {
       if (submitting) return;
       const record = {};
       for (const field of quickEntryFields) {
-        record[field.key] = coerceQuickEntryValue(field, draft[field.key]);
+        record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
       }
       if (!("is_active" in record)) record.is_active = true;
 
@@ -1326,9 +1450,43 @@ export function createDataTable(config) {
 
     submitBtn.addEventListener("click", submitInlineRow);
 
+    function syncInlineFieldsInDom(changedIdx = -1) {
+      quickEntryFields.forEach((f, idx) => {
+        if (idx === changedIdx) return;
+        const node = inputNodes[idx];
+        if (!node) return;
+        const isRO = isQuickEntryFieldReadOnly(f, draft);
+        const val = draft[f.key] ?? "";
+        if (f.type === "enum") {
+          const opts = getQuickEntryFieldOptions(f, draft);
+          const ph = typeof f.getPlaceholder === "function"
+            ? f.getPlaceholder(draft)
+            : (f.placeholder || `اختر ${f.label}...`);
+          node.replaceChildren(
+            el("option", { value: "", text: ph, selected: String(val) === "" }),
+            ...opts.map((opt) =>
+              el("option", {
+                value: String(opt.value),
+                text: opt.label,
+                selected: String(opt.value) === String(val),
+              })
+            )
+          );
+          node.value = String(val);
+          node.disabled = isRO;
+          node.classList.toggle("input-readonly-auto", isRO);
+        } else if (node.tagName === "INPUT") {
+          node.value = f.type === "date" ? (formatDateDmy(val) || String(val)) : String(val);
+          node.readOnly = isRO;
+          node.tabIndex = isRO ? -1 : 0;
+          node.classList.toggle("input-readonly-auto", isRO);
+        }
+      });
+    }
+
     quickEntryFields.forEach((field, idx) => {
       let inputEl;
-      let focusTarget = null;
+      let wrapperEl;
       if (field.type === "boolean") {
         let currentBool = Boolean(draft[field.key]);
         const trueLabel = field.trueLabel || "نعم";
@@ -1373,19 +1531,25 @@ export function createDataTable(config) {
             syncBoolUI(!currentBool);
           }
         });
-        focusTarget = inputEl;
-      } else if (field.type === "enum" && Array.isArray(field.options)) {
+        wrapperEl = inputEl;
+      } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
         const currentVal = String(draft[field.key] ?? "");
+        const enumOptions = getQuickEntryFieldOptions(field, draft);
+        const isRO = isQuickEntryFieldReadOnly(field, draft);
+        const ph = typeof field.getPlaceholder === "function"
+          ? field.getPlaceholder(draft)
+          : (field.placeholder || `اختر ${field.label}...`);
         inputEl = el("select", {
-          className: "select select-compact qe-inline-input",
+          className: `select select-compact qe-inline-input ${isRO ? "input-readonly-auto" : ""}`.trim(),
+          disabled: isRO,
           "aria-label": field.label,
         }, [
           el("option", {
             value: "",
-            text: field.placeholder || `اختر ${field.label}...`,
+            text: ph,
             selected: currentVal === "",
           }),
-          ...field.options.map((opt) =>
+          ...enumOptions.map((opt) =>
             el("option", {
               value: String(opt.value),
               text: opt.label,
@@ -1396,21 +1560,61 @@ export function createDataTable(config) {
         inputEl.addEventListener("change", () => {
           draft[field.key] = inputEl.value;
           if (!errorEl.hidden) errorEl.hidden = true;
+          if (typeof quickEntry.onFieldChange === "function") {
+            quickEntry.onFieldChange(draft, field.key);
+            syncInlineFieldsInDom(idx);
+          }
         });
+        wrapperEl = inputEl;
+      } else if (field.type === "date") {
+        const isRO = isQuickEntryFieldReadOnly(field, draft);
+        const dateCtrl = createDateInput({
+          value: String(draft[field.key] ?? ""),
+          className: `qe-inline-input ${isRO ? "input-readonly-auto" : ""}`.trim(),
+          readOnly: isRO,
+          ariaLabel: field.label,
+          onInput: (val) => {
+            draft[field.key] = parseDateToIso(val) || val;
+            if (!errorEl.hidden) errorEl.hidden = true;
+            if (typeof quickEntry.onFieldChange === "function") {
+              quickEntry.onFieldChange(draft, field.key);
+              syncInlineFieldsInDom(idx);
+            }
+          },
+          onChange: (iso) => {
+            draft[field.key] = iso;
+            if (!errorEl.hidden) errorEl.hidden = true;
+            if (typeof quickEntry.onFieldChange === "function") {
+              quickEntry.onFieldChange(draft, field.key);
+              syncInlineFieldsInDom(idx);
+            }
+          },
+        });
+        inputEl = dateCtrl.input;
+        wrapperEl = dateCtrl.element;
       } else {
+        const isRO = isQuickEntryFieldReadOnly(field, draft);
         inputEl = el("input", {
-          type: field.type === "number" ? "number" : field.type === "date" ? "date" : "text",
+          type: field.type === "number" ? "number" : "text",
           step: field.type === "number" ? "any" : undefined,
           maxLength: field.maxLength || undefined,
-          className: "input qe-inline-input",
+          readOnly: isRO,
+          tabIndex: isRO ? -1 : 0,
+          className: `input qe-inline-input ${isRO ? "input-readonly-auto" : ""}`.trim(),
           placeholder: `${field.label}${field.required ? " *" : ""}`,
           value: String(draft[field.key] ?? ""),
           "aria-label": field.label,
         });
         inputEl.addEventListener("input", () => {
+          if (isQuickEntryFieldReadOnly(field, draft)) return;
           draft[field.key] = inputEl.value;
           if (!errorEl.hidden) errorEl.hidden = true;
+          if (typeof quickEntry.onFieldChange === "function") {
+            quickEntry.onFieldChange(draft, field.key);
+            syncInlineFieldsInDom(idx);
+          }
         });
+        wrapperEl = inputEl;
       }
 
       inputEl.addEventListener("keydown", (e) => {
@@ -1457,8 +1661,12 @@ export function createDataTable(config) {
         }
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
-          if (idx < quickEntryFields.length - 1) {
-            inputNodes[idx + 1]?.focus({ preventScroll: true });
+          let nextIdx = idx + 1;
+          while (nextIdx < quickEntryFields.length && isQuickEntryFieldReadOnly(quickEntryFields[nextIdx], draft)) {
+            nextIdx += 1;
+          }
+          if (nextIdx < quickEntryFields.length) {
+            inputNodes[nextIdx]?.focus({ preventScroll: true });
           } else {
             submitInlineRow();
           }
@@ -1466,6 +1674,7 @@ export function createDataTable(config) {
       });
 
       inputNodes.push(inputEl);
+      fieldWrappers.push(wrapperEl);
     });
 
     const bar = el("div", { className: "qe-inline-bar", role: "region", "aria-label": "شريط الإدخال السريع" }, [
@@ -1482,9 +1691,9 @@ export function createDataTable(config) {
         ]),
       ]),
       el("div", { className: "qe-inline-fields" }, [
-        ...inputNodes.map((inp, idx) =>
+        ...fieldWrappers.map((wrap, idx) =>
           el("div", { className: `qe-inline-field ${quickEntryFields[idx].unique ? "qe-inline-field--unique" : ""}` }, [
-            inp,
+            wrap,
           ])
         ),
         submitBtn,
@@ -1669,29 +1878,33 @@ export function createDataTable(config) {
         el("div", { className: "bulk-action-buttons" }, [
           bulkEdit
             ? (() => {
+                const editGuard = typeof bulkEdit.canEdit === "function" ? bulkEdit.canEdit(selectedRows) : null;
                 const btn = el("button", {
                   type: "button",
                   className: "btn btn-secondary btn-sm",
+                  disabled: Boolean(editGuard),
                   onClick: openBulkEditModal,
                 }, [
                   createIcon("edit", { size: 14 }),
                   el("span", { text: "تعديل المحدد" }),
                 ]);
-                setTooltip(btn, "تعديل الحقول المتطابقة للعناصر المحددة");
+                setTooltip(btn, editGuard || "تعديل الحقول المتطابقة للعناصر المحددة");
                 return btn;
               })()
             : null,
           typeof onBulkDelete === "function"
             ? (() => {
+                const delGuard = typeof canBulkDelete === "function" ? canBulkDelete(selectedRows) : null;
                 const btn = el("button", {
                   type: "button",
                   className: "btn btn-danger btn-sm",
+                  disabled: Boolean(delGuard),
                   onClick: handleBulkDeleteClick,
                 }, [
                   createIcon("trash", { size: 14 }),
                   el("span", { text: "حذف المحدد" }),
                 ]);
-                setTooltip(btn, "حذف جميع العناصر المحددة", "Delete");
+                setTooltip(btn, delGuard || "حذف جميع العناصر المحددة", delGuard ? null : "Delete");
                 return btn;
               })()
             : null,

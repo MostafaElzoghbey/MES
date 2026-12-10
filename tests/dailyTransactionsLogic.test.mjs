@@ -1,0 +1,434 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  computeTransactionTotals,
+  computeWarehouseStockBalances,
+  filterAccountsForTransaction,
+  formatDateDmy,
+  generateNextTransactionNumber,
+  getAvailablePriceOptionsForRelation,
+  getDailyTransactionsBulkDeleteGuard,
+  getDailyTransactionsBulkEditGuard,
+  getItemLinkedUnitRelations,
+  getRecentTransactionGroups,
+  getTodayIsoDate,
+  resolvePriceFromRelation,
+  suggestDefaultPriceList,
+  syncQuickEntryTransactionRow,
+  toIsoDateString,
+  validateDailyTransactionPayload,
+  validateDailyTransactionsBulkEdit,
+} from "../frontend/js/services/dailyTransactionsService.js";
+import { computeStockAlertStatus } from "../frontend/js/services/reorderLevelsService.js";
+import { coerceImportedValue } from "../frontend/js/utils/excelEngine.js";
+
+const SAMPLE_RELATIONS = [
+  {
+    id: "rel_milk_can",
+    item: "itm_milk",
+    unit: "unit_can",
+    is_base: true,
+    conversion_factor: 1,
+    purchase_price: 280,
+    wholesale_price: 320,
+    retail_price: 350,
+    special_price: 0,
+    is_active: true,
+  },
+  {
+    id: "rel_milk_qist",
+    item: "itm_milk",
+    unit: "unit_qist",
+    is_base: false,
+    conversion_factor: 4,
+    purchase_price: 1100,
+    wholesale_price: 1250,
+    retail_price: 0,
+    special_price: 1200,
+    is_active: true,
+  },
+  {
+    id: "rel_milk_inactive",
+    item: "itm_milk",
+    unit: "unit_old",
+    is_base: false,
+    conversion_factor: 2,
+    purchase_price: 500,
+    is_active: false,
+  },
+  {
+    id: "rel_cheese_unassigned",
+    item: "itm_cheese",
+    unit: "",
+    is_base: true,
+    conversion_factor: 1,
+    is_active: true,
+  },
+  {
+    id: "rel_cheese_box",
+    item: "itm_cheese",
+    unit: "unit_box",
+    is_base: false,
+    conversion_factor: 24,
+    purchase_price: 0,
+    wholesale_price: 1360,
+    retail_price: 1500,
+    special_price: 0,
+    is_active: true,
+  },
+];
+
+test("getItemLinkedUnitRelations returns only assigned active units for the selected item", () => {
+  const milkUnits = getItemLinkedUnitRelations(SAMPLE_RELATIONS, "itm_milk");
+  assert.deepEqual(
+    milkUnits.map((r) => r.unit),
+    ["unit_can", "unit_qist"]
+  );
+
+  const milkWithOld = getItemLinkedUnitRelations(SAMPLE_RELATIONS, "itm_milk", {
+    includeUnitId: "unit_old",
+  });
+  assert.deepEqual(
+    milkWithOld.map((r) => r.unit),
+    ["unit_can", "unit_old", "unit_qist"]
+  );
+
+  const cheeseUnits = getItemLinkedUnitRelations(SAMPLE_RELATIONS, "itm_cheese");
+  assert.deepEqual(
+    cheeseUnits.map((r) => r.unit),
+    ["unit_box"]
+  );
+});
+
+test("getAvailablePriceOptionsForRelation exposes only existing indicative prices plus manual", () => {
+  const canPrices = getAvailablePriceOptionsForRelation(SAMPLE_RELATIONS[0]);
+  assert.deepEqual(
+    canPrices.map((p) => p.value),
+    ["سعر شراء", "سعر جملة", "سعر قطاعي", "يدوي"]
+  );
+
+  const qistPrices = getAvailablePriceOptionsForRelation(SAMPLE_RELATIONS[1]);
+  assert.deepEqual(
+    qistPrices.map((p) => p.value),
+    ["سعر شراء", "سعر جملة", "سعر خاص", "يدوي"]
+  );
+
+  const boxPrices = getAvailablePriceOptionsForRelation(SAMPLE_RELATIONS[4]);
+  assert.deepEqual(
+    boxPrices.map((p) => p.value),
+    ["سعر جملة", "سعر قطاعي", "يدوي"]
+  );
+
+  assert.equal(resolvePriceFromRelation(SAMPLE_RELATIONS[1], "سعر خاص"), 1200);
+  assert.equal(resolvePriceFromRelation(SAMPLE_RELATIONS[1], "سعر قطاعي"), null);
+  assert.equal(resolvePriceFromRelation(SAMPLE_RELATIONS[1], "يدوي"), null);
+
+  assert.equal(suggestDefaultPriceList("شراء", boxPrices), "يدوي");
+  assert.equal(suggestDefaultPriceList("بيع", boxPrices), "سعر جملة");
+  assert.equal(suggestDefaultPriceList("شراء", canPrices), "سعر شراء");
+});
+
+test("DD/MM/YYYY date formatting, parsing, totals, and transaction_number generator work accurately", () => {
+  assert.equal(formatDateDmy("2026-12-10 00:00:00.000Z"), "10/12/2026");
+  assert.equal(toIsoDateString("10/12/2026"), "2026-12-10");
+  assert.equal(toIsoDateString("١٠/١٢/٢٠٢٦"), "2026-12-10");
+  assert.equal(toIsoDateString("2026-02-31"), "");
+  assert.equal(toIsoDateString("31/02/2026"), "");
+  assert.match(getTodayIsoDate(new Date(2026, 11, 10)), /^2026-12-10$/);
+
+  const totals = computeTransactionTotals({
+    quantity: "٥",
+    conversionFactor: 4,
+    unitPrice: "1100",
+  });
+  assert.equal(totals.total_quantity, 20);
+  assert.equal(totals.total_price, 5500);
+
+  const existing = [
+    { transaction_number: "OP-20261210-001", transaction_date: "2026-12-10", transaction_type: "شراء", total_price: 100 },
+    { transaction_number: "OP-20261210-001", transaction_date: "2026-12-10", transaction_type: "شراء", total_price: 250 },
+    { transaction_number: "OP-20261210-004", transaction_date: "2026-12-10", transaction_type: "بيع", total_price: 500 },
+  ];
+  assert.equal(generateNextTransactionNumber(existing, "10/12/2026"), "OP-20261210-005");
+  assert.equal(generateNextTransactionNumber(existing, "11/12/2026"), "OP-20261211-001");
+
+  const groups = getRecentTransactionGroups(existing);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].transaction_number, "OP-20261210-004");
+  assert.equal(groups[1].count, 2);
+  assert.equal(groups[1].total_amount, 350);
+});
+
+test("syncQuickEntryTransactionRow keeps quick entry synced with form logic", () => {
+  const row = {
+    transaction_type: "شراء",
+    item: "itm_milk",
+    unit: "",
+    quantity: "3",
+    price_list: "",
+    unit_price: "",
+  };
+
+  syncQuickEntryTransactionRow(row, "item", SAMPLE_RELATIONS);
+  assert.equal(row.unit, "unit_can");
+  assert.equal(row.conversion_factor, "1");
+  assert.equal(row.price_list, "سعر شراء");
+  assert.equal(row.unit_price, "280");
+  assert.equal(row.total_quantity, "3");
+  assert.equal(row.total_price, "840");
+
+  // Switch unit to qist (factor 4, purchase_price 1100)
+  row.unit = "unit_qist";
+  syncQuickEntryTransactionRow(row, "unit", SAMPLE_RELATIONS);
+  assert.equal(row.conversion_factor, "4");
+  assert.equal(row.unit_price, "1100");
+  assert.equal(row.total_quantity, "12");
+  assert.equal(row.total_price, "3300");
+
+  // Switch price_list to manual -> clears unit_price
+  row.price_list = "يدوي";
+  syncQuickEntryTransactionRow(row, "price_list", SAMPLE_RELATIONS);
+  assert.equal(row.unit_price, "");
+  assert.equal(row.total_price, "");
+});
+
+test("validateDailyTransactionPayload enforces status, audit immutability, and field rules", () => {
+  const baseValid = {
+    transaction_date: "10/12/2026",
+    transaction_number: "OP-20261210-001",
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_qist",
+    quantity: 10,
+    price_list: "سعر شراء",
+    unit_price: 1100,
+    status: "معتمد",
+  };
+
+  assert.equal(validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS), null);
+
+  // Editing an approved or cancelled transaction directly is blocked
+  assert.match(
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_1", { status: "معتمد" }),
+    /لا يمكن تعديل الحركة المعتمدة/
+  );
+  assert.match(
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_2", { status: "ملغى" }),
+    /لا يمكن تعديل حركة ملغاة/
+  );
+  // Editing a draft is allowed
+  assert.equal(
+    validateDailyTransactionPayload({ ...baseValid, status: "مسودة" }, SAMPLE_RELATIONS, "tx_3", { status: "مسودة" }),
+    null
+  );
+
+  // Cancelled without reason rejected
+  assert.match(
+    validateDailyTransactionPayload({ ...baseValid, status: "ملغى", cancel_reason: "" }, SAMPLE_RELATIONS),
+    /سبب الإلغاء/
+  );
+
+  // Unlinked unit rejected
+  assert.match(
+    validateDailyTransactionPayload({ ...baseValid, unit: "unit_box" }, SAMPLE_RELATIONS),
+    /غير مرتبطة بهذا الصنف/
+  );
+});
+
+test("computeWarehouseStockBalances counts approved transactions only and flags negative balances", () => {
+  const balances = computeWarehouseStockBalances({
+    accounts: [
+      { id: "wh_1", name: "المخزن الرئيسي", account_set: "set_wh" },
+      { id: "sup_1", name: "مورد", account_set: "set_sup" },
+      { id: "cust_1", name: "عميل", account_set: "set_cust" },
+    ],
+    accountSets: [{ id: "set_wh", name: "مخزن" }],
+    items: [{ id: "itm_milk", name: "لبن جاموسي" }],
+    units: [{ id: "unit_can", name: "جركن" }],
+    relations: SAMPLE_RELATIONS,
+    reorderLevels: [
+      { id: "rl_1", warehouse: "wh_1", item: "itm_milk", unit: "unit_can", reorder_point: 50, safety_stock: 10, current_stock: -12, is_active: true },
+    ],
+    records: [
+      // Approved purchase: +20 base units
+      { id: "t1", status: "معتمد", from_account: "sup_1", to_account: "wh_1", item: "itm_milk", total_quantity: 20 },
+      // Draft purchase: ignored!
+      { id: "t2", status: "مسودة", from_account: "sup_1", to_account: "wh_1", item: "itm_milk", total_quantity: 100 },
+      // Cancelled purchase: ignored!
+      { id: "t3", status: "ملغى", from_account: "sup_1", to_account: "wh_1", item: "itm_milk", total_quantity: 100 },
+      // Approved sale: -32 base units -> net = -12 (negative error!)
+      { id: "t4", status: "معتمد", from_account: "wh_1", to_account: "cust_1", item: "itm_milk", total_quantity: 32 },
+    ],
+  });
+
+  assert.equal(balances.length, 1);
+  assert.equal(balances[0].incoming_base, 20);
+  assert.equal(balances[0].outgoing_base, 32);
+  assert.equal(balances[0].net_balance_base, -12);
+  assert.equal(balances[0].is_negative, true);
+  assert.equal(balances[0].health, "negative_error");
+
+  const alertStatus = computeStockAlertStatus({
+    warehouse_type: "طلب شراء",
+    reorder_point: 50,
+    safety_stock: 10,
+    current_stock: -12,
+    is_active: true,
+  });
+  assert.equal(alertStatus.level, "critical");
+  assert.equal(alertStatus.isNegative, true);
+  assert.equal(alertStatus.shortLabel, "رصيد سالب");
+
+  // Excel imported dates coerce DD/MM/YYYY, Date objects, and serial numbers cleanly
+  assert.equal(coerceImportedValue("10/12/2026", { type: "date" }), "2026-12-10");
+  assert.equal(coerceImportedValue(new Date(Date.UTC(2026, 11, 10)), { type: "date" }), "2026-12-10");
+});
+
+test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict from/to accounts per transaction_type", () => {
+  const accountSets = [
+    { id: "s_sup", name: "مورد لبن" },
+    { id: "s_wh", name: "مخزن" },
+    { id: "s_cust", name: "عميل" },
+  ];
+  const accounts = [
+    { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
+    { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
+    { id: "acc_cust", name: "أسواق الخير", account_set: "s_cust", is_active: true },
+  ];
+
+  // For شراء: from -> supplier, to -> warehouse
+  assert.deepEqual(
+    filterAccountsForTransaction(accounts, accountSets, "شراء", "from").map((a) => a.id),
+    ["acc_sup"]
+  );
+  assert.deepEqual(
+    filterAccountsForTransaction(accounts, accountSets, "شراء", "to").map((a) => a.id),
+    ["acc_wh"]
+  );
+
+  // For بيع: from -> warehouse, to -> customer
+  assert.deepEqual(
+    filterAccountsForTransaction(accounts, accountSets, "بيع", "from").map((a) => a.id),
+    ["acc_wh"]
+  );
+  assert.deepEqual(
+    filterAccountsForTransaction(accounts, accountSets, "بيع", "to").map((a) => a.id),
+    ["acc_cust"]
+  );
+
+  // Switching transaction_type in quick entry clears incompatible from/to accounts
+  const row = {
+    transaction_type: "بيع",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_can",
+  };
+  syncQuickEntryTransactionRow(row, "transaction_type", SAMPLE_RELATIONS, { accounts, accountSets });
+  assert.equal(row.from_account, "");
+  assert.equal(row.to_account, "");
+
+  // Payload validation rejects mismatched account category when accounts context is provided
+  assert.match(
+    validateDailyTransactionPayload(
+      {
+        transaction_date: "10/12/2026",
+        transaction_number: "OP-20261210-001",
+        transaction_type: "شراء",
+        from_account: "acc_cust",
+        to_account: "acc_wh",
+        item: "itm_milk",
+        unit: "unit_can",
+        quantity: 5,
+        price_list: "سعر شراء",
+        unit_price: 280,
+        status: "معتمد",
+      },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      { accounts, accountSets }
+    ),
+    /غير صالح لنوع العملية/
+  );
+});
+
+test("bulk edit and bulk delete enforce identical rules as single edit (Audit Trail & per-row validation)", () => {
+  const accountSets = [
+    { id: "s_sup", name: "مورد لبن" },
+    { id: "s_wh", name: "مخزن" },
+    { id: "s_cust", name: "عميل" },
+  ];
+  const accounts = [
+    { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
+    { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
+    { id: "acc_cust", name: "أسواق الخير", account_set: "s_cust", is_active: true },
+  ];
+
+  const draft1 = {
+    id: "d1",
+    transaction_date: "2026-12-10",
+    transaction_number: "OP-20261210-001",
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_can",
+    quantity: 5,
+    price_list: "سعر شراء",
+    unit_price: 280,
+    status: "مسودة",
+  };
+  const draft2 = {
+    ...draft1,
+    id: "d2",
+    transaction_number: "OP-20261210-002",
+  };
+  const approved1 = {
+    ...draft1,
+    id: "a1",
+    status: "معتمد",
+  };
+  const cancelled1 = {
+    ...draft1,
+    id: "c1",
+    status: "ملغى",
+  };
+
+  // Approved or cancelled rows must be blocked immediately before opening bulk edit or bulk delete
+  assert.match(getDailyTransactionsBulkEditGuard([draft1, approved1]), /للمسودات فقط/);
+  assert.match(getDailyTransactionsBulkEditGuard([cancelled1]), /للمسودات فقط/);
+  assert.match(getDailyTransactionsBulkDeleteGuard([approved1]), /للمسودات فقط/);
+  assert.equal(getDailyTransactionsBulkEditGuard([draft1, draft2]), null);
+  assert.equal(getDailyTransactionsBulkDeleteGuard([draft1, draft2]), null);
+
+  // Changing multiple drafts to invalid account or same from/to account is blocked per-row
+  assert.match(
+    validateDailyTransactionsBulkEdit(
+      { from_account: "acc_wh" },
+      [draft1, draft2],
+      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+    ),
+    /نفس حساب الوجهة|غير صالح/
+  );
+  assert.match(
+    validateDailyTransactionsBulkEdit(
+      { transaction_type: "بيع" },
+      [draft1, draft2],
+      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+    ),
+    /غير صالح لنوع العملية/
+  );
+
+  // Valid bulk edit across multiple drafts succeeds
+  assert.equal(
+    validateDailyTransactionsBulkEdit(
+      { notes: "ملاحظة موحدة", status: "معتمد" },
+      [draft1, draft2],
+      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+    ),
+    null
+  );
+});

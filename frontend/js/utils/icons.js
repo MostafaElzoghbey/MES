@@ -254,6 +254,12 @@ const ICON_PATHS = {
     ["path", { d: "M16 12h.01" }],
     ["path", { d: "M7 16h10" }],
   ],
+  calendar: [
+    ["rect", { width: "18", height: "18", x: "3", y: "4", rx: "2", ry: "2" }],
+    ["line", { x1: "16", x2: "16", y1: "2", y2: "6" }],
+    ["line", { x1: "8", x2: "8", y1: "2", y2: "6" }],
+    ["line", { x1: "3", x2: "21", y1: "10", y2: "10" }],
+  ],
 };
 
 export function createIcon(name, { size = 18, className = "" } = {}) {

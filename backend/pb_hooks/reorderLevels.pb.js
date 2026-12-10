@@ -14,7 +14,7 @@ onRecordValidate((e) => {
       .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
       .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 
-  const parseNonNegativeNumber = (raw, { required = false, label = "القيمة" } = {}) => {
+  const parseNumber = (raw, { required = false, allowNegative = false, label = "القيمة" } = {}) => {
     if (raw === null || raw === undefined || raw === "") {
       if (required) {
         throw new BadRequestError(`${label} مطلوب ولا يمكن أن يكون فارغاً.`);
@@ -29,8 +29,12 @@ onRecordValidate((e) => {
       return 0;
     }
     const num = Number(cleaned);
-    if (!Number.isFinite(num) || num < 0) {
-      throw new BadRequestError(`${label} يجب أن يكون رقماً موجباً أو صفراً.`);
+    if (!Number.isFinite(num) || (!allowNegative && num < 0)) {
+      throw new BadRequestError(
+        allowNegative
+          ? `${label} يجب أن يكون رقماً صالحاً.`
+          : `${label} يجب أن يكون رقماً موجباً أو صفراً.`
+      );
     }
     return num;
   };
@@ -86,19 +90,20 @@ onRecordValidate((e) => {
     throw new BadRequestError("الوحدة المحددة غير موجودة.");
   }
 
-  const reorderPoint = parseNonNegativeNumber(record.get("reorder_point"), {
+  const reorderPoint = parseNumber(record.get("reorder_point"), {
     required: true,
     label: "حد الطلب",
   });
-  const safetyStock = parseNonNegativeNumber(record.get("safety_stock"), {
+  const safetyStock = parseNumber(record.get("safety_stock"), {
     required: false,
     label: "حد الأمان الحرج",
   });
-  const currentStock = parseNonNegativeNumber(record.get("current_stock"), {
+  const currentStock = parseNumber(record.get("current_stock"), {
     required: false,
+    allowNegative: true,
     label: "الرصيد الحالي",
   });
-  const maxStock = parseNonNegativeNumber(record.get("max_stock"), {
+  const maxStock = parseNumber(record.get("max_stock"), {
     required: false,
     label: "الحد الأقصى للمخزون",
   });
@@ -151,13 +156,51 @@ onRecordValidate((e) => {
     }
   }
 
+  // Authoritative automatic `current_stock` calculation from approved `dailyTransactions`
+  // (manual edits to `current_stock` are never accepted once the ledger collection exists)
+  let resolvedCurrentStock = currentStock;
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol && txCol.fields.getByName("status")) {
+      const approvedTxs = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+        "",
+        5000,
+        0,
+        { wh: warehouseId, itm: itemId }
+      );
+      let baseNet = 0;
+      for (const tx of approvedTxs) {
+        const qty = Number(tx.get("total_quantity")) || 0;
+        if (tx.getString("to_account") === warehouseId) baseNet += qty;
+        if (tx.getString("from_account") === warehouseId) baseNet -= qty;
+      }
+      let factor = 1;
+      const rels = $app.findRecordsByFilter(
+        "itemUnitsRelations",
+        "item = {:itm} && unit = {:unit}",
+        "",
+        2,
+        0,
+        { itm: itemId, unit: unitId }
+      );
+      if (rels.length > 0 && Number(rels[0].get("conversion_factor")) > 0) {
+        factor = Number(rels[0].get("conversion_factor"));
+      }
+      resolvedCurrentStock = Math.round((baseNet / factor) * 1e6) / 1e6;
+    }
+  } catch (_) {
+    // ignore if dailyTransactions not yet created during initial seed migrations
+  }
+
   record.set("warehouse", warehouseId);
   record.set("warehouse_type", warehouseType);
   record.set("item", itemId);
   record.set("unit", unitId);
   record.set("reorder_point", reorderPoint);
   record.set("safety_stock", safetyStock);
-  record.set("current_stock", currentStock);
+  record.set("current_stock", resolvedCurrentStock);
   record.set("max_stock", maxStock);
   record.set("source_warehouse", resolvedSourceWarehouse);
   record.set("notes", notes);

@@ -175,7 +175,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   });
   assert.equal(dupRes.status, 400);
 
-  // 4. Create, update, referential-integrity guard, and delete
+  // 4. Create, update (manual current_stock is ignored/computed automatically), referential-integrity guard, and delete
   const createRes = await fetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -187,7 +187,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       unit: kgUnit.id,
       reorder_point: 25,
       safety_stock: 10,
-      current_stock: 15,
+      current_stock: 999,
       max_stock: 80,
       notes: "  ملاحظة   تجريبية  ",
       is_active: true,
@@ -200,7 +200,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal(created.source_warehouse, mainWarehouse.id);
   assert.equal(created.reorder_point, 25);
   assert.equal(created.safety_stock, 10);
-  assert.equal(created.current_stock, 15);
+  assert.equal(created.current_stock, 0);
   assert.equal(created.max_stock, 80);
   assert.equal(created.notes, "ملاحظة تجريبية");
 
@@ -210,15 +210,15 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   });
   assert.equal(delUsedWarehouseRes.status, 400);
 
-  // Partial PATCH updates cleanly
+  // Partial PATCH updates cleanly and prevents manual current_stock override
   const patchRes = await fetch(`${REORDER_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ current_stock: 5, is_active: false }),
+    body: JSON.stringify({ current_stock: 500, is_active: false }),
   });
   assert.equal(patchRes.status, 200);
   const patched = await patchRes.json();
-  assert.equal(patched.current_stock, 5);
+  assert.equal(patched.current_stock, 0);
   assert.equal(patched.reorder_point, 25);
   assert.equal(patched.is_active, false);
 

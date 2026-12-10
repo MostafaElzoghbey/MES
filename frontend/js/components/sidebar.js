@@ -16,6 +16,7 @@ const NAV_SECTIONS = [
       { id: "items", label: "الأصناف والخامات", icon: "clipboardList", status: "live" },
       { id: "item-units-relations", label: "وحدات الأصناف", icon: "scale", status: "live" },
       { id: "reorder-levels", label: "حدود الطلب للمخازن", icon: "alert", status: "live" },
+      { id: "daily-transactions", label: "الحركات اليومية", icon: "swap", status: "live" },
       { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
     ],
   },

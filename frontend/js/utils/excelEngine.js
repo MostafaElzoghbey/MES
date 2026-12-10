@@ -1,4 +1,4 @@
-import { normalizeText, toWesternDigits } from "./format.js";
+import { normalizeText, parseDateToIso, toWesternDigits } from "./format.js";
 
 /**
  * محرك استيراد وتصدير ملفات الإكسل والجداول الديناميكي.
@@ -693,6 +693,18 @@ export function coerceImportedValue(raw, col) {
     const cleaned = toWesternDigits(String(raw)).replace(/,/g, "").trim();
     const num = Number(cleaned);
     return Number.isFinite(num) ? num : NaN;
+  }
+
+  if (type === "date") {
+    if (raw instanceof Date) {
+      return parseDateToIso(raw);
+    }
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 20000 && raw < 100000) {
+      // Excel serial date (days since 1899-12-30)
+      const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+      return parseDateToIso(new Date(utcMs));
+    }
+    return parseDateToIso(raw) || normalizeText(raw);
   }
 
   if (type === "enum" && Array.isArray(col.filterOptions)) {

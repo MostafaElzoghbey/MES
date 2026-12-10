@@ -83,5 +83,24 @@ onRecordDelete((e) => {
     throw new BadRequestError("لا يمكن حذف الحساب لأنه مستخدم كمخزن في جدول حدود الطلب.");
   }
 
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linkedTx = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "from_account = {:accId} || to_account = {:accId}",
+        "",
+        1,
+        0,
+        { accId: record.id }
+      );
+      if (linkedTx.length > 0) {
+        throw new BadRequestError("لا يمكن حذف الحساب لأنه مستخدم في جدول الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "accounts");

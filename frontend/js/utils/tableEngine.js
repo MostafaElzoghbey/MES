@@ -1,4 +1,4 @@
-import { normalizeText, toWesternDigits } from "./format.js";
+import { formatDateDmy, normalizeText, parseDateToIso, toWesternDigits } from "./format.js";
 
 /**
  * محرك موحّد وقابل لإعادة الاستخدام للبحث والترتيب والتصفية (Sorting & Filtering)
@@ -98,12 +98,13 @@ function parseDateDayMs(val) {
     if (Number.isNaN(val.getTime())) return NaN;
     return Date.UTC(val.getFullYear(), val.getMonth(), val.getDate());
   }
+  const iso = parseDateToIso(val);
+  if (iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  }
   const str = toWesternDigits(String(val)).trim();
   if (!str) return NaN;
-  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
-  if (isoMatch) {
-    return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
-  }
   const ts = Date.parse(str);
   if (Number.isNaN(ts)) return NaN;
   const d = new Date(ts);
@@ -394,14 +395,16 @@ export function formatFilterChipLabel(col, spec) {
     return `${col.label}: ${labels.join("، ")}`;
   }
 
+  const fmtVal = (v) => (type === "date" ? (formatDateDmy(v) || v) : v);
+
   if (op === "between") {
-    const from = !isEmptyValue(spec.value) ? spec.value : "…";
-    const to = !isEmptyValue(spec.valueTo) ? spec.valueTo : "…";
+    const from = !isEmptyValue(spec.value) ? fmtVal(spec.value) : "…";
+    const to = !isEmptyValue(spec.valueTo) ? fmtVal(spec.valueTo) : "…";
     return `${col.label}: من ${from} إلى ${to}`;
   }
 
   const opShort = opMeta?.label || "";
-  return `${col.label} (${opShort}): "${spec.value}"`;
+  return `${col.label} (${opShort}): "${fmtVal(spec.value)}"`;
 }
 
 /**

@@ -281,6 +281,7 @@ export function createReorderLevelsPage(container) {
       label: "الرصيد الحالي",
       type: "number",
       required: false,
+      hideInQuickEntry: true,
       defaultValue: 0,
       aliases: ["الرصيد", "الرصيد الحالي", "الكمية الحالية", "current_stock", "stock"],
       sortable: true,
@@ -625,14 +626,14 @@ export function createReorderLevelsPage(container) {
     });
 
     const currentStockInput = el("input", {
-      className: "input ltr-num",
-      type: "number",
-      step: "any",
-      min: "0",
-      placeholder: "مثال: 100 (افتراضي 0)",
+      className: "input ltr-num input-readonly-auto",
+      type: "text",
+      readOnly: true,
+      tabIndex: -1,
+      placeholder: "يُحسب آلياً من الحركات المعتمدة",
       value:
-        initialData?.current_stock !== undefined && initialData?.current_stock !== null
-          ? String(initialData.current_stock)
+        isEdit && existingRecord?.current_stock !== undefined && existingRecord?.current_stock !== null
+          ? formatNumber(existingRecord.current_stock, 4)
           : "",
     });
 
@@ -703,7 +704,6 @@ export function createReorderLevelsPage(container) {
             unit: unitSelect.value,
             reorder_point: reorderPointInput.value,
             safety_stock: safetyStockInput.value,
-            current_stock: currentStockInput.value,
             max_stock: maxStockInput.value,
             source_warehouse: sourceWarehouseSelect.value,
             is_active: isEdit ? Boolean(existingRecord.is_active) : true,
@@ -749,7 +749,6 @@ export function createReorderLevelsPage(container) {
                 populateUnitOptions("", "");
                 reorderPointInput.value = "";
                 safetyStockInput.value = "";
-                currentStockInput.value = "";
                 maxStockInput.value = "";
                 itemSelect.focus({ preventScroll: true });
                 await loadData();
@@ -814,8 +813,12 @@ export function createReorderLevelsPage(container) {
           safetyStockInput,
         ]),
         el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "الرصيد الحالي" }),
+          el("label", { className: "form-label", text: "الرصيد الحالي (تلقائي)" }),
           currentStockInput,
+          el("span", {
+            className: "form-help",
+            text: "يُحسب تلقائياً من صافي الحركات اليومية المعتمدة ولا يقبل التعديل اليدوي",
+          }),
         ]),
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label", text: "الحد الأقصى للمخزون" }),
@@ -1148,7 +1151,6 @@ export function createReorderLevelsPage(container) {
         { key: "unit", label: "الوحدة", type: "enum", options: unitSelectOptions },
         { key: "reorder_point", label: "حد الطلب", type: "number" },
         { key: "safety_stock", label: "حد الأمان الحرج", type: "number" },
-        { key: "current_stock", label: "الرصيد الحالي", type: "number" },
         { key: "max_stock", label: "الحد الأقصى", type: "number" },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
         {
@@ -1159,24 +1161,9 @@ export function createReorderLevelsPage(container) {
         },
       ],
       validate: (patch, selectedRows) => {
-        if (selectedRows.length === 1) {
-          const target = selectedRows[0];
-          return validateReorderLevelPayload({ ...target, ...patch }, state.records, target.id);
-        }
-        for (const numKey of ["reorder_point", "safety_stock", "current_stock", "max_stock"]) {
-          if (numKey in patch) {
-            const val = parseOptionalThresholdNumber(patch[numKey]);
-            if (val !== null && (Number.isNaN(val) || val < 0)) {
-              return "القيم الرقمية يجب أن تكون موجبة أو صفراً.";
-            }
-          }
-        }
-        if ("reorder_point" in patch) {
-          const rp = parseThresholdNumber(patch.reorder_point);
-          if (Number.isNaN(rp) || rp < 0) return "حد الطلب يجب أن يكون رقماً موجباً أو صفراً.";
-        }
-        if ("notes" in patch && normalizeText(patch.notes).length > 500) {
-          return "الملاحظات يجب ألا تتجاوز 500 حرف.";
+        for (const target of selectedRows) {
+          const err = validateReorderLevelPayload({ ...target, ...patch }, state.records, target.id);
+          if (err) return err;
         }
         return null;
       },
@@ -1192,7 +1179,6 @@ export function createReorderLevelsPage(container) {
               unit: "unit" in patch ? patch.unit : rec.unit,
               reorder_point: "reorder_point" in patch ? patch.reorder_point : rec.reorder_point,
               safety_stock: "safety_stock" in patch ? patch.safety_stock : rec.safety_stock,
-              current_stock: "current_stock" in patch ? patch.current_stock : rec.current_stock,
               max_stock: "max_stock" in patch ? patch.max_stock : rec.max_stock,
               source_warehouse: rec.source_warehouse || "",
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(rec.is_active),
@@ -1334,13 +1320,6 @@ export function createReorderLevelsPage(container) {
           placeholder: "20",
         },
         {
-          key: "current_stock",
-          label: "الرصيد الحالي",
-          type: "number",
-          required: false,
-          placeholder: "100",
-        },
-        {
           key: "notes",
           label: "الملاحظات",
           type: "text",
@@ -1367,14 +1346,68 @@ export function createReorderLevelsPage(container) {
   });
 
   const kpiSlot = el("div");
+  const alertSlot = el("div");
   const tableSlot = el("div");
   let slotsMounted = false;
 
   function ensureSlots() {
     if (slotsMounted) return;
     tableSlot.replaceChildren(dataTable.element);
-    container.replaceChildren(kpiSlot, tableSlot);
+    container.replaceChildren(kpiSlot, alertSlot, tableSlot);
     slotsMounted = true;
+  }
+
+  function renderNegativeStockBanner() {
+    const negativeRows = state.records.filter(
+      (r) => r.is_active !== false && Number(r.current_stock) < 0
+    );
+    if (negativeRows.length === 0) {
+      return null;
+    }
+    return el("section", { className: "stock-anomaly-card", role: "alert" }, [
+      el("div", { className: "stock-anomaly-head" }, [
+        el("div", { className: "stock-anomaly-title-wrap" }, [
+          el("span", { className: "stock-anomaly-icon" }, [createIcon("alert", { size: 18 })]),
+          el("div", {}, [
+            el("div", { className: "stock-anomaly-title" }, [
+              el("span", { text: "تنبيه خطأ مخزني: رصد أرصدة سالبة في حدود الطلب" }),
+              el("span", { className: "badge badge-alert-critical ltr-num", text: `${formatNumber(negativeRows.length, 0)} سجل` }),
+            ]),
+            el("p", {
+              className: "stock-anomaly-subtitle",
+              text: "توجد أصناف برصيد سالب ناتج عن حركات منصرف تتجاوز الوارد المعتمد. راجع دفتر الحركات اليومية أو سجّل تسوية جردية.",
+            }),
+          ]),
+        ]),
+        el("div", { className: "stock-anomaly-actions" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-action-danger btn-sm",
+            text: "تصفية الحالات الحرجة والسالبة",
+            onClick: () => {
+              dataTable.setColumnFilter("alert_status", { operator: "in", values: ["critical"] });
+            },
+          }),
+        ]),
+      ]),
+      el("div", { className: "stock-anomaly-chips" }, [
+        ...negativeRows.slice(0, 6).map((r) =>
+          el("span", { className: "stock-anomaly-chip" }, [
+            el("span", { text: `${getItemName(r)} — ${getWarehouseName(r)}` }),
+            el("span", {
+              className: "stock-anomaly-chip-qty ltr-num",
+              text: `${formatNumber(r.current_stock, 2)} ${getUnitName(r)}`,
+            }),
+          ])
+        ),
+        negativeRows.length > 6
+          ? el("span", {
+              className: "tx-workspace-hint",
+              text: `+${formatNumber(negativeRows.length - 6, 0)} سجلات أخرى`,
+            })
+          : null,
+      ]),
+    ]);
   }
 
   function preserveScroll(fn) {
@@ -1389,6 +1422,9 @@ export function createReorderLevelsPage(container) {
     ensureSlots();
     preserveScroll(() => {
       kpiSlot.replaceChildren(renderKpis());
+      const banner = renderNegativeStockBanner();
+      if (banner) alertSlot.replaceChildren(banner);
+      else alertSlot.replaceChildren();
       dataTable.setData(state.records, {
         loading: state.loading,
         error: state.error,

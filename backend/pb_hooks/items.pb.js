@@ -69,3 +69,29 @@ onRecordAfterCreateSuccess((e) => {
 
   return e.next();
 }, "items");
+
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linkedTx = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "item = {:itemId}",
+        "",
+        1,
+        0,
+        { itemId: record.id }
+      );
+      if (linkedTx.length > 0) {
+        throw new BadRequestError("لا يمكن حذف الصنف لأنه مستخدم في جدول الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
+  return e.next();
+}, "items");

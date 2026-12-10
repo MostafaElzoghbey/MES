@@ -67,5 +67,24 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linkedTx = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "unit = {:unit}",
+        "",
+        1,
+        0,
+        { unit: record.id }
+      );
+      if (linkedTx.length > 0) {
+        throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في جدول الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "units");

@@ -6,6 +6,7 @@ import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
 import { createAccountsPage } from "./pages/accountsPage.js";
 import { createAccountsSetsPage } from "./pages/accountsSetsPage.js";
+import { createDailyTransactionsPage } from "./pages/dailyTransactionsPage.js";
 import { createItemFamiliesPage } from "./pages/itemFamiliesPage.js";
 import { createItemsPage } from "./pages/itemsPage.js";
 import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
@@ -66,6 +67,11 @@ const ROUTES = {
     title: "حدود الطلب للمخازن",
     subtitle: "تعيين حد الطلب وحد الأمان لكل صنف بالمخزن وتفعيل التنبيهات الصفراء والحمراء",
     createPage: createReorderLevelsPage,
+  },
+  "daily-transactions": {
+    title: "الحركات اليومية",
+    subtitle: "دفتر الحركات اليومية الموحد لفواتير البيع والشراء وعمليات الإنتاج والنقل المخزني والتسويات",
+    createPage: createDailyTransactionsPage,
   },
 };
 

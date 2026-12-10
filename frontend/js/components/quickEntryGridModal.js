@@ -1,5 +1,5 @@
 import { clearChildren, el } from "../utils/dom.js";
-import { formatNumber } from "../utils/format.js";
+import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 import {
   applyQuickEntryPasteMatrix,
@@ -7,7 +7,9 @@ import {
   clearQuickEntryRange,
   deleteQuickEntryRows,
   fillDownQuickEntryRange,
+  getQuickEntryFieldOptions,
   isCellInRange,
+  isQuickEntryFieldReadOnly,
   isQuickEntryRowEmpty,
   normalizeSelectionRange,
   parseClipboardGridText,
@@ -35,8 +37,10 @@ export function openQuickEntryGridModal({
   fields = [],
   existingRows = [],
   validateRecord = null,
+  onFieldChange = null,
   onCreateRow = null,
   onComplete = null,
+  concurrency = 6,
   initialRowCount = 8,
 } = {}) {
   if (!Array.isArray(fields) || fields.length === 0 || typeof onCreateRow !== "function") {
@@ -194,7 +198,7 @@ export function openQuickEntryGridModal({
   function handleClearSelectedRange() {
     const range = getSelectionRange();
     if (!range) return;
-    const cleared = clearQuickEntryRange(rows, fields, range);
+    const cleared = clearQuickEntryRange(rows, fields, range, { onFieldChange });
     if (cleared > 0) {
       renderBody({ forceRevealAll: true });
       syncSelectionUI();
@@ -205,7 +209,7 @@ export function openQuickEntryGridModal({
   function handleFillDownSelectedRange() {
     const range = getSelectionRange();
     if (!range || range.r2 <= range.r1) return;
-    const updated = fillDownQuickEntryRange(rows, fields, range);
+    const updated = fillDownQuickEntryRange(rows, fields, range, { onFieldChange });
     if (updated > 0) {
       for (let r = range.r1; r <= range.r2; r++) {
         revealedRows.add(r);
@@ -245,7 +249,9 @@ export function openQuickEntryGridModal({
   }
 
   function getCellInput(rowIdx, colIdx) {
-    return tbody.querySelector(`[data-row="${rowIdx}"][data-col="${colIdx}"]`);
+    return tbody.querySelector(
+      `.qe-cell-input[data-row="${rowIdx}"][data-col="${colIdx}"], .segmented-toggle[data-row="${rowIdx}"][data-col="${colIdx}"]`
+    );
   }
 
   function focusCell(rowIdx, colIdx) {
@@ -329,6 +335,9 @@ export function openQuickEntryGridModal({
     const source = rows[rowIdx];
     if (!source) return;
     const nextDraft = buildQuickEntryDefaults(fields, source, { carryOver: true });
+    if (typeof onFieldChange === "function") {
+      onFieldChange(nextDraft, "item", rows, rowIdx + 1);
+    }
     if (rowIdx + 1 >= rows.length) {
       rows.push(nextDraft);
     } else if (isQuickEntryRowEmpty(rows[rowIdx + 1], fields)) {
@@ -353,7 +362,9 @@ export function openQuickEntryGridModal({
       return false;
     }
 
-    const { unmatched } = applyQuickEntryPasteMatrix(rows, fields, matrix, startRow, startCol);
+    const { unmatched } = applyQuickEntryPasteMatrix(rows, fields, matrix, startRow, startCol, {
+      onFieldChange,
+    });
 
     // Always keep 1 spare empty row at the bottom
     if (!isQuickEntryRowEmpty(rows[rows.length - 1], fields)) {
@@ -380,6 +391,42 @@ export function openQuickEntryGridModal({
       showToast(`تم لصق ${formatNumber(matrix.length, 0)} سطر في جدول الإدخال السريع.`, "info", 2200);
     }
     return true;
+  }
+
+  function syncRowCellsInDom(rowIdx, changedColIdx = -1) {
+    const rowData = rows[rowIdx];
+    if (!rowData) return;
+    fields.forEach((f, cIdx) => {
+      if (cIdx === changedColIdx) return;
+      const cellEl = getCellInput(rowIdx, cIdx);
+      if (!cellEl) return;
+      const isRO = isQuickEntryFieldReadOnly(f, rowData);
+      const val = rowData[f.key] ?? "";
+      if (f.type === "enum") {
+        const opts = getQuickEntryFieldOptions(f, rowData);
+        const ph = typeof f.getPlaceholder === "function"
+          ? f.getPlaceholder(rowData)
+          : (f.placeholder || `اختر ${f.label}...`);
+        cellEl.replaceChildren(
+          el("option", { value: "", text: ph, selected: String(val) === "" }),
+          ...opts.map((opt) =>
+            el("option", {
+              value: String(opt.value),
+              text: opt.label,
+              selected: String(opt.value) === String(val),
+            })
+          )
+        );
+        cellEl.value = String(val);
+        cellEl.disabled = isRO;
+        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+      } else if (cellEl.tagName === "INPUT") {
+        cellEl.value = f.type === "date" ? (formatDateDmy(val) || String(val)) : String(val);
+        cellEl.readOnly = isRO;
+        cellEl.tabIndex = isRO ? -1 : 0;
+        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+      }
+    });
   }
 
   function renderBody({ forceRevealAll = false } = {}) {
@@ -476,18 +523,24 @@ export function openQuickEntryGridModal({
               syncBoolUI(!currentBool);
             }
           });
-        } else if (field.type === "enum" && Array.isArray(field.options)) {
+        } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
+          const enumOptions = getQuickEntryFieldOptions(field, rowData);
+          const isRO = isQuickEntryFieldReadOnly(field, rowData);
+          const ph = typeof field.getPlaceholder === "function"
+            ? field.getPlaceholder(rowData)
+            : (field.placeholder || `اختر ${field.label}...`);
           inputEl = el("select", {
-            className: "qe-cell-input",
+            className: `qe-cell-input ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+            disabled: isRO,
             dataset: { row: String(rowIdx), col: String(colIdx) },
             "aria-label": `${field.label} - صف ${rowIdx + 1}`,
           }, [
             el("option", {
               value: "",
-              text: field.placeholder || `اختر ${field.label}...`,
+              text: ph,
               selected: String(val) === "",
             }),
-            ...field.options.map((opt) =>
+            ...enumOptions.map((opt) =>
               el("option", {
                 value: String(opt.value),
                 text: opt.label,
@@ -497,22 +550,44 @@ export function openQuickEntryGridModal({
           ]);
           inputEl.addEventListener("change", () => {
             rowData[field.key] = inputEl.value;
+            if (typeof onFieldChange === "function") {
+              onFieldChange(rowData, field.key, rows, rowIdx);
+              syncRowCellsInDom(rowIdx, colIdx);
+            }
             runValidationAndSyncSummary();
           });
         } else {
+          const isRO = isQuickEntryFieldReadOnly(field, rowData);
+          const displayVal = field.type === "date" ? (formatDateDmy(val) || String(val)) : String(val);
           inputEl = el("input", {
-            type: field.type === "number" ? "number" : field.type === "date" ? "date" : "text",
+            type: field.type === "number" ? "number" : "text",
+            inputMode: field.type === "date" ? "numeric" : undefined,
+            dir: field.type === "date" ? "ltr" : undefined,
             step: field.type === "number" ? "any" : undefined,
             maxLength: field.maxLength || undefined,
-            className: "qe-cell-input",
-            placeholder: rowIdx === 0 ? (field.placeholder || field.label) : "",
-            value: String(val),
+            readOnly: isRO,
+            tabIndex: isRO ? -1 : 0,
+            className: `qe-cell-input ${field.type === "date" ? "ltr-num" : ""} ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+            placeholder: field.type === "date"
+              ? "DD/MM/YYYY"
+              : (rowIdx === 0 ? (field.placeholder || field.label) : ""),
+            value: displayVal,
             dataset: { row: String(rowIdx), col: String(colIdx) },
             "aria-label": `${field.label} - صف ${rowIdx + 1}`,
           });
 
           inputEl.addEventListener("input", () => {
-            rowData[field.key] = inputEl.value;
+            if (isQuickEntryFieldReadOnly(field, rowData)) return;
+            if (field.type === "date") {
+              const iso = parseDateToIso(inputEl.value);
+              rowData[field.key] = iso || inputEl.value;
+            } else {
+              rowData[field.key] = inputEl.value;
+            }
+            if (typeof onFieldChange === "function") {
+              onFieldChange(rowData, field.key, rows, rowIdx);
+              syncRowCellsInDom(rowIdx, colIdx);
+            }
             if (rowIdx === rows.length - 1 && !isQuickEntryRowEmpty(rowData, fields)) {
               // Auto-append 1 empty row when user starts typing in the last row
               rows.push(buildQuickEntryDefaults(fields));
@@ -534,6 +609,16 @@ export function openQuickEntryGridModal({
             }
             runValidationAndSyncSummary();
           });
+
+          if (field.type === "date") {
+            inputEl.addEventListener("blur", () => {
+              const iso = parseDateToIso(inputEl.value);
+              if (iso) {
+                rowData[field.key] = iso;
+                inputEl.value = formatDateDmy(iso);
+              }
+            });
+          }
         }
 
         inputEl.addEventListener("paste", (e) => {
@@ -642,15 +727,25 @@ export function openQuickEntryGridModal({
             focusCell(rowIdx, nextCol);
           } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
-            if (colIdx < fields.length - 1) {
-              setSelection({ row: rowIdx, col: colIdx + 1 });
-              focusCell(rowIdx, colIdx + 1);
+            let nextCol = colIdx + 1;
+            while (nextCol < fields.length && isQuickEntryFieldReadOnly(fields[nextCol], rowData)) {
+              nextCol += 1;
+            }
+            if (nextCol < fields.length) {
+              setSelection({ row: rowIdx, col: nextCol });
+              focusCell(rowIdx, nextCol);
             } else {
               if (rowIdx + 1 >= rows.length) {
                 appendRows(1);
               }
-              setSelection({ row: rowIdx + 1, col: 0 });
-              focusCell(rowIdx + 1, 0);
+              const nextRowData = rows[rowIdx + 1];
+              let firstEditable = 0;
+              while (firstEditable < fields.length && isQuickEntryFieldReadOnly(fields[firstEditable], nextRowData)) {
+                firstEditable += 1;
+              }
+              const targetCol = firstEditable < fields.length ? firstEditable : 0;
+              setSelection({ row: rowIdx + 1, col: targetCol });
+              focusCell(rowIdx + 1, targetCol);
             }
           }
         });
@@ -757,7 +852,7 @@ export function openQuickEntryGridModal({
     progressText.textContent = `جاري حفظ 0 من ${formatNumber(validItems.length, 0)}...`;
 
     const result = await runConcurrentBatchSave(validItems, onCreateRow, {
-      concurrency: 6,
+      concurrency: Math.max(1, Number(concurrency) || 6),
       onProgress: ({ completed, total }) => {
         const pct = Math.round((completed / total) * 100);
         progressFill.style.width = `${pct}%`;

@@ -1,4 +1,4 @@
-import { normalizeText, toWesternDigits } from "./format.js";
+import { formatDateDmy, normalizeText, parseDateToIso, toWesternDigits } from "./format.js";
 
 /**
  * محرك الإدخال السريع العام (Generic Rapid Data Entry Engine)
@@ -35,13 +35,36 @@ export function deriveQuickEntryFields(columns = [], explicitFields = null) {
     }));
 }
 
+export function getQuickEntryFieldOptions(field, row = null) {
+  if (typeof field?.getOptions === "function") {
+    const opts = field.getOptions(row);
+    return Array.isArray(opts) ? opts : [];
+  }
+  return Array.isArray(field?.options) ? field.options : [];
+}
+
+export function isQuickEntryFieldReadOnly(field, row = null) {
+  if (typeof field?.isReadOnly === "function") {
+    return Boolean(field.isReadOnly(row));
+  }
+  return Boolean(field?.readOnly);
+}
+
+function resolveFieldDefault(field, previousRow = null) {
+  if (typeof field?.defaultValue === "function") {
+    return field.defaultValue(previousRow);
+  }
+  return field?.defaultValue;
+}
+
 export function buildQuickEntryDefaults(fields = [], previousRow = null, { carryOver = false } = {}) {
   const draft = {};
   for (const field of fields) {
-    if (carryOver && previousRow && field.carryOver && !field.unique) {
+    const defVal = resolveFieldDefault(field, previousRow);
+    if (carryOver && previousRow && field.carryOver && !field.unique && !isQuickEntryFieldReadOnly(field, previousRow)) {
       draft[field.key] = previousRow[field.key] ?? "";
-    } else if (field.defaultValue !== undefined) {
-      draft[field.key] = field.defaultValue;
+    } else if (defVal !== undefined) {
+      draft[field.key] = defVal;
     } else if (field.type === "boolean") {
       draft[field.key] = true;
     } else {
@@ -55,27 +78,35 @@ export function isQuickEntryRowEmpty(row, fields = []) {
   if (!row || typeof row !== "object") return true;
   for (const field of fields) {
     if (field.type === "boolean") continue;
+    if (field.readOnly || field.isCalculated) continue;
     const raw = row[field.key];
-    if (raw !== undefined && raw !== null && normalizeText(raw) !== "") {
-      return false;
+    const normRaw = normalizeText(raw);
+    if (raw === undefined || raw === null || normRaw === "") continue;
+    const defVal = resolveFieldDefault(field, null);
+    if (defVal !== undefined && defVal !== null) {
+      const normDef = field.type === "date" ? parseDateToIso(defVal) : normalizeText(defVal);
+      const normCur = field.type === "date" ? parseDateToIso(raw) : normRaw;
+      if (normCur === normDef) continue;
     }
+    return false;
   }
   return true;
 }
 
-export function resolveQuickEntryEnumOption(field, rawValue) {
+export function resolveQuickEntryEnumOption(field, rawValue, row = null) {
   const norm = normalizeText(rawValue);
   if (!norm) {
     return { matched: true, value: "" };
   }
-  if (!Array.isArray(field?.options)) {
+  const options = getQuickEntryFieldOptions(field, row);
+  if (options.length === 0 && !Array.isArray(field?.options) && typeof field?.getOptions !== "function") {
     return { matched: true, value: norm };
   }
 
   const lower = norm.toLowerCase();
   const matched =
-    field.options.find((opt) => normalizeText(opt.value) === norm || normalizeText(opt.label) === norm) ||
-    field.options.find(
+    options.find((opt) => normalizeText(opt.value) === norm || normalizeText(opt.label) === norm) ||
+    options.find(
       (opt) =>
         normalizeText(opt.value).toLowerCase() === lower ||
         normalizeText(opt.label).toLowerCase() === lower
@@ -88,16 +119,20 @@ export function resolveQuickEntryEnumOption(field, rawValue) {
   return { matched: false, value: "", raw: norm };
 }
 
-export function coerceQuickEntryValue(field, rawValue) {
+export function coerceQuickEntryValue(field, rawValue, row = null) {
   if (field.type === "boolean") {
     if (typeof rawValue === "boolean") return rawValue;
     const norm = normalizeText(rawValue).toLowerCase();
     if (!norm) return field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
     return !["0", "false", "no", "لا", "معطل", "معطلة", "غير نشط", "فرعي", "فرعية", "غير أساسي", "غير أساسية"].includes(norm);
   }
-  if (field.type === "enum" && Array.isArray(field.options)) {
-    const resolved = resolveQuickEntryEnumOption(field, rawValue);
+  if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
+    const resolved = resolveQuickEntryEnumOption(field, rawValue, row);
     return resolved.matched ? resolved.value : "";
+  }
+  if (field.type === "date") {
+    const iso = parseDateToIso(rawValue);
+    return iso || normalizeText(rawValue);
   }
   if (field.type === "number") {
     const western = toWesternDigits(rawValue).replace(/,/g, "").trim();
@@ -112,7 +147,7 @@ export function coerceQuickEntryValue(field, rawValue) {
  * تطبيق مصفوفة خلايا منسوخة من الحافظة على صفوف الإدخال السريع
  * مع مطابقة حقول القوائم المنسدلة (enum) بالاسم أو المعرّف وإرجاع القيم غير المطابقة.
  */
-export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, startCol = 0) {
+export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, startCol = 0, { onFieldChange = null } = {}) {
   const neededRows = startRow + matrix.length;
   while (rows.length < neededRows) {
     rows.push(buildQuickEntryDefaults(fields));
@@ -126,10 +161,11 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
       const colIdx = startCol + c;
       if (colIdx >= fields.length) break;
       const field = fields[colIdx];
+      if (isQuickEntryFieldReadOnly(field, targetRow)) continue;
       const rawCell = cells[c];
 
       if (field.type === "enum") {
-        const resolved = resolveQuickEntryEnumOption(field, rawCell);
+        const resolved = resolveQuickEntryEnumOption(field, rawCell, targetRow);
         if (resolved.matched) {
           targetRow[field.key] = resolved.value;
         } else {
@@ -141,10 +177,17 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
             rawValue: resolved.raw,
           });
         }
+      } else if (field.type === "date") {
+        const iso = parseDateToIso(rawCell);
+        targetRow[field.key] = iso || rawCell;
       } else if (field.type === "boolean") {
-        targetRow[field.key] = coerceQuickEntryValue(field, rawCell);
+        targetRow[field.key] = coerceQuickEntryValue(field, rawCell, targetRow);
       } else {
         targetRow[field.key] = rawCell;
+      }
+
+      if (typeof onFieldChange === "function") {
+        onFieldChange(targetRow, field.key, rows, startRow + r);
       }
     }
   }
@@ -167,7 +210,7 @@ export function isCellInRange(rowIdx, colIdx, range) {
   return rowIdx >= range.r1 && rowIdx <= range.r2 && colIdx >= range.c1 && colIdx <= range.c2;
 }
 
-export function clearQuickEntryRange(rows, fields, range) {
+export function clearQuickEntryRange(rows, fields, range, { onFieldChange = null } = {}) {
   if (!range || !Array.isArray(rows) || !Array.isArray(fields)) return 0;
   let cleared = 0;
   for (let r = range.r1; r <= range.r2; r++) {
@@ -175,11 +218,14 @@ export function clearQuickEntryRange(rows, fields, range) {
     if (!row) continue;
     for (let c = range.c1; c <= range.c2; c++) {
       const field = fields[c];
-      if (!field) continue;
+      if (!field || isQuickEntryFieldReadOnly(field, row)) continue;
       if (field.type === "boolean") {
         row[field.key] = field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
       } else {
         row[field.key] = "";
+      }
+      if (typeof onFieldChange === "function") {
+        onFieldChange(row, field.key, rows, r);
       }
       cleared++;
     }
@@ -187,7 +233,7 @@ export function clearQuickEntryRange(rows, fields, range) {
   return cleared;
 }
 
-export function fillDownQuickEntryRange(rows, fields, range) {
+export function fillDownQuickEntryRange(rows, fields, range, { onFieldChange = null } = {}) {
   if (!range || range.r2 <= range.r1 || !Array.isArray(rows) || !Array.isArray(fields)) return 0;
   const sourceRow = rows[range.r1];
   if (!sourceRow) return 0;
@@ -197,8 +243,11 @@ export function fillDownQuickEntryRange(rows, fields, range) {
     if (!targetRow) continue;
     for (let c = range.c1; c <= range.c2; c++) {
       const field = fields[c];
-      if (!field) continue;
+      if (!field || isQuickEntryFieldReadOnly(field, targetRow)) continue;
       targetRow[field.key] = sourceRow[field.key] ?? "";
+      if (typeof onFieldChange === "function") {
+        onFieldChange(targetRow, field.key, rows, r);
+      }
       updated++;
     }
   }
@@ -216,9 +265,12 @@ export function serializeQuickEntryRangeTsv(rows, fields, range) {
       const field = fields[c];
       if (!field) continue;
       const raw = row[field.key];
-      if (field.type === "enum" && Array.isArray(field.options)) {
-        const opt = field.options.find((o) => String(o.value) === String(raw ?? ""));
+      const options = getQuickEntryFieldOptions(field, row);
+      if (field.type === "enum" && options.length > 0) {
+        const opt = options.find((o) => String(o.value) === String(raw ?? ""));
         cells.push(opt ? opt.label : String(raw ?? ""));
+      } else if (field.type === "date") {
+        cells.push(formatDateDmy(raw) || String(raw ?? ""));
       } else if (field.type === "boolean") {
         cells.push(raw ? (field.trueLabel || "نعم") : (field.falseLabel || "لا"));
       } else {
@@ -273,7 +325,7 @@ export function validateQuickEntryBatch(rows = [], { fields = [], existingRows =
 
     const record = {};
     for (const field of fields) {
-      record[field.key] = coerceQuickEntryValue(field, rawRow[field.key]);
+      record[field.key] = coerceQuickEntryValue(field, rawRow[field.key], rawRow);
     }
     // Preserve default is_active if not explicitly in fields
     if (!("is_active" in record)) {
