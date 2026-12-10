@@ -3536,3 +3536,125 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
     width: 100%;
   }
 }
+
+
+/* Reorder Levels & Stock Alert Indicators */
+.kpi-icon-badge--danger {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.kpi-ratio-pill--danger {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.kpi-progress-fill--danger {
+  background: var(--color-danger);
+}
+
+.badge-alert-critical {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  border: 1px solid var(--color-danger-border);
+}
+
+.badge-alert-warning {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+}
+
+.badge-alert-ok {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  border: 1px solid color-mix(in srgb, var(--color-success) 25%, transparent);
+}
+
+.badge-alert-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.badge-alert-critical .badge-alert-dot {
+  background: var(--color-danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-danger) 25%, transparent);
+}
+
+.badge-alert-warning .badge-alert-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.25);
+}
+
+.badge-alert-ok .badge-alert-dot {
+  background: var(--color-status-ok-dot);
+}
+
+.row-alert-critical {
+  background: color-mix(in srgb, var(--color-danger-soft) 38%, transparent);
+}
+
+.row-alert-warning {
+  background: color-mix(in srgb, var(--color-warning-soft) 38%, transparent);
+}
+
+.data-card--alert-critical {
+  border-color: var(--color-danger-border);
+  box-shadow: inset -4px 0 0 var(--color-danger), var(--shadow-sm);
+}
+
+.data-card--alert-warning {
+  border-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
+  box-shadow: inset -4px 0 0 #f59e0b, var(--shadow-sm);
+}
+
+.data-card--alert-ok {
+  box-shadow: inset -4px 0 0 var(--color-status-ok-dot), var(--shadow-sm);
+}
+
+.stock-level-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  margin-top: 0.45rem;
+}
+
+.stock-level-bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+  overflow: hidden;
+}
+
+.stock-level-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width 300ms ease;
+}
+
+.stock-level-bar-fill--critical {
+  background: var(--color-danger);
+}
+
+.stock-level-bar-fill--warning {
+  background: #f59e0b;
+}
+
+.stock-level-bar-fill--ok {
+  background: var(--color-status-ok-dot);
+}
+
+.warehouse-type-pill--purchase {
+  color: var(--color-primary-text);
+  border-color: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--color-primary-soft) 65%, transparent);
+}
+
+.warehouse-type-pill--transfer {
+  color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--color-accent-soft) 65%, transparent);
+}

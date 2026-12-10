@@ -48,5 +48,24 @@ onRecordDelete((e) => {
     throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في علاقات الأصناف بالوحدات.");
   }
 
+  try {
+    const reorderCol = $app.findCollectionByNameOrId("reorderLevels");
+    if (reorderCol) {
+      const linkedReorders = $app.findRecordsByFilter(
+        "reorderLevels",
+        "unit = {:unit}",
+        "",
+        1,
+        0,
+        { unit: record.id }
+      );
+      if (linkedReorders.length > 0) {
+        throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في جدول حدود الطلب.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "units");

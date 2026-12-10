@@ -57,3 +57,31 @@ onRecordValidate((e) => {
 
   return e.next();
 }, "accounts");
+
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  let reorderCol = null;
+  try {
+    reorderCol = $app.findCollectionByNameOrId("reorderLevels");
+  } catch (_) {
+    return e.next();
+  }
+  if (!reorderCol) return e.next();
+
+  const linkedReorders = $app.findRecordsByFilter(
+    "reorderLevels",
+    "warehouse = {:accId} || source_warehouse = {:accId}",
+    "",
+    1,
+    0,
+    { accId: record.id }
+  );
+
+  if (linkedReorders.length > 0) {
+    throw new BadRequestError("لا يمكن حذف الحساب لأنه مستخدم كمخزن في جدول حدود الطلب.");
+  }
+
+  return e.next();
+}, "accounts");

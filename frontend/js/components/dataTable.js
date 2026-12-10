@@ -109,6 +109,7 @@ export function createDataTable(config) {
     columns = [],
     getRowId = (row) => row?.id,
     isRowInactive = null,
+    getRowClassName = null,
     getRowActions = null,
     renderCard = null,
     onRowClick = null,
@@ -1940,8 +1941,9 @@ export function createDataTable(config) {
       const isSelected = selectionEnabled && state.selectedIds.has(rowId);
       const isKbdFocused = state.focusedRowId !== null && state.focusedRowId === rowId;
       const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
+      const extraRowClass = typeof getRowClassName === "function" ? String(getRowClassName(row) || "") : "";
       const tr = el("tr", {
-        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""}`.trim(),
+        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""} ${extraRowClass}`.trim(),
         dataset: { rowId: String(rowId) },
       });
 

@@ -11,6 +11,7 @@ import { createItemsPage } from "./pages/itemsPage.js";
 import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
+import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
@@ -60,6 +61,11 @@ const ROUTES = {
     title: "وحدات الأصناف",
     subtitle: "إدارة ربط الأصناف بوحدات القياس ومعاملات التحويل والأسعار الاسترشادية",
     createPage: createItemUnitsRelationsPage,
+  },
+  "reorder-levels": {
+    title: "حدود الطلب للمخازن",
+    subtitle: "تعيين حد الطلب وحد الأمان لكل صنف بالمخزن وتفعيل التنبيهات الصفراء والحمراء",
+    createPage: createReorderLevelsPage,
   },
 };
 

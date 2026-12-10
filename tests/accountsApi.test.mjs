@@ -81,11 +81,15 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
-  // 2. Seeded accounts exist (7 accounts, expanded with account_set)
+  // 2. Seeded accounts exist (7 base accounts + 3 seeded warehouse accounts = 10, expanded with account_set)
   const listRes = await fetch(`${ACCOUNTS_URL}?perPage=50&sort=name&expand=account_set`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
-  assert.equal(listJson.totalItems, 7);
+  assert.equal(listJson.totalItems, 10);
+
+  const mainWarehouse = listJson.items.find((a) => a.name === "مخزن الخامات والتعبئة الرئيسي");
+  assert.ok(mainWarehouse, "Seeded warehouse account مخزن الخامات والتعبئة الرئيسي should exist");
+  assert.equal(mainWarehouse.expand?.account_set?.name, "مخزن");
 
   const mainCash = listJson.items.find((a) => a.name === "الخزينة الرئيسية");
   assert.ok(mainCash, "Seeded account الخزينة الرئيسية should exist");

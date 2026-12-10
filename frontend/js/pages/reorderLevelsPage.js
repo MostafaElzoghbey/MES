@@ -1,0 +1,1408 @@
+import { el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
+import { formatNumber, normalizeText } from "../utils/format.js";
+import { buildDuplicateDraft } from "../utils/tableEngine.js";
+import { accountsService } from "../services/accountsService.js";
+import { accountsSetsService } from "../services/accountsSetsService.js";
+import { itemsService } from "../services/itemsService.js";
+import { unitsService } from "../services/unitsService.js";
+import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
+import {
+  ALERT_STATUS_OPTIONS,
+  WAREHOUSE_TYPES,
+  computeStockAlertStatus,
+  parseOptionalThresholdNumber,
+  parseThresholdNumber,
+  reorderLevelsService,
+  validateReorderLevelPayload,
+} from "../services/reorderLevelsService.js";
+import { confirmDialog, openModal } from "../components/modal.js";
+import { setTooltip } from "../components/tooltip.js";
+import { showToast } from "../components/toast.js";
+import { createDataTable } from "../components/dataTable.js";
+import { renderKpiGrid } from "../components/kpiGrid.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+
+/**
+ * شاشة إدارة حدود الطلب للمخازن (Reorder Levels Management Screen).
+ */
+export function createReorderLevelsPage(container) {
+  const state = {
+    records: [],
+    warehouseAccounts: [],
+    allAccounts: [],
+    accountSets: [],
+    items: [],
+    units: [],
+    itemUnitsRelations: [],
+    loading: true,
+    error: null,
+  };
+
+  const warehouseFilterOptions = [];
+  const warehouseSelectOptions = [];
+  const itemFilterOptions = [];
+  const itemSelectOptions = [];
+  const unitFilterOptions = [];
+  const unitSelectOptions = [];
+
+  function resolveWarehouseAccounts(accounts, accountSets) {
+    const warehouseSet = accountSets.find((s) => normalizeText(s.name) === "مخزن");
+    if (!warehouseSet) return accounts;
+    return accounts.filter(
+      (a) => a.account_set === warehouseSet.id || normalizeText(a.expand?.account_set?.name) === "مخزن"
+    );
+  }
+
+  function getAccountName(accountId, expandedAccount = null) {
+    if (!accountId) return "—";
+    if (expandedAccount?.name) return expandedAccount.name;
+    const found = state.allAccounts.find((a) => a.id === accountId);
+    return found ? found.name : "—";
+  }
+
+  function getWarehouseName(rec) {
+    return getAccountName(rec?.warehouse, rec?.expand?.warehouse);
+  }
+
+  function getSourceWarehouseName(rec) {
+    if (!rec?.source_warehouse) return "—";
+    return getAccountName(rec.source_warehouse, rec?.expand?.source_warehouse);
+  }
+
+  function getItemName(rec) {
+    if (!rec) return "—";
+    if (rec.expand?.item?.name) return rec.expand.item.name;
+    const found = state.items.find((i) => i.id === rec.item);
+    return found ? found.name : "—";
+  }
+
+  function getUnitName(rec) {
+    if (!rec) return "—";
+    if (rec.expand?.unit?.name) return rec.expand.unit.name;
+    const found = state.units.find((u) => u.id === rec.unit);
+    return found ? found.name : "—";
+  }
+
+  function getItemPreferredUnits(itemId) {
+    if (!itemId) return { linkedIds: new Set(), baseUnitId: "" };
+    const rels = state.itemUnitsRelations.filter(
+      (r) => r.item === itemId && r.is_active !== false && normalizeText(r.unit)
+    );
+    const linkedIds = new Set(rels.map((r) => r.unit));
+    const baseRel = rels.find((r) => Boolean(r.is_base));
+    return {
+      linkedIds,
+      baseUnitId: baseRel ? baseRel.unit : "",
+    };
+  }
+
+  function syncOptions() {
+    warehouseFilterOptions.length = 0;
+    warehouseSelectOptions.length = 0;
+    itemFilterOptions.length = 0;
+    itemSelectOptions.length = 0;
+    unitFilterOptions.length = 0;
+    unitSelectOptions.length = 0;
+
+    for (const wh of state.warehouseAccounts) {
+      warehouseFilterOptions.push({ value: wh.id, label: wh.name });
+      if (wh.is_active !== false) {
+        warehouseSelectOptions.push({ value: wh.id, label: wh.name });
+      }
+    }
+
+    for (const item of state.items) {
+      itemFilterOptions.push({ value: item.id, label: item.name });
+      if (item.is_active !== false) {
+        itemSelectOptions.push({ value: item.id, label: item.name });
+      }
+    }
+
+    for (const unit of state.units) {
+      unitFilterOptions.push({ value: unit.id, label: unit.name });
+      if (unit.is_active !== false) {
+        unitSelectOptions.push({ value: unit.id, label: unit.name });
+      }
+    }
+  }
+
+  function formatDateTime(value) {
+    if (!value) return "—";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return new Intl.DateTimeFormat("ar-EG", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(d);
+  }
+
+  async function loadData() {
+    const savedY = window.scrollY;
+    const isInitialLoad = state.records.length === 0;
+    state.loading = true;
+    state.error = null;
+
+    if (isInitialLoad) {
+      dataTable.setLoading(true);
+    }
+
+    try {
+      const [records, accounts, accountSets, items, units, relations] = await Promise.all([
+        reorderLevelsService.list(),
+        accountsService.list(),
+        accountsSetsService.list(),
+        itemsService.list(),
+        unitsService.list(),
+        itemUnitsRelationsService.list(),
+      ]);
+      state.records = records;
+      state.allAccounts = accounts;
+      state.accountSets = accountSets;
+      state.warehouseAccounts = resolveWarehouseAccounts(accounts, accountSets);
+      state.items = items;
+      state.units = units;
+      state.itemUnitsRelations = relations;
+      syncOptions();
+    } catch (err) {
+      state.error = err.message || "تعذر تحميل بيانات حدود الطلب.";
+    } finally {
+      state.loading = false;
+      render();
+      if (savedY > 0) {
+        window.scrollTo({ top: savedY, behavior: "instant" });
+      }
+    }
+  }
+
+  function renderAlertBadge(rec, { detailed = false } = {}) {
+    const status = computeStockAlertStatus(rec);
+    const badgeClass =
+      status.level === "critical"
+        ? "badge-alert-critical"
+        : status.level === "warning"
+          ? "badge-alert-warning"
+          : status.level === "ok"
+            ? "badge-alert-ok"
+            : "badge-inactive";
+
+    return el("span", { className: `badge ${badgeClass}`, title: status.label }, [
+      status.level !== "inactive" ? el("span", { className: "badge-alert-dot", "aria-hidden": "true" }) : null,
+      el("span", { text: detailed ? status.label : status.shortLabel }),
+    ]);
+  }
+
+  const reorderColumns = [
+    {
+      key: "warehouse",
+      label: "المخزن",
+      type: "enum",
+      required: true,
+      aliases: ["المخزن", "اسم المخزن", "الحساب", "warehouse"],
+      accessor: (rec) => getWarehouseName(rec),
+      filterValue: (rec) => rec.warehouse,
+      sortValue: (rec) => getWarehouseName(rec),
+      exportValue: (rec) => getWarehouseName(rec),
+      filterOptions: warehouseFilterOptions,
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      primary: true,
+      renderCell: (rec) =>
+        el("div", { className: "table-primary-cell" }, [
+          el("strong", { text: getWarehouseName(rec) }),
+          !rec.is_active ? el("span", { className: "badge badge-inactive-inline", text: "معطل" }) : null,
+        ]),
+    },
+    {
+      key: "warehouse_type",
+      label: "نوع المخزن",
+      type: "enum",
+      required: true,
+      aliases: ["نوع المخزن", "نوع التوريد", "طريقة التوريد", "warehouse_type", "type"],
+      filterOptions: WAREHOUSE_TYPES,
+      quickFilter: true,
+      quickFilterAllLabel: "كل أنواع المخازن",
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (rec) => {
+        const isTransfer = rec.warehouse_type === "سحب من مخزن آخر";
+        const sourceName = isTransfer && rec.source_warehouse ? getSourceWarehouseName(rec) : "";
+        return el("div", { className: "table-primary-cell" }, [
+          el("span", {
+            className: `item-badge-chip ${isTransfer ? "warehouse-type-pill--transfer" : "warehouse-type-pill--purchase"}`,
+            text: rec.warehouse_type || "—",
+            title: sourceName ? `يسحب من: ${sourceName}` : undefined,
+          }),
+          sourceName
+            ? el("span", {
+                className: "item-set-notes-text",
+                text: `← ${sourceName}`,
+              })
+            : null,
+        ]);
+      },
+    },
+    {
+      key: "item",
+      label: "الصنف",
+      type: "enum",
+      required: true,
+      aliases: ["الصنف", "اسم الصنف", "item"],
+      accessor: (rec) => getItemName(rec),
+      filterValue: (rec) => rec.item,
+      sortValue: (rec) => getItemName(rec),
+      exportValue: (rec) => getItemName(rec),
+      filterOptions: itemFilterOptions,
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (rec) => el("strong", { text: getItemName(rec) }),
+    },
+    {
+      key: "unit",
+      label: "الوحدة",
+      type: "enum",
+      required: true,
+      aliases: ["الوحدة", "وحدة القياس", "unit"],
+      accessor: (rec) => getUnitName(rec),
+      filterValue: (rec) => rec.unit,
+      sortValue: (rec) => getUnitName(rec),
+      exportValue: (rec) => getUnitName(rec),
+      filterOptions: unitFilterOptions,
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (rec) => el("span", { className: "item-type-pill", text: getUnitName(rec) }),
+    },
+    {
+      key: "current_stock",
+      label: "الرصيد الحالي",
+      type: "number",
+      required: false,
+      defaultValue: 0,
+      aliases: ["الرصيد", "الرصيد الحالي", "الكمية الحالية", "current_stock", "stock"],
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      renderCell: (rec) =>
+        el("span", {
+          className: "ltr-num item-weight-cell",
+          text: formatNumber(rec.current_stock ?? 0, 2),
+        }),
+    },
+    {
+      key: "reorder_point",
+      label: "حد الطلب",
+      type: "number",
+      required: true,
+      aliases: ["حد الطلب", "نقطة إعادة الطلب", "الحد", "reorder_point", "reorder"],
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      renderCell: (rec) =>
+        el("span", {
+          className: "ltr-num item-weight-cell",
+          text: formatNumber(rec.reorder_point ?? 0, 2),
+        }),
+    },
+    {
+      key: "safety_stock",
+      label: "حد الأمان الحرج",
+      type: "number",
+      required: false,
+      defaultValue: 0,
+      aliases: ["حد الأمان", "الحد الأدنى", "حد الأمان الحرج", "safety_stock", "min_limit"],
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      renderCell: (rec) => {
+        const val = Number(rec.safety_stock);
+        return Number.isFinite(val) && val > 0
+          ? el("span", { className: "ltr-num", text: formatNumber(val, 2) })
+          : el("span", { className: "item-set-notes-empty", text: "—" });
+      },
+    },
+    {
+      key: "max_stock",
+      label: "الحد الأقصى",
+      type: "number",
+      required: false,
+      defaultValue: 0,
+      hideInTable: true,
+      hideInCard: true,
+      aliases: ["الحد الأقصى", "max_stock", "max"],
+      sortable: true,
+      filterable: true,
+      searchable: false,
+    },
+    {
+      key: "source_warehouse",
+      label: "المخزن الممول",
+      type: "enum",
+      required: false,
+      hideInTable: true,
+      hideInCard: true,
+      aliases: ["المخزن الممول", "المخزن المصدر", "يسحب من", "source_warehouse"],
+      accessor: (rec) => (rec.source_warehouse ? getSourceWarehouseName(rec) : ""),
+      filterValue: (rec) => rec.source_warehouse || "",
+      sortValue: (rec) => getSourceWarehouseName(rec),
+      exportValue: (rec) => (rec.source_warehouse ? getSourceWarehouseName(rec) : ""),
+      filterOptions: warehouseFilterOptions,
+      sortable: true,
+      filterable: true,
+      searchable: true,
+    },
+    {
+      key: "alert_status",
+      label: "حالة التنبيه",
+      type: "enum",
+      required: false,
+      exportable: false,
+      hideInQuickEntry: true,
+      detailVisible: false,
+      quickFilter: true,
+      quickFilterAllLabel: "كل التنبيهات",
+      filterOptions: ALERT_STATUS_OPTIONS,
+      accessor: (rec) => computeStockAlertStatus(rec).label,
+      filterValue: (rec) => computeStockAlertStatus(rec).level,
+      sortValue: (rec) => {
+        const order = { critical: 0, warning: 1, ok: 2, inactive: 3 };
+        return order[computeStockAlertStatus(rec).level] ?? 9;
+      },
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      renderCell: (rec) => renderAlertBadge(rec),
+    },
+    {
+      key: "notes",
+      label: "الملاحظات",
+      type: "text",
+      aliases: ["ملاحظات", "الوصف", "ملاحظة", "notes", "note", "remarks"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      detailFullWidth: true,
+      renderCell: (rec) =>
+        rec.notes
+          ? el("span", { className: "item-set-notes-text", text: rec.notes })
+          : el("span", { className: "item-set-notes-empty", text: "—" }),
+    },
+    {
+      key: "is_active",
+      label: "الحالة",
+      type: "boolean",
+      aliases: ["نشط", "نشطة", "مفعل", "active", "is_active", "status", "enabled"],
+      defaultValue: true,
+      hideInTable: true,
+      hideInCard: true,
+      detailVisible: false,
+      quickFilter: true,
+      quickFilterAllLabel: "كل الحالات",
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      exportLabels: ["نشط", "معطل"],
+      filterOptions: [
+        { value: true, label: "النشطة فقط" },
+        { value: false, label: "المعطلة فقط" },
+      ],
+    },
+  ];
+
+  const excelColumns = reorderColumns.filter((c) => c.exportable !== false);
+
+  function openReorderFormModal(existingRecord = null, { duplicateFrom = null } = {}) {
+    const isEdit = Boolean(existingRecord);
+    const isDuplicate = Boolean(!isEdit && duplicateFrom);
+    const duplicateInfo = isDuplicate ? buildDuplicateDraft(duplicateFrom, reorderColumns) : null;
+    const initialData = isEdit ? existingRecord : isDuplicate ? duplicateInfo.draft : null;
+
+    let submitting = false;
+    let keepOpenAfterSave = false;
+    let unitTouchedManually = Boolean(initialData?.unit);
+
+    const errorBanner = el("div", { className: "form-error", hidden: true });
+    const noWarehousesWarning =
+      state.warehouseAccounts.length === 0
+        ? el("div", {
+            className: "bulk-info-banner",
+            text: "لا توجد حسابات مسجلة تحت فئة \"مخزن\" في دليل الحسابات بعد. أضف حساب مخزن من شاشة دليل الحسابات أولاً.",
+          })
+        : null;
+    const duplicateBanner = isDuplicate
+      ? el("div", {
+          className: "bulk-info-banner",
+          text: `نسخ حد الطلب للصنف "${getItemName(duplicateFrom)}": يمكنك اختيار مخزن آخر أو تعديل الحدود قبل الحفظ.`,
+        })
+      : null;
+
+    const availableWarehouses = state.warehouseAccounts.filter(
+      (w) => w.is_active !== false || w.id === initialData?.warehouse
+    );
+    const warehouseSelect = el(
+      "select",
+      { className: "select", required: true },
+      [
+        el("option", { value: "", text: "اختر المخزن..." }),
+        ...availableWarehouses.map((w) =>
+          el("option", {
+            value: w.id,
+            text: w.is_active === false ? `${w.name} (معطل)` : w.name,
+            selected: w.id === initialData?.warehouse,
+          })
+        ),
+      ]
+    );
+
+    const warehouseTypeSelect = el(
+      "select",
+      { className: "select", required: true },
+      [
+        el("option", { value: "", text: "اختر نوع المخزن..." }),
+        ...WAREHOUSE_TYPES.map((t) =>
+          el("option", {
+            value: t.value,
+            text: t.label,
+            selected: t.value === (initialData?.warehouse_type || "طلب شراء"),
+          })
+        ),
+      ]
+    );
+
+    const availableItems = state.items.filter(
+      (i) => i.is_active !== false || i.id === initialData?.item
+    );
+    const itemSelect = el(
+      "select",
+      { className: "select", required: true },
+      [
+        el("option", { value: "", text: "اختر الصنف..." }),
+        ...availableItems.map((i) =>
+          el("option", {
+            value: i.id,
+            text: i.is_active === false ? `${i.name} (معطل)` : i.name,
+            selected: i.id === initialData?.item,
+          })
+        ),
+      ]
+    );
+
+    const unitSelect = el("select", { className: "select", required: true });
+
+    function populateUnitOptions(selectedItemId, preferredUnitId = "") {
+      const currentVal = preferredUnitId || unitSelect.value;
+      const { linkedIds, baseUnitId } = getItemPreferredUnits(selectedItemId);
+      const availableUnits = state.units.filter(
+        (u) => u.is_active !== false || u.id === currentVal
+      );
+
+      unitSelect.replaceChildren(el("option", { value: "", text: "اختر الوحدة..." }));
+
+      const linkedUnits = availableUnits.filter((u) => linkedIds.has(u.id));
+      const otherUnits = availableUnits.filter((u) => !linkedIds.has(u.id));
+
+      const targetUnitId = currentVal || (!unitTouchedManually && baseUnitId ? baseUnitId : "");
+
+      if (linkedUnits.length > 0) {
+        const linkedGroup = el(
+          "optgroup",
+          { label: "وحدات الصنف المعرفة" },
+          linkedUnits.map((u) =>
+            el("option", {
+              value: u.id,
+              text: `${u.name}${u.id === baseUnitId ? " (الأساسية)" : ""}${u.is_active === false ? " - معطلة" : ""}`,
+              selected: u.id === targetUnitId,
+            })
+          )
+        );
+        unitSelect.appendChild(linkedGroup);
+      }
+
+      if (otherUnits.length > 0) {
+        const targetContainer =
+          linkedUnits.length > 0
+            ? el("optgroup", { label: "وحدات قياس أخرى" })
+            : unitSelect;
+        for (const u of otherUnits) {
+          targetContainer.appendChild(
+            el("option", {
+              value: u.id,
+              text: u.is_active === false ? `${u.name} (معطلة)` : u.name,
+              selected: u.id === targetUnitId,
+            })
+          );
+        }
+        if (targetContainer !== unitSelect) {
+          unitSelect.appendChild(targetContainer);
+        }
+      }
+
+      if (targetUnitId) {
+        unitSelect.value = targetUnitId;
+      }
+    }
+
+    populateUnitOptions(initialData?.item || "", initialData?.unit || "");
+
+    unitSelect.addEventListener("change", () => {
+      unitTouchedManually = Boolean(unitSelect.value);
+    });
+
+    itemSelect.addEventListener("change", () => {
+      const prevVal = unitTouchedManually ? unitSelect.value : "";
+      populateUnitOptions(itemSelect.value, prevVal);
+    });
+
+    const sourceWarehouseSelect = el("select", { className: "select" });
+
+    function populateSourceWarehouses(selectedWarehouseId, selectedSourceId = "") {
+      const currentVal = selectedSourceId || sourceWarehouseSelect.value;
+      const options = state.warehouseAccounts.filter(
+        (w) =>
+          w.id !== selectedWarehouseId &&
+          (w.is_active !== false || w.id === currentVal)
+      );
+      sourceWarehouseSelect.replaceChildren(
+        el("option", { value: "", text: "المخزن الممول (اختياري)..." }),
+        ...options.map((w) =>
+          el("option", {
+            value: w.id,
+            text: w.is_active === false ? `${w.name} (معطل)` : w.name,
+            selected: w.id === currentVal,
+          })
+        )
+      );
+    }
+
+    populateSourceWarehouses(initialData?.warehouse || "", initialData?.source_warehouse || "");
+
+    const sourceWarehouseField = el("div", { className: "form-field" }, [
+      el("label", { className: "form-label", text: "المخزن الممول (المصدر)" }),
+      sourceWarehouseSelect,
+      el("span", { className: "form-help", text: "المخزن الذي يتم السحب منه عند الوصول لحد الطلب" }),
+    ]);
+
+    function syncSourceWarehouseVisibility() {
+      const isTransfer = warehouseTypeSelect.value === "سحب من مخزن آخر";
+      sourceWarehouseField.hidden = !isTransfer;
+      if (!isTransfer) {
+        sourceWarehouseSelect.value = "";
+      }
+    }
+
+    warehouseSelect.addEventListener("change", () => {
+      populateSourceWarehouses(warehouseSelect.value);
+    });
+    warehouseTypeSelect.addEventListener("change", syncSourceWarehouseVisibility);
+    syncSourceWarehouseVisibility();
+
+    const reorderPointInput = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "مثال: 50",
+      value:
+        initialData?.reorder_point !== undefined && initialData?.reorder_point !== null
+          ? String(initialData.reorder_point)
+          : "",
+      required: true,
+    });
+
+    const safetyStockInput = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "مثال: 20 (اختياري — للتنبيه الأحمر)",
+      value:
+        initialData?.safety_stock !== undefined && initialData?.safety_stock !== null
+          ? String(initialData.safety_stock)
+          : "",
+    });
+
+    const currentStockInput = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "مثال: 100 (افتراضي 0)",
+      value:
+        initialData?.current_stock !== undefined && initialData?.current_stock !== null
+          ? String(initialData.current_stock)
+          : "",
+    });
+
+    const maxStockInput = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "مثال: 250 (اختياري)",
+      value:
+        initialData?.max_stock !== undefined && initialData?.max_stock !== null
+          ? String(initialData.max_stock)
+          : "",
+    });
+
+    const notesInput = el("textarea", {
+      className: "textarea",
+      rows: 2,
+      maxLength: 500,
+      placeholder: "ملاحظات تكميلية حول سياسة التوريد أو التنبيه",
+    });
+    notesInput.value = initialData?.notes || "";
+
+    const submitLabel = isEdit
+      ? "حفظ التعديلات"
+      : isDuplicate
+        ? "حفظ النسخة الجديدة"
+        : "إضافة حد طلب";
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      text: submitLabel,
+    });
+    setTooltip(saveBtn, submitLabel, "Ctrl+Enter");
+
+    const saveAndAnotherBtn = !isEdit
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary",
+          text: "حفظ وإضافة آخر",
+        })
+      : null;
+    if (saveAndAnotherBtn) {
+      setTooltip(saveAndAnotherBtn, "حفظ حد الطلب والبدء فوراً في إضافة حد آخر", "Ctrl+Shift+Enter");
+    }
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary",
+      text: "إلغاء",
+      onClick: () => close(),
+    });
+    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
+
+    const form = el(
+      "form",
+      {
+        className: "form-grid",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          if (submitting) return;
+
+          const payload = {
+            warehouse: warehouseSelect.value,
+            warehouse_type: warehouseTypeSelect.value,
+            item: itemSelect.value,
+            unit: unitSelect.value,
+            reorder_point: reorderPointInput.value,
+            safety_stock: safetyStockInput.value,
+            current_stock: currentStockInput.value,
+            max_stock: maxStockInput.value,
+            source_warehouse: sourceWarehouseSelect.value,
+            is_active: isEdit ? Boolean(existingRecord.is_active) : true,
+            notes: notesInput.value,
+          };
+
+          const validationError = validateReorderLevelPayload(
+            payload,
+            state.records,
+            existingRecord?.id || null
+          );
+          if (validationError) {
+            errorBanner.textContent = validationError;
+            errorBanner.hidden = false;
+            return;
+          }
+
+          errorBanner.hidden = true;
+          submitting = true;
+          saveBtn.disabled = true;
+          if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = true;
+          saveBtn.textContent = "جاري الحفظ...";
+
+          try {
+            if (isEdit) {
+              await reorderLevelsService.update(existingRecord.id, payload);
+              showToast("تم تحديث حد الطلب بنجاح.", "success");
+              close();
+            } else {
+              await reorderLevelsService.create(payload);
+              showToast(
+                isDuplicate ? "تم إنشاء نسخة جديدة من حد الطلب بنجاح." : "تمت إضافة حد الطلب بنجاح.",
+                "success"
+              );
+              if (keepOpenAfterSave) {
+                keepOpenAfterSave = false;
+                submitting = false;
+                saveBtn.disabled = false;
+                if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
+                saveBtn.textContent = submitLabel;
+                itemSelect.value = "";
+                unitTouchedManually = false;
+                populateUnitOptions("", "");
+                reorderPointInput.value = "";
+                safetyStockInput.value = "";
+                currentStockInput.value = "";
+                maxStockInput.value = "";
+                itemSelect.focus({ preventScroll: true });
+                await loadData();
+                return;
+              }
+              close();
+            }
+            await loadData();
+          } catch (err) {
+            keepOpenAfterSave = false;
+            errorBanner.textContent = err.message || "تعذر حفظ حد الطلب.";
+            errorBanner.hidden = false;
+            submitting = false;
+            saveBtn.disabled = false;
+            if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
+            saveBtn.textContent = submitLabel;
+          }
+        },
+      },
+      [
+        noWarehousesWarning ? el("div", { className: "form-field form-field--full" }, [noWarehousesWarning]) : null,
+        duplicateBanner ? el("div", { className: "form-field form-field--full" }, [duplicateBanner]) : null,
+        el("div", { className: "form-field form-field--full" }, [errorBanner]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "المخزن",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          warehouseSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "نوع المخزن",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          warehouseTypeSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "الصنف",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          itemSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "الوحدة",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          unitSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "حد الطلب (التنبيه الأصفر)",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          reorderPointInput,
+        ]),
+        sourceWarehouseField,
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "حد الأمان الحرج (التنبيه الأحمر)" }),
+          safetyStockInput,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "الرصيد الحالي" }),
+          currentStockInput,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "الحد الأقصى للمخزون" }),
+          maxStockInput,
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "ملاحظات" }),
+          notesInput,
+        ]),
+      ]
+    );
+
+    saveBtn.addEventListener("click", () => {
+      keepOpenAfterSave = false;
+      form.requestSubmit();
+    });
+    if (saveAndAnotherBtn) {
+      saveAndAnotherBtn.addEventListener("click", () => {
+        keepOpenAfterSave = true;
+        form.requestSubmit();
+      });
+    }
+
+    form.addEventListener("keydown", (e) => {
+      if (!isEdit && matchesShortcutEvent(e, "Ctrl+Shift+Enter")) {
+        e.preventDefault();
+        keepOpenAfterSave = true;
+        form.requestSubmit();
+      }
+    });
+
+    const close = openModal({
+      title: isEdit
+        ? `تعديل حد الطلب: ${getWarehouseName(existingRecord)} — ${getItemName(existingRecord)}`
+        : isDuplicate
+          ? `نسخ حد الطلب: ${getItemName(duplicateFrom)}`
+          : "إضافة حد طلب جديد",
+      body: [form],
+      footer: [cancelBtn, saveAndAnotherBtn, saveBtn],
+    });
+
+    warehouseSelect.focus({ preventScroll: true });
+  }
+
+  async function handleToggleActive(rec) {
+    try {
+      await reorderLevelsService.toggleActive(rec);
+      showToast(
+        rec.is_active
+          ? `تم تعطيل حد الطلب للصنف "${getItemName(rec)}".`
+          : `تم تفعيل حد الطلب للصنف "${getItemName(rec)}".`,
+        "success"
+      );
+      await loadData();
+    } catch (err) {
+      showToast(err.message || "تعذر تغيير حالة حد الطلب.", "error");
+    }
+  }
+
+  async function handleDeleteRecord(rec) {
+    const confirmed = await confirmDialog({
+      title: "تأكيد حذف حد الطلب",
+      message: `هل أنت متأكد من حذف حد الطلب للصنف "${getItemName(rec)}" في "${getWarehouseName(rec)}" نهائياً؟`,
+      confirmText: "نعم، احذف السجل",
+      cancelText: "تراجع",
+      danger: true,
+    });
+
+    if (!confirmed) return;
+
+    try {
+      await reorderLevelsService.remove(rec.id);
+      showToast("تم حذف حد الطلب بنجاح.", "success");
+      await loadData();
+    } catch (err) {
+      showToast(err.message || "تعذر حذف حد الطلب.", "error");
+    }
+  }
+
+  function renderKpis() {
+    const total = state.records.length;
+    const activeRecords = state.records.filter((r) => r.is_active !== false);
+    const activeTotal = activeRecords.length;
+
+    let okCount = 0;
+    let warningCount = 0;
+    let criticalCount = 0;
+
+    for (const rec of activeRecords) {
+      const { level } = computeStockAlertStatus(rec);
+      if (level === "critical") criticalCount += 1;
+      else if (level === "warning") warningCount += 1;
+      else if (level === "ok") okCount += 1;
+    }
+
+    const okPercent = activeTotal > 0 ? (okCount / activeTotal) * 100 : 0;
+    const warningPercent = activeTotal > 0 ? (warningCount / activeTotal) * 100 : 0;
+    const criticalPercent = activeTotal > 0 ? (criticalCount / activeTotal) * 100 : 0;
+
+    return renderKpiGrid(
+      [
+        {
+          label: "إجمالي حدود الطلب",
+          value: formatNumber(total, 0),
+          hint: `${formatNumber(state.warehouseAccounts.length, 0)} مخزن مسجل في دليل الحسابات`,
+          icon: "warehouse",
+          tone: "teal",
+          title: "اضغط لإلغاء الفلاتر وعرض جميع السجلات",
+          onClick: () => dataTable.clearAllFilters(),
+        },
+        {
+          label: "مستوى آمن (أخضر)",
+          value: formatNumber(okCount, 0),
+          hint: "أصناف رصيدها أعلى من حد الطلب المعين",
+          icon: "checkCircle",
+          tone: "green",
+          percent: okPercent,
+          title: "اضغط لتصفية الجدول وعرض الأصناف الآمنة فقط",
+          onClick: () => {
+            dataTable.setColumnFilter("alert_status", {
+              operator: "in",
+              values: ["ok"],
+            });
+          },
+        },
+        {
+          label: "تنبيهات حد الطلب (أصفر)",
+          value: formatNumber(warningCount, 0),
+          hint: warningCount > 0 ? "أصناف وصلت أو قلت عن حد الطلب وتحتاج توريداً" : "لا توجد تنبيهات صفراء حالياً",
+          icon: "alert",
+          tone: "amber",
+          percent: warningPercent,
+          title: "اضغط لتصفية الجدول وعرض التنبيهات الصفراء فقط",
+          onClick: () => {
+            dataTable.setColumnFilter("alert_status", {
+              operator: "in",
+              values: ["warning"],
+            });
+          },
+        },
+        {
+          label: "حالات حرجة / نفاد (أحمر)",
+          value: formatNumber(criticalCount, 0),
+          hint: criticalCount > 0 ? "أصناف دون حد الأمان الحرج أو منعدمة الرصيد" : "لا توجد حالات حرجة حالياً",
+          icon: "alert",
+          tone: "danger",
+          percent: criticalPercent,
+          title: "اضغط لتصفية الجدول وعرض الحالات الحرجة الحمراء فقط",
+          onClick: () => {
+            dataTable.setColumnFilter("alert_status", {
+              operator: "in",
+              values: ["critical"],
+            });
+          },
+        },
+      ],
+      { ariaLabel: "ملخص تنبيهات حدود الطلب" }
+    );
+  }
+
+  const dataTable = createDataTable({
+    id: "reorder-levels",
+    title: "حدود الطلب للمخازن",
+    icon: "alert",
+    itemLabel: "حد طلب",
+    searchPlaceholder: "ابحث باسم المخزن أو الصنف أو نوع المخزن... (اضغط /)",
+    searchInputId: "reorder-levels-search-input",
+    defaultSort: { key: "alert_status", direction: "asc" },
+    columns: reorderColumns,
+    isRowInactive: (rec) => !rec.is_active,
+    getRowClassName: (rec) => {
+      const { level } = computeStockAlertStatus(rec);
+      if (level === "critical") return "row-alert-critical";
+      if (level === "warning") return "row-alert-warning";
+      return "";
+    },
+    detailTitle: (rec) => `${getItemName(rec)} — ${getWarehouseName(rec)}`,
+    detailFields: (rec) => {
+      const status = computeStockAlertStatus(rec);
+      return [
+        { label: "المخزن", value: el("strong", { text: getWarehouseName(rec) }) },
+        { label: "نوع المخزن", value: rec.warehouse_type || "—" },
+        {
+          label: "المخزن الممول",
+          value: rec.warehouse_type === "سحب من مخزن آخر" ? getSourceWarehouseName(rec) : "غير منطبق (طلب شراء)",
+        },
+        { label: "الصنف", value: el("strong", { text: getItemName(rec) }) },
+        { label: "الوحدة", value: getUnitName(rec) },
+        { label: "حالة التنبيه", value: renderAlertBadge(rec, { detailed: true }) },
+        { label: "الرصيد الحالي", value: el("span", { className: "ltr-num", text: formatNumber(rec.current_stock ?? 0, 2) }) },
+        { label: "حد الطلب (الأصفر)", value: el("span", { className: "ltr-num", text: formatNumber(rec.reorder_point ?? 0, 2) }) },
+        { label: "حد الأمان الحرج (الأحمر)", value: el("span", { className: "ltr-num", text: formatNumber(rec.safety_stock ?? 0, 2) }) },
+        { label: "الحد الأقصى للمخزون", value: rec.max_stock > 0 ? el("span", { className: "ltr-num", text: formatNumber(rec.max_stock, 2) }) : "غير محدد" },
+        {
+          label: "الإجراء والكمية المقترحة",
+          value:
+            status.suggestedQty > 0
+              ? `${status.actionLabel}: ${formatNumber(status.suggestedQty, 2)} ${getUnitName(rec)}`
+              : "لا يوجد عجز عن حد الطلب",
+        },
+        { label: "الملاحظات", value: rec.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
+        { label: "تاريخ الإضافة", value: formatDateTime(rec.created) },
+        { label: "آخر تحديث", value: formatDateTime(rec.updated) },
+      ];
+    },
+    getRowActions: (rec) => [
+      {
+        id: "edit",
+        label: "تعديل حد الطلب",
+        icon: "edit",
+        onSelect: () => openReorderFormModal(rec),
+      },
+      {
+        id: "duplicate",
+        label: "نسخ إلى مخزن/صنف آخر",
+        icon: "copy",
+        onSelect: () => openReorderFormModal(null, { duplicateFrom: rec }),
+      },
+      {
+        id: "toggle",
+        label: rec.is_active ? "تعطيل الحد" : "تفعيل الحد",
+        icon: "power",
+        onSelect: () => handleToggleActive(rec),
+      },
+      {
+        id: "delete",
+        label: "حذف السجل",
+        icon: "trash",
+        danger: true,
+        dividerBefore: true,
+        onSelect: () => handleDeleteRecord(rec),
+      },
+    ],
+    renderCard: (rec, { actionMenuButton, cardCheckbox, isInactive, isSelected }) => {
+      const status = computeStockAlertStatus(rec);
+      const alertCardClass =
+        status.level === "critical"
+          ? "data-card--alert-critical"
+          : status.level === "warning"
+            ? "data-card--alert-warning"
+            : status.level === "ok"
+              ? "data-card--alert-ok"
+              : "";
+
+      const maxRef = rec.max_stock > 0 ? rec.max_stock : Math.max(rec.reorder_point * 2, rec.current_stock || 1, 1);
+      const fillPercent = Math.max(0, Math.min(100, Math.round(((rec.current_stock ?? 0) / maxRef) * 100)));
+
+      return el(
+        "article",
+        {
+          className: `data-card ${alertCardClass} ${isInactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
+          title: isInactive ? "حد طلب معطل — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
+        },
+        [
+          el("div", { className: "data-card-head" }, [
+            el("div", { className: "data-card-head-main" }, [
+              cardCheckbox,
+              el("div", { className: "data-card-title-block" }, [
+                el("div", { className: "data-card-title-row" }, [
+                  el("strong", { className: "data-card-title", text: getItemName(rec) }),
+                ]),
+                el("div", { className: "item-set-notes-text", text: getWarehouseName(rec) }),
+              ]),
+            ]),
+            el("div", { className: "data-card-menu" }, [actionMenuButton]),
+          ]),
+          el("div", { className: "data-card-body" }, [
+            el("div", { className: "item-card-meta" }, [
+              renderAlertBadge(rec),
+              el("span", {
+                className: `item-badge-chip ${rec.warehouse_type === "سحب من مخزن آخر" ? "warehouse-type-pill--transfer" : "warehouse-type-pill--purchase"}`,
+                text: rec.warehouse_type || "—",
+              }),
+              el("span", { className: "item-type-pill", text: getUnitName(rec) }),
+            ]),
+            el("div", { className: "item-card-meta" }, [
+              el("span", { className: "item-weight-pill" }, [
+                el("span", { text: "الرصيد: " }),
+                el("strong", { className: "ltr-num", text: formatNumber(rec.current_stock ?? 0, 2) }),
+              ]),
+              el("span", { className: "item-weight-pill" }, [
+                el("span", { text: "حد الطلب: " }),
+                el("strong", { className: "ltr-num", text: formatNumber(rec.reorder_point ?? 0, 2) }),
+              ]),
+              rec.safety_stock > 0
+                ? el("span", { className: "item-weight-pill" }, [
+                    el("span", { text: "الأمان: " }),
+                    el("strong", { className: "ltr-num", text: formatNumber(rec.safety_stock, 2) }),
+                  ])
+                : null,
+            ]),
+            !isInactive
+              ? el("div", { className: "stock-level-bar-wrap" }, [
+                  el("div", { className: "stock-level-bar-track", "aria-hidden": "true" }, [
+                    el("div", {
+                      className: `stock-level-bar-fill stock-level-bar-fill--${status.level}`,
+                      style: `width: ${fillPercent}%;`,
+                    }),
+                  ]),
+                ])
+              : null,
+            rec.notes
+              ? el("p", { className: "item-set-notes", text: rec.notes })
+              : el("p", { className: "item-set-notes item-set-notes--empty", text: "لا توجد ملاحظات مسجلة" }),
+          ]),
+          el("div", { className: "data-card-footer" }, [
+            el("span", {
+              className: `card-status-pill ${isInactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
+            }, [
+              el("span", { className: "card-status-dot", "aria-hidden": "true" }),
+              el("span", { text: isInactive ? "معطل" : status.suggestedQty > 0 ? `${status.actionLabel}: ${formatNumber(status.suggestedQty, 2)}` : "نشط" }),
+            ]),
+            el("span", { className: "data-card-details-hint" }, [
+              el("span", { text: "التفاصيل" }),
+              createIcon("chevronLeft", { size: 13 }),
+            ]),
+          ]),
+        ]
+      );
+    },
+    selectable: true,
+    pagination: {
+      enabled: true,
+      pageSize: 10,
+      pageSizeOptions: [10, 25, 50, 100],
+    },
+    bulkEdit: {
+      fields: [
+        { key: "warehouse_type", label: "نوع المخزن", type: "enum", options: WAREHOUSE_TYPES },
+        { key: "unit", label: "الوحدة", type: "enum", options: unitSelectOptions },
+        { key: "reorder_point", label: "حد الطلب", type: "number" },
+        { key: "safety_stock", label: "حد الأمان الحرج", type: "number" },
+        { key: "current_stock", label: "الرصيد الحالي", type: "number" },
+        { key: "max_stock", label: "الحد الأقصى", type: "number" },
+        { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
+        {
+          key: "is_active",
+          label: "حالة التفعيل",
+          type: "boolean",
+          checkboxLabel: "حد الطلب نشط ومفعّل للتنبيهات",
+        },
+      ],
+      validate: (patch, selectedRows) => {
+        if (selectedRows.length === 1) {
+          const target = selectedRows[0];
+          return validateReorderLevelPayload({ ...target, ...patch }, state.records, target.id);
+        }
+        for (const numKey of ["reorder_point", "safety_stock", "current_stock", "max_stock"]) {
+          if (numKey in patch) {
+            const val = parseOptionalThresholdNumber(patch[numKey]);
+            if (val !== null && (Number.isNaN(val) || val < 0)) {
+              return "القيم الرقمية يجب أن تكون موجبة أو صفراً.";
+            }
+          }
+        }
+        if ("reorder_point" in patch) {
+          const rp = parseThresholdNumber(patch.reorder_point);
+          if (Number.isNaN(rp) || rp < 0) return "حد الطلب يجب أن يكون رقماً موجباً أو صفراً.";
+        }
+        if ("notes" in patch && normalizeText(patch.notes).length > 500) {
+          return "الملاحظات يجب ألا تتجاوز 500 حرف.";
+        }
+        return null;
+      },
+      onSave: async ({ selectedRows, patch }) => {
+        let updated = 0;
+        let failed = 0;
+        for (const rec of selectedRows) {
+          try {
+            await reorderLevelsService.update(rec.id, {
+              warehouse: rec.warehouse,
+              warehouse_type: "warehouse_type" in patch ? patch.warehouse_type : rec.warehouse_type,
+              item: rec.item,
+              unit: "unit" in patch ? patch.unit : rec.unit,
+              reorder_point: "reorder_point" in patch ? patch.reorder_point : rec.reorder_point,
+              safety_stock: "safety_stock" in patch ? patch.safety_stock : rec.safety_stock,
+              current_stock: "current_stock" in patch ? patch.current_stock : rec.current_stock,
+              max_stock: "max_stock" in patch ? patch.max_stock : rec.max_stock,
+              source_warehouse: rec.source_warehouse || "",
+              is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(rec.is_active),
+              notes: "notes" in patch ? patch.notes : rec.notes || "",
+            });
+            updated++;
+          } catch (_) {
+            failed++;
+          }
+        }
+        await loadData();
+        if (failed > 0 && updated === 0) {
+          throw new Error("تعذر تحديث السجلات المحددة.");
+        }
+        showToast(
+          failed > 0
+            ? `تم تحديث ${formatNumber(updated, 0)} سجل وفشل ${formatNumber(failed, 0)}.`
+            : `تم تحديث ${formatNumber(updated, 0)} سجل بنجاح.`,
+          failed > 0 ? "warning" : "success"
+        );
+      },
+    },
+    onBulkDelete: async (selectedRows) => {
+      let deleted = 0;
+      let failed = 0;
+      for (const rec of selectedRows) {
+        try {
+          await reorderLevelsService.remove(rec.id);
+          deleted++;
+        } catch (_) {
+          failed++;
+        }
+      }
+      await loadData();
+      showToast(
+        failed > 0
+          ? `تم حذف ${formatNumber(deleted, 0)} سجل وتعذر حذف ${formatNumber(failed, 0)}.`
+          : `تم حذف ${formatNumber(deleted, 0)} سجل بنجاح.`,
+        failed > 0 && deleted === 0 ? "error" : "success"
+      );
+    },
+    excel: {
+      filePrefix: "reorder-levels",
+      sheetName: "حدود الطلب للمخازن",
+      importTitle: "استيراد حدود الطلب من Excel",
+      columns: excelColumns,
+      templateRows: [
+        {
+          warehouse: state.warehouseAccounts[0]?.id || "",
+          warehouse_type: "طلب شراء",
+          item: state.items[0]?.id || "",
+          unit: state.units[0]?.id || "",
+          current_stock: 120,
+          reorder_point: 50,
+          safety_stock: 20,
+          max_stock: 250,
+          source_warehouse: "",
+          notes: "مثال لمخزن يطلب بالشراء",
+          is_active: true,
+        },
+        {
+          warehouse: state.warehouseAccounts[1]?.id || state.warehouseAccounts[0]?.id || "",
+          warehouse_type: "سحب من مخزن آخر",
+          item: state.items[1]?.id || state.items[0]?.id || "",
+          unit: state.units[0]?.id || "",
+          current_stock: 10,
+          reorder_point: 15,
+          safety_stock: 5,
+          max_stock: 40,
+          source_warehouse: state.warehouseAccounts[0]?.id || "",
+          notes: "مثال لمخزن فرعي يسحب من المخزن الرئيسي",
+          is_active: true,
+        },
+      ],
+      findExisting: (record, list) => {
+        const wh = normalizeText(record.warehouse);
+        const itm = normalizeText(record.item);
+        return list.find(
+          (r) => wh && itm && normalizeText(r.warehouse) === wh && normalizeText(r.item) === itm
+        );
+      },
+      validateRecord: (record, list, editingId) => validateReorderLevelPayload(record, list, editingId),
+      onCreateRow: (record) => reorderLevelsService.create(record),
+      onUpdateRow: (id, record) => reorderLevelsService.update(id, record),
+      onImportComplete: () => loadData(),
+    },
+    quickEntry: {
+      gridTitle: "إدخال سريع متعدد — حدود الطلب",
+      fields: [
+        {
+          key: "warehouse",
+          label: "المخزن",
+          type: "enum",
+          required: true,
+          options: warehouseSelectOptions,
+          placeholder: "اختر المخزن...",
+          carryOver: true,
+        },
+        {
+          key: "warehouse_type",
+          label: "نوع المخزن",
+          type: "enum",
+          required: true,
+          options: WAREHOUSE_TYPES,
+          defaultValue: "طلب شراء",
+          placeholder: "اختر النوع...",
+          carryOver: true,
+        },
+        {
+          key: "item",
+          label: "الصنف",
+          type: "enum",
+          required: true,
+          options: itemSelectOptions,
+          placeholder: "اختر الصنف...",
+          carryOver: false,
+        },
+        {
+          key: "unit",
+          label: "الوحدة",
+          type: "enum",
+          required: true,
+          options: unitSelectOptions,
+          placeholder: "اختر الوحدة...",
+          carryOver: true,
+        },
+        {
+          key: "reorder_point",
+          label: "حد الطلب",
+          type: "number",
+          required: true,
+          placeholder: "50",
+        },
+        {
+          key: "safety_stock",
+          label: "حد الأمان",
+          type: "number",
+          required: false,
+          placeholder: "20",
+        },
+        {
+          key: "current_stock",
+          label: "الرصيد الحالي",
+          type: "number",
+          required: false,
+          placeholder: "100",
+        },
+        {
+          key: "notes",
+          label: "الملاحظات",
+          type: "text",
+          maxLength: 500,
+          placeholder: "ملاحظات اختيارية",
+          carryOver: true,
+        },
+      ],
+      validate: (record, allRows) => validateReorderLevelPayload(record, allRows, null),
+      onCreateRow: (record) => reorderLevelsService.create(record),
+      onComplete: () => loadData(),
+    },
+    primaryAction: {
+      label: "إضافة حد طلب",
+      icon: "plus",
+      onClick: () => openReorderFormModal(null),
+    },
+    onRefresh: () => loadData(),
+    emptyTitle: "لا توجد حدود طلب مسجلة حتى الآن. ابدأ بتحديد حد الطلب لأول صنف في المخزن.",
+    emptyFilteredTitle: "لا توجد سجلات مطابقة لخيارات البحث أو التصفية الحالية.",
+    emptyActionLabel: "إضافة أول حد طلب",
+    onCreateEmpty: () => openReorderFormModal(null),
+    onRetry: () => loadData(),
+  });
+
+  const kpiSlot = el("div");
+  const tableSlot = el("div");
+  let slotsMounted = false;
+
+  function ensureSlots() {
+    if (slotsMounted) return;
+    tableSlot.replaceChildren(dataTable.element);
+    container.replaceChildren(kpiSlot, tableSlot);
+    slotsMounted = true;
+  }
+
+  function preserveScroll(fn) {
+    const prevY = window.scrollY;
+    fn();
+    if (window.scrollY !== prevY) {
+      window.scrollTo({ top: prevY, behavior: "instant" });
+    }
+  }
+
+  function render() {
+    ensureSlots();
+    preserveScroll(() => {
+      kpiSlot.replaceChildren(renderKpis());
+      dataTable.setData(state.records, {
+        loading: state.loading,
+        error: state.error,
+      });
+    });
+  }
+
+  return {
+    mount() {
+      ensureSlots();
+      loadData();
+    },
+    destroy() {
+      dataTable.destroy();
+    },
+  };
+}
