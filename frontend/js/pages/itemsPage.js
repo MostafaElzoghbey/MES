@@ -43,6 +43,12 @@ export function createItemsPage(container) {
     return found ? found.name : "—";
   }
 
+  function formatWeightValue(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return "—";
+    return formatNumber(num, 3);
+  }
+
   function syncItemSetOptions() {
     itemSetFilterOptions.length = 0;
     itemSetSelectOptions.length = 0;
@@ -131,7 +137,7 @@ export function createItemsPage(container) {
       key: "item_set",
       label: "فئة الصنف",
       type: "enum",
-      required: true,
+      required: false,
       aliases: ["الفئة", "فئة الصنف", "التصنيف", "item_set", "category", "set"],
       accessor: (item) => getItemSetName(item),
       filterValue: (item) => item.item_set,
@@ -167,16 +173,18 @@ export function createItemsPage(container) {
       key: "net_weight",
       label: "الوزن الصافي",
       type: "number",
-      required: true,
+      required: false,
       aliases: ["الوزن", "الوزن الصافي", "net_weight", "weight"],
       sortable: true,
       filterable: true,
       searchable: false,
-      renderCell: (item) =>
-        el("span", {
-          className: "ltr-num item-weight-cell",
-          text: formatNumber(item.net_weight ?? 0, 3),
-        }),
+      renderCell: (item) => {
+        const weightText = formatWeightValue(item.net_weight);
+        return el("span", {
+          className: weightText === "—" ? "item-set-notes-empty" : "ltr-num item-weight-cell",
+          text: weightText,
+        });
+      },
     },
     {
       key: "notes",
@@ -255,9 +263,9 @@ export function createItemsPage(container) {
     );
     const itemSetSelect = el(
       "select",
-      { className: "select", required: true },
+      { className: "select" },
       [
-        el("option", { value: "", text: "اختر فئة الصنف..." }),
+        el("option", { value: "", text: "بدون فئة (اختياري)..." }),
         ...availableSets.map((s) =>
           el("option", {
             value: s.id,
@@ -291,9 +299,13 @@ export function createItemsPage(container) {
       type: "number",
       step: "any",
       min: "0",
-      placeholder: "مثال: 1.000",
-      value: initialData?.net_weight !== undefined && initialData?.net_weight !== null ? String(initialData.net_weight) : "",
-      required: true,
+      placeholder: "اختياري — مثال: 1.000",
+      value:
+        initialData?.net_weight !== undefined &&
+        initialData?.net_weight !== null &&
+        Number(initialData.net_weight) > 0
+          ? String(initialData.net_weight)
+          : "",
     });
 
     const notesInput = el("textarea", {
@@ -414,10 +426,7 @@ export function createItemsPage(container) {
           : null,
       ]),
       el("div", { className: "form-field" }, [
-        el("label", { className: "form-label" }, [
-          "فئة الصنف",
-          el("span", { className: "form-required", text: "*" }),
-        ]),
+        el("label", { className: "form-label", text: "فئة الصنف (اختياري)" }),
         itemSetSelect,
       ]),
       el("div", { className: "form-field" }, [
@@ -425,10 +434,7 @@ export function createItemsPage(container) {
         itemFamilySelect,
       ]),
       el("div", { className: "form-field" }, [
-        el("label", { className: "form-label" }, [
-          "الوزن الصافي",
-          el("span", { className: "form-required", text: "*" }),
-        ]),
+        el("label", { className: "form-label", text: "الوزن الصافي (اختياري)" }),
         netWeightInput,
       ]),
       el("div", { className: "form-field form-field--full" }, [
@@ -558,7 +564,13 @@ export function createItemsPage(container) {
       { label: "اسم الصنف", value: el("strong", { text: item.name }) },
       { label: "فئة الصنف", value: getItemSetName(item) },
       { label: "عائلة الصنف", value: getItemFamilyName(item) },
-      { label: "الوزن الصافي", value: el("span", { className: "ltr-num", text: formatNumber(item.net_weight ?? 0, 3) }) },
+      {
+        label: "الوزن الصافي",
+        value:
+          formatWeightValue(item.net_weight) === "—"
+            ? "غير محدد"
+            : el("span", { className: "ltr-num", text: formatWeightValue(item.net_weight) }),
+      },
       { label: "الملاحظات", value: item.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(item.created) },
       { label: "آخر تحديث", value: formatDateTime(item.updated) },
@@ -615,7 +627,10 @@ export function createItemsPage(container) {
               : null,
             el("span", { className: "item-weight-pill" }, [
               el("span", { text: "الوزن: " }),
-              el("strong", { className: "ltr-num", text: formatNumber(item.net_weight ?? 0, 3) }),
+              el("strong", {
+                className: formatWeightValue(item.net_weight) === "—" ? "" : "ltr-num",
+                text: formatWeightValue(item.net_weight),
+              }),
             ]),
           ]),
           item.notes
@@ -662,7 +677,7 @@ export function createItemsPage(container) {
         }
         if ("net_weight" in patch) {
           const w = parseNetWeight(patch.net_weight);
-          if (Number.isNaN(w) || w < 0) {
+          if (w !== null && (Number.isNaN(w) || w < 0)) {
             return "الوزن الصافي يجب أن يكون رقماً موجباً أو صفراً.";
           }
         }
@@ -755,9 +770,9 @@ export function createItemsPage(container) {
       gridTitle: "إدخال سريع متعدد — الأصناف",
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: لبن جاموسي خام" },
-        { key: "item_set", label: "فئة الصنف", type: "enum", required: true, options: itemSetSelectOptions, placeholder: "اختر فئة الصنف...", carryOver: true },
+        { key: "item_set", label: "فئة الصنف", type: "enum", required: false, options: itemSetSelectOptions, placeholder: "بدون فئة (اختياري)...", carryOver: true },
         { key: "item_family", label: "عائلة الصنف", type: "enum", required: false, options: itemFamilySelectOptions, placeholder: "بدون عائلة...", carryOver: true },
-        { key: "net_weight", label: "الوزن الصافي", type: "number", required: true, placeholder: "1.000" },
+        { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       validate: (record, allRows) => validateItemPayload(record, allRows, null),

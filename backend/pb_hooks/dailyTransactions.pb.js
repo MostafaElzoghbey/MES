@@ -225,9 +225,6 @@ onRecordValidate((e) => {
     throw new BadRequestError("الوحدة المختارة غير مرتبطة بهذا الصنف في جدول علاقة الأصناف بالوحدات.");
   }
   const relation = matchedRelations[0];
-  if (record.isNew() && !relation.getBool("is_active")) {
-    throw new BadRequestError("علاقة الوحدة المحددة لهذا الصنف معطلة حالياً.");
-  }
 
   // 6. Authoritative conversion_factor & quantity & total_quantity
   const conversionFactor = Number(relation.get("conversion_factor"));

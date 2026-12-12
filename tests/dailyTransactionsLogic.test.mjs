@@ -107,11 +107,11 @@ const SAMPLE_RELATIONS = [
   },
 ];
 
-test("getItemLinkedUnitRelations returns only assigned active units for the selected item", () => {
+test("getItemLinkedUnitRelations returns all assigned units for the selected item", () => {
   const milkUnits = getItemLinkedUnitRelations(SAMPLE_RELATIONS, "itm_milk");
   assert.deepEqual(
     milkUnits.map((r) => r.unit),
-    ["unit_can", "unit_qist"]
+    ["unit_can", "unit_old", "unit_qist"]
   );
 
   const milkWithOld = getItemLinkedUnitRelations(SAMPLE_RELATIONS, "itm_milk", {

@@ -100,6 +100,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(milkBase.retail_price, 350);
   assert.equal(milkBase.wholesale_price, 320);
   assert.equal("item_set" in milkBase, false, "item_set should not exist on itemUnitsRelations");
+  assert.equal("is_active" in milkBase, false, "is_active should be removed from itemUnitsRelations");
 
   // Fetch items & units for creating new relations
   const itemsJson = await (await fetch(`${ITEMS_URL}?perPage=50`)).json();
@@ -119,7 +120,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       unit: gramUnit.id,
       is_base: false,
       conversion_factor: 0,
-      is_active: true,
     }),
   });
   assert.equal(zeroFactorRes.status, 400);
@@ -133,7 +133,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       is_base: false,
       conversion_factor: 0.001,
       retail_price: -1,
-      is_active: true,
     }),
   });
   assert.equal(negPriceRes.status, 400);
@@ -146,7 +145,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       unit: existingUnit.id,
       is_base: false,
       conversion_factor: 1,
-      is_active: true,
     }),
   });
   assert.equal(dupPairRes.status, 400);
@@ -159,7 +157,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       unit: gramUnit.id,
       is_base: true,
       conversion_factor: 0.001,
-      is_active: true,
     }),
   });
   assert.equal(dupBaseRes.status, 400);
@@ -176,7 +173,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       purchase_price: 0.028,
       special_price: 0.031,
       notes: "  علاقة   بالجرام  ",
-      is_active: true,
     }),
   });
   assert.equal(createRes.status, 200);
@@ -195,13 +191,13 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   const patchRes = await fetch(`${REL_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ retail_price: 0.035, special_price: 0.033, is_active: false }),
+    body: JSON.stringify({ retail_price: 0.035, special_price: 0.033 }),
   });
   assert.equal(patchRes.status, 200);
   const patched = await patchRes.json();
   assert.equal(patched.retail_price, 0.035);
   assert.equal(patched.special_price, 0.033);
-  assert.equal(patched.is_active, false);
+  assert.equal("is_active" in patched, false);
 
   const delRes = await fetch(`${REL_URL}/${created.id}`, {
     method: "DELETE",
@@ -227,7 +223,6 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
       name: "صنف مؤقت للحذف المتتالي",
       item_set: setsJson.items[0].id,
       net_weight: 1,
-      is_active: true,
     }),
   });
   assert.equal(tempItemRes.status, 200);

@@ -19,16 +19,16 @@ onRecordValidate((e) => {
     throw new BadRequestError("اسم الصنف مطلوب ولا يمكن أن يكون فارغاً.");
   }
 
-  if (!itemSet) {
-    throw new BadRequestError("فئة الصنف مطلوبة.");
-  }
-
-  const netWeight = Number(rawWeight);
-  if (rawWeight === null || rawWeight === undefined || rawWeight === "" || Number.isNaN(netWeight) || netWeight < 0) {
-    throw new BadRequestError("الوزن الصافي يجب أن يكون رقماً موجباً أو صفراً.");
+  let netWeight = 0;
+  if (!(rawWeight === null || rawWeight === undefined || rawWeight === "")) {
+    netWeight = Number(rawWeight);
+    if (!Number.isFinite(netWeight) || netWeight < 0) {
+      throw new BadRequestError("الوزن الصافي يجب أن يكون رقماً موجباً أو صفراً.");
+    }
   }
 
   record.set("name", name);
+  record.set("item_set", itemSet);
   record.set("net_weight", netWeight);
   record.set("notes", notes);
 
@@ -63,7 +63,6 @@ onRecordAfterCreateSuccess((e) => {
     rel.set("is_base", true);
     rel.set("conversion_factor", 1);
     rel.set("notes", "");
-    rel.set("is_active", true);
     $app.save(rel);
   }
 

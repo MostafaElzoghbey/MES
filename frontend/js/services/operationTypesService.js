@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة أنواع العمليات وقواعد التوجيه والحسابات الافتراضية (Operation Types).
@@ -69,18 +69,11 @@ export function validateOperationTypePayload(
   const defaultFrom = normalizeText(payload.default_from_account);
   const defaultTo = normalizeText(payload.default_to_account);
   const defaultPriceList = normalizeText(payload.default_price_list);
-  const sortOrderRaw = payload.sort_order === "" || payload.sort_order === null || payload.sort_order === undefined
-    ? 0
-    : Number(toWesternDigits(payload.sort_order));
 
   if (!name) return "يرجى إدخال اسم نوع العملية.";
   if (name.length > 80) return "اسم نوع العملية يجب ألا يتجاوز 80 حرفاً.";
   if (presetLabel.length > 60) return "اسم الاختصار السريع يجب ألا يتجاوز 60 حرفاً.";
   if (notes.length > 500) return "الملاحظات يجب ألا تتجاوز 500 حرف.";
-
-  if (!Number.isFinite(sortOrderRaw) || sortOrderRaw < 0 || !Number.isInteger(sortOrderRaw)) {
-    return "ترتيب العرض يجب أن يكون رقماً صحيحاً موجباً أو صفراً.";
-  }
 
   const duplicate = (allOperationTypes || []).find(
     (item) => item.id !== editingId && normalizeText(item.name) === name
@@ -115,11 +108,6 @@ export function validateOperationTypePayload(
 }
 
 export function buildOperationTypeBody(data) {
-  const sortOrderVal =
-    data.sort_order === "" || data.sort_order === null || data.sort_order === undefined
-      ? 0
-      : Math.max(0, Math.round(Number(toWesternDigits(data.sort_order)) || 0));
-
   return {
     name: normalizeText(data.name),
     tone: normalizeText(data.tone) || "adjustment",
@@ -130,7 +118,6 @@ export function buildOperationTypeBody(data) {
     default_price_list: normalizeText(data.default_price_list) || "",
     is_quick_preset: Boolean(data.is_quick_preset),
     preset_label: normalizeText(data.preset_label),
-    sort_order: sortOrderVal,
     notes: normalizeText(data.notes),
     is_active: data.is_active !== false,
   };
@@ -139,7 +126,7 @@ export function buildOperationTypeBody(data) {
 export const operationTypesService = {
   async list() {
     return pbClient.listAll("operationTypes", {
-      sort: "sort_order,name",
+      sort: "name",
       expand: "allowed_from_sets,allowed_to_sets,default_from_account,default_to_account",
     });
   },

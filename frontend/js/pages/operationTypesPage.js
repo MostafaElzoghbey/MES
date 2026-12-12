@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText, toWesternDigits } from "../utils/format.js";
+import { formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
@@ -93,20 +93,6 @@ export function createOperationTypesPage(container) {
   }
 
   const columns = [
-    {
-      key: "sort_order",
-      label: "الترتيب",
-      type: "number",
-      sortable: true,
-      filterable: false,
-      searchable: false,
-      getValue: (r) => Number(r.sort_order ?? 0),
-      renderCell: (r) =>
-        el("span", {
-          className: "op-order-pill ltr-num",
-          text: formatNumber(r.sort_order ?? 0, 0),
-        }),
-    },
     {
       key: "name",
       label: "نوع العملية",
@@ -333,14 +319,6 @@ export function createOperationTypesPage(container) {
       tonePreviewPill,
     ]);
 
-    const sortOrderInput = el("input", {
-      type: "number",
-      className: "input ltr-num",
-      min: "0",
-      step: "1",
-      value: String(seed.sort_order ?? (state.operationTypes.length + 1)),
-    });
-
     const defaultFromSelect = el("select", { className: "select" });
     const defaultToSelect = el("select", { className: "select" });
 
@@ -516,7 +494,6 @@ export function createOperationTypesPage(container) {
             default_price_list: priceListSelect.value,
             is_quick_preset: presetCheckbox.checked,
             preset_label: presetLabelInput.value,
-            sort_order: sortOrderInput.value,
             is_active: activeCheckbox.checked,
             notes: notesInput.value,
           };
@@ -593,10 +570,6 @@ export function createOperationTypesPage(container) {
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label", text: "قائمة الأسعار الافتراضية" }),
           priceListSelect,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "ترتيب الظهور" }),
-          sortOrderInput,
         ]),
         el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-check" }, [
@@ -725,7 +698,7 @@ export function createOperationTypesPage(container) {
     itemLabel: "نوع عملية مسجل",
     searchPlaceholder: "ابحث باسم العملية أو الفئة أو الحساب الافتراضي... (اضغط /)",
     searchInputId: "operation-types-search-input",
-    defaultSort: { key: "sort_order", direction: "asc" },
+    defaultSort: { key: "name", direction: "asc" },
     columns,
     isRowInactive: (r) => r.is_active === false,
     detailTitle: (r) => `قواعد العملية: ${r.name}`,
@@ -790,7 +763,6 @@ export function createOperationTypesPage(container) {
           el("div", { className: "data-card-head" }, [
             el("div", { className: "data-card-head-main" }, [
               cardCheckbox,
-              el("span", { className: "op-order-pill ltr-num", text: `#${r.sort_order ?? 0}` }),
               el("span", { className: `tx-type-pill tx-type-pill--${tone}`, text: r.name }),
             ]),
             el("div", { className: "data-card-menu" }, [actionMenuButton]),
@@ -915,7 +887,6 @@ export function createOperationTypesPage(container) {
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — أنواع العمليات",
       fields: [
-        { key: "sort_order", label: "الترتيب", type: "number", defaultValue: 10 },
         { key: "name", label: "اسم العملية", type: "text", required: true, unique: true, maxLength: 80, placeholder: "مثال: إهلاك تشغيل" },
         { key: "tone", label: "اللون", type: "enum", options: OPERATION_TONES, defaultValue: "adjustment" },
         {

@@ -132,11 +132,9 @@ export function createItemUnitsRelationsPage(container) {
       filterable: true,
       searchable: true,
       primary: true,
-      renderCell: (rel) =>
-        el("div", { className: "table-primary-cell" }, [
-          el("strong", { text: getItemName(rel) }),
-          !rel.is_active ? el("span", { className: "badge badge-inactive-inline", text: "معطل" }) : null,
-        ]),
+      renderCell: (rel) => el("div", { className: "table-primary-cell" }, [
+        el("strong", { text: getItemName(rel) }),
+      ]),
     },
     {
       key: "unit",
@@ -272,26 +270,6 @@ export function createItemUnitsRelationsPage(container) {
         rel.notes
           ? el("span", { className: "item-set-notes-text", title: rel.notes, text: rel.notes })
           : el("span", { className: "item-set-notes-empty", text: "—" }),
-    },
-    {
-      key: "is_active",
-      label: "الحالة",
-      type: "boolean",
-      aliases: ["نشط", "نشطة", "مفعل", "active", "is_active", "status", "enabled"],
-      defaultValue: true,
-      hideInTable: true,
-      hideInCard: true,
-      detailVisible: false,
-      quickFilter: true,
-      quickFilterAllLabel: "كل الحالات",
-      sortable: true,
-      filterable: true,
-      searchable: false,
-      exportLabels: ["نشط", "معطل"],
-      filterOptions: [
-        { value: true, label: "النشطة فقط" },
-        { value: false, label: "المعطلة فقط" },
-      ],
     },
   ];
 
@@ -468,7 +446,6 @@ export function createItemUnitsRelationsPage(container) {
           retail_price: retailPriceInput.value,
           wholesale_price: wholesalePriceInput.value,
           special_price: specialPriceInput.value,
-          is_active: isEdit ? Boolean(existingRel.is_active) : true,
           notes: notesInput.value,
         };
 
@@ -618,21 +595,6 @@ export function createItemUnitsRelationsPage(container) {
     }
   }
 
-  async function handleToggleActive(rel) {
-    try {
-      await itemUnitsRelationsService.toggleActive(rel);
-      showToast(
-        rel.is_active
-          ? `تم تعطيل علاقة "${getItemName(rel)} — ${getUnitName(rel)}".`
-          : `تم تفعيل علاقة "${getItemName(rel)} — ${getUnitName(rel)}".`,
-        "success"
-      );
-      await loadRelations();
-    } catch (err) {
-      showToast(err.message || "تعذر تغيير حالة العلاقة.", "error");
-    }
-  }
-
   async function handleDeleteRelation(rel) {
     if (rel.is_base) {
       showToast("لا يمكن حذف الوحدة الأساسية للصنف.", "error");
@@ -741,7 +703,6 @@ export function createItemUnitsRelationsPage(container) {
     searchInputId: "item-units-relations-search-input",
     defaultSort: null,
     columns: relationColumns,
-    isRowInactive: (rel) => !rel.is_active,
     detailTitle: (rel) => `${getItemName(rel)} — ${rel.unit ? getUnitName(rel) : "غير معينة"}`,
     detailFields: (rel) => [
       { label: "اسم الصنف", value: el("strong", { text: getItemName(rel) }) },
@@ -785,12 +746,6 @@ export function createItemUnitsRelationsPage(container) {
           icon: "copy",
           onSelect: () => openRelationFormModal(null, { duplicateFrom: rel }),
         },
-        {
-          id: "toggle",
-          label: rel.is_active ? "تعطيل العلاقة" : "تفعيل العلاقة",
-          icon: "power",
-          onSelect: () => handleToggleActive(rel),
-        },
       ];
       if (!rel.is_base) {
         actions.push({
@@ -804,10 +759,10 @@ export function createItemUnitsRelationsPage(container) {
       }
       return actions;
     },
-    renderCard: (rel, { actionMenuButton, cardCheckbox, isInactive, isSelected }) =>
+    renderCard: (rel, { actionMenuButton, cardCheckbox, isSelected }) =>
       el("article", {
-        className: `data-card ${isInactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
-        title: isInactive ? "علاقة معطلة — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
+        className: `data-card ${isSelected ? "data-card--selected" : ""}`.trim(),
+        title: "اضغط لعرض التفاصيل والتعديل",
       }, [
         el("div", { className: "data-card-head" }, [
           el("div", { className: "data-card-head-main" }, [
@@ -857,12 +812,7 @@ export function createItemUnitsRelationsPage(container) {
             : el("p", { className: "item-set-notes item-set-notes--empty", text: "لا توجد ملاحظات مسجلة" }),
         ]),
         el("div", { className: "data-card-footer" }, [
-          el("span", {
-            className: `card-status-pill ${isInactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
-          }, [
-            el("span", { className: "card-status-dot", "aria-hidden": "true" }),
-            el("span", { text: isInactive ? "معطل" : "نشط" }),
-          ]),
+          el("span", { className: "item-set-notes-empty", text: rel.is_base ? "وحدة أساسية" : "وحدة فرعية" }),
           el("span", { className: "data-card-details-hint" }, [
             el("span", { text: "التفاصيل" }),
             createIcon("chevronLeft", { size: 13 }),
@@ -883,12 +833,6 @@ export function createItemUnitsRelationsPage(container) {
         { key: "wholesale_price", label: "سعر البيع جملة (اختياري)", type: "number" },
         { key: "special_price", label: "سعر خاص (اختياري)", type: "number" },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
-        {
-          key: "is_active",
-          label: "حالة التفعيل",
-          type: "boolean",
-          checkboxLabel: "العلاقة نشطة ومتاحة للاستخدام في النظام",
-        },
       ],
       validate: (patch, selectedRows) => {
         if (selectedRows.length === 1) {
@@ -936,7 +880,6 @@ export function createItemUnitsRelationsPage(container) {
               retail_price: "retail_price" in patch ? patch.retail_price : rel.retail_price,
               wholesale_price: "wholesale_price" in patch ? patch.wholesale_price : rel.wholesale_price,
               special_price: "special_price" in patch ? patch.special_price : rel.special_price,
-              is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(rel.is_active),
               notes: "notes" in patch ? patch.notes : (rel.notes || ""),
             });
             updated++;
@@ -999,7 +942,6 @@ export function createItemUnitsRelationsPage(container) {
           wholesale_price: 30,
           special_price: 32,
           notes: "مثال لوحدة فرعية",
-          is_active: true,
         },
       ],
       findExisting: (record, list) => {

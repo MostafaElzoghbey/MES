@@ -115,7 +115,6 @@ function buildRelationBody(data, { isUpdate = false } = {}) {
     retail_price: retailPrice === null ? 0 : retailPrice,
     wholesale_price: wholesalePrice === null ? 0 : wholesalePrice,
     special_price: specialPrice === null ? 0 : specialPrice,
-    is_active: isUpdate ? Boolean(data.is_active) : data.is_active !== false,
     notes: normalizeText(data.notes),
   };
 
@@ -136,12 +135,6 @@ export const itemUnitsRelationsService = {
 
   async update(id, data) {
     return pbClient.update("itemUnitsRelations", id, buildRelationBody(data, { isUpdate: true }));
-  },
-
-  async toggleActive(relation) {
-    return pbClient.update("itemUnitsRelations", relation.id, {
-      is_active: !relation.is_active,
-    });
   },
 
   async remove(id) {

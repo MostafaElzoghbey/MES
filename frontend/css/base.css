@@ -79,6 +79,38 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+/* Keep the Arabic unit outside the LTR number run so RTL reading order is
+   "number then unit" instead of the unit appearing before the number. */
+.qty-with-unit {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.28em;
+  flex-wrap: wrap;
+}
+
+.qty-with-unit .qty-unit-name {
+  direction: rtl;
+  unicode-bidi: normal;
+}
+
+.invoice-no-with-count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+  flex-wrap: wrap;
+}
+
+.qty-readonly-input {
+  direction: rtl;
+  text-align: right;
+}
+
+.inline-count-with-word {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

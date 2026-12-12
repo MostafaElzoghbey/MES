@@ -102,6 +102,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal(milkReorder.safety_stock, 20);
   assert.equal(milkReorder.current_stock, 120);
   assert.equal(milkReorder.expand?.unit?.name, "جركن");
+  assert.equal("is_active" in milkReorder, false);
 
   // Fetch accounts, items, and units for validation tests
   const accountsJson = await (await fetch(`${ACCOUNTS_URL}?perPage=50&expand=account_set`)).json();
@@ -126,7 +127,6 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       item: cheeseItem.id,
       unit: kgUnit.id,
       reorder_point: 10,
-      is_active: true,
     }),
   });
   assert.equal(nonWarehouseRes.status, 400);
@@ -141,7 +141,6 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       unit: kgUnit.id,
       reorder_point: 10,
       safety_stock: 25,
-      is_active: true,
     }),
   });
   assert.equal(badSafetyRes.status, 400);
@@ -156,7 +155,6 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       item: cheeseItem.id,
       unit: kgUnit.id,
       reorder_point: 10,
-      is_active: true,
     }),
   });
   assert.equal(selfTransferRes.status, 400);
@@ -170,7 +168,6 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       item: rawMilk.id,
       unit: kgUnit.id,
       reorder_point: 30,
-      is_active: true,
     }),
   });
   assert.equal(dupRes.status, 400);
@@ -190,7 +187,6 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       current_stock: 999,
       max_stock: 80,
       notes: "  ملاحظة   تجريبية  ",
-      is_active: true,
     }),
   });
   assert.equal(createRes.status, 200);
@@ -214,13 +210,13 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   const patchRes = await fetch(`${REORDER_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ current_stock: 500, is_active: false }),
+    body: JSON.stringify({ current_stock: 500 }),
   });
   assert.equal(patchRes.status, 200);
   const patched = await patchRes.json();
   assert.equal(patched.current_stock, 0);
   assert.equal(patched.reorder_point, 25);
-  assert.equal(patched.is_active, false);
+  assert.equal("is_active" in patched, false);
 
   const delRes = await fetch(`${REORDER_URL}/${created.id}`, {
     method: "DELETE",

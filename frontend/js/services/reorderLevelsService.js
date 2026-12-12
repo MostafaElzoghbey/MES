@@ -14,7 +14,6 @@ export const ALERT_STATUS_OPTIONS = [
   { value: "critical", label: "حرج / نفاد (أحمر)" },
   { value: "warning", label: "تحت حد الطلب (أصفر)" },
   { value: "ok", label: "مستوى آمن (أخضر)" },
-  { value: "inactive", label: "معطل" },
 ];
 
 export function parseThresholdNumber(value) {
@@ -37,12 +36,12 @@ export function parseOptionalThresholdNumber(value) {
  * وفق معايير أنظمة إدارة المخزون العالمية.
  */
 export function computeStockAlertStatus(record) {
-  if (!record || record.is_active === false) {
+  if (!record) {
     return {
-      level: "inactive",
-      label: "معطل",
-      shortLabel: "معطل",
-      tone: "neutral",
+      level: "ok",
+      label: "مستوى آمن",
+      shortLabel: "آمن",
+      tone: "success",
       deficit: 0,
       suggestedQty: 0,
       actionLabel: "—",
@@ -173,7 +172,7 @@ export function validateReorderLevelPayload(payload, allRecords = [], editingId 
   return null;
 }
 
-function buildReorderBody(data, { isUpdate = false } = {}) {
+function buildReorderBody(data) {
   const warehouseType = normalizeText(data.warehouse_type);
   const reorderPoint = parseThresholdNumber(data.reorder_point);
   const safetyStock = parseOptionalThresholdNumber(data.safety_stock);
@@ -188,7 +187,6 @@ function buildReorderBody(data, { isUpdate = false } = {}) {
     safety_stock: safetyStock === null ? 0 : safetyStock,
     max_stock: maxStock === null ? 0 : maxStock,
     source_warehouse: warehouseType === "سحب من مخزن آخر" ? normalizeText(data.source_warehouse) : "",
-    is_active: isUpdate ? Boolean(data.is_active) : data.is_active !== false,
     notes: normalizeText(data.notes),
   };
 }
@@ -202,17 +200,11 @@ export const reorderLevelsService = {
   },
 
   async create(data) {
-    return pbClient.create("reorderLevels", buildReorderBody(data, { isUpdate: false }));
+    return pbClient.create("reorderLevels", buildReorderBody(data));
   },
 
   async update(id, data) {
-    return pbClient.update("reorderLevels", id, buildReorderBody(data, { isUpdate: true }));
-  },
-
-  async toggleActive(record) {
-    return pbClient.update("reorderLevels", record.id, {
-      is_active: !record.is_active,
-    });
+    return pbClient.update("reorderLevels", id, buildReorderBody(data));
   },
 
   async remove(id) {

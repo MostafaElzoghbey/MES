@@ -675,7 +675,7 @@ export function createDailyTransactionsPage(container) {
       required: true,
       ariaLabel: "التاريخ",
       onChange: (iso) => {
-        if (!isEdit && txModeSelect.value === "__auto__" && iso) {
+        if (!isEdit && txModeSelect.getValue() === "__auto__" && iso) {
           transactionNumberInput.value = generateNextTransactionNumber(state.records, iso);
           syncInvoiceLinkBar();
         }
@@ -691,28 +691,51 @@ export function createDailyTransactionsPage(container) {
       (g) => g.transaction_number === initialTxNumber
     );
 
-    const txModeSelect = el("select", { className: "select" }, [
-      el("option", {
+    const txPickerOptions = [
+      {
         value: "__auto__",
-        text: "توليد رقم عملية جديد آلياً",
-        selected: !isSameInvoice && !matchedGroupInitial,
-      }),
-      recentGroups.length > 0
-        ? el(
-            "optgroup",
-            { label: "عمليات سابقة (إضافة لنفس الفاتورة)" },
-            recentGroups.map((g) =>
-              el("option", {
-                value: g.transaction_number,
-                text: `${g.transaction_number} — ${g.transaction_type} (${formatNumber(g.count, 0)} بنود • ${formatDateDmy(g.transaction_date)})`,
-                selected:
-                  (isSameInvoice || (isEdit && matchedGroupInitial)) &&
-                  g.transaction_number === initialTxNumber,
-              })
-            )
-          )
-        : null,
-    ]);
+        label: "توليد رقم عملية جديد آلياً",
+        subLabel: "أحدث رقم متسلسل لليوم المحدد",
+      },
+      ...recentGroups.map((g) => ({
+        value: g.transaction_number,
+        label: g.transaction_number,
+        subLabel: `${g.transaction_type || "بدون نوع"} • ${formatNumber(g.count, 0)} بنود • ${formatDateDmy(g.transaction_date)}`,
+      })),
+    ];
+
+    if (
+      (isSameInvoice || isEdit) &&
+      initialTxNumber &&
+      !txPickerOptions.some((o) => o.value === initialTxNumber)
+    ) {
+      txPickerOptions.push({
+        value: initialTxNumber,
+        label: initialTxNumber,
+        subLabel: isEdit ? "رقم العملية الحالية" : "الفاتورة الحالية",
+      });
+    }
+
+    const txModeSelect = createSearchableSelect({
+      options: txPickerOptions,
+      value: !isSameInvoice && !matchedGroupInitial ? "__auto__" : initialTxNumber,
+      placeholder: "اختر رقم عملية سابقة أو ولّد رقماً جديداً",
+      searchPlaceholder: "ابحث برقم العملية أو النوع أو التاريخ...",
+      ariaLabel: "رقم العملية (الفاتورة)",
+      required: true,
+      className: "tx-number-picker",
+      onChange: (val) => {
+        if (val === "__auto__") {
+          transactionNumberInput.value = generateNextTransactionNumber(
+            state.records,
+            dateControl.getIsoValue()
+          );
+        } else {
+          transactionNumberInput.value = val;
+        }
+        syncInvoiceLinkBar();
+      },
+    });
 
     const transactionNumberInput = el("input", {
       className: "input ltr-num",
@@ -992,7 +1015,7 @@ export function createDailyTransactionsPage(container) {
     });
 
     const totalQuantityInput = el("input", {
-      className: "input ltr-num input-readonly-auto",
+      className: "input input-readonly-auto qty-readonly-input",
       type: "text",
       readOnly: true,
       tabIndex: -1,
@@ -1164,11 +1187,10 @@ export function createDailyTransactionsPage(container) {
         const unitName = getUnitNameById(rel.unit, rel.expand?.unit);
         const factorLabel = formatNumber(rel.conversion_factor, 4);
         const baseSuffix = rel.is_base ? " — الأساسية" : "";
-        const inactiveSuffix = rel.is_active === false ? " (معطلة)" : "";
         unitSelect.appendChild(
           el("option", {
             value: rel.unit,
-            text: `${unitName} (× ${factorLabel}${baseSuffix})${inactiveSuffix}`,
+            text: `${unitName} (× ${factorLabel}${baseSuffix})`,
           })
         );
       }
@@ -1188,19 +1210,10 @@ export function createDailyTransactionsPage(container) {
       });
     }
 
-    txModeSelect.addEventListener("change", () => {
-      if (txModeSelect.value === "__auto__") {
-        transactionNumberInput.value = generateNextTransactionNumber(state.records, dateControl.getIsoValue());
-      } else {
-        transactionNumberInput.value = txModeSelect.value;
-      }
-      syncInvoiceLinkBar();
-    });
-
     transactionNumberInput.addEventListener("input", () => {
       const val = normalizeText(transactionNumberInput.value);
       const group = recentGroups.find((g) => g.transaction_number === val);
-      txModeSelect.value = group ? group.transaction_number : "__auto__";
+      txModeSelect.setValue(group ? group.transaction_number : "__auto__", { emit: false });
       syncInvoiceLinkBar();
     });
 
@@ -1377,14 +1390,18 @@ export function createDailyTransactionsPage(container) {
                 if (mode === "same_invoice") {
                   const keptTxNo = created?.transaction_number || transactionNumberInput.value;
                   transactionNumberInput.value = keptTxNo;
-                  if (![...txModeSelect.options].some((o) => o.value === keptTxNo)) {
-                    txModeSelect.appendChild(
-                      el("option", { value: keptTxNo, text: `${keptTxNo} (الفاتورة الحالية)`, selected: true })
-                    );
+                  if (!txPickerOptions.some((o) => o.value === keptTxNo)) {
+                    txPickerOptions.unshift({
+                      value: keptTxNo,
+                      label: keptTxNo,
+                      subLabel: "الفاتورة الحالية",
+                    });
+                    txModeSelect.setOptions(txPickerOptions, { value: keptTxNo });
+                  } else {
+                    txModeSelect.setValue(keptTxNo, { emit: false });
                   }
-                  txModeSelect.value = keptTxNo;
                 } else {
-                  txModeSelect.value = "__auto__";
+                  txModeSelect.setValue("__auto__", { emit: false });
                   transactionNumberInput.value = generateNextTransactionNumber(
                     state.records,
                     dateControl.getIsoValue()
@@ -1516,7 +1533,7 @@ export function createDailyTransactionsPage(container) {
             el("span", { className: "form-required", text: "*" }),
           ]),
           el("div", { className: "tx-number-controls" }, [
-            el("div", { className: "tx-number-row" }, [txModeSelect, transactionNumberInput]),
+            el("div", { className: "tx-number-row" }, [txModeSelect.element, transactionNumberInput]),
             invoiceLinkBar,
           ]),
           el("span", {
@@ -2120,10 +2137,15 @@ export function createDailyTransactionsPage(container) {
       return [
         {
           label: "رقم العملية",
-          value: el("strong", {
-            className: "ltr-num",
-            text: `${rec.transaction_number || "—"}${lineCount > 1 ? ` (${formatNumber(lineCount, 0)} بنود في الفاتورة)` : ""}`,
-          }),
+          value: el("span", { className: "invoice-no-with-count" }, [
+            el("strong", { className: "ltr-num", text: rec.transaction_number || "—" }),
+            lineCount > 1
+              ? el("span", {
+                  className: "invoice-lines-count",
+                  text: ` (${formatNumber(lineCount, 0)} بنود في الفاتورة)`,
+                })
+              : null,
+          ]),
         },
         { label: "التاريخ", value: el("span", { className: "ltr-num", text: formatDateDmy(rec.transaction_date) || "—" }) },
         { label: "نوع العملية", value: renderTransactionTypeBadge(rec.transaction_type) },
@@ -2140,7 +2162,10 @@ export function createDailyTransactionsPage(container) {
         { label: "الوحدة", value: getUnitName(rec) },
         {
           label: "الكمية المدخلة",
-          value: el("span", { className: "ltr-num", text: `${formatNumber(rec.quantity ?? 0, 4)} ${getUnitName(rec)}` }),
+          value: el("span", { className: "qty-with-unit" }, [
+            el("span", { className: "ltr-num", text: formatNumber(rec.quantity ?? 0, 4) }),
+            el("span", { className: "qty-unit-name", text: getUnitName(rec) }),
+          ]),
         },
         {
           label: "معامل التحويل",
@@ -2148,12 +2173,10 @@ export function createDailyTransactionsPage(container) {
         },
         {
           label: "إجمالي الكمية",
-          value: el("strong", {
-            className: "ltr-num",
-            text: baseUnit
-              ? `${formatNumber(rec.total_quantity ?? 0, 6)} ${baseUnit}`
-              : formatNumber(rec.total_quantity ?? 0, 6),
-          }),
+          value: el("strong", { className: "qty-with-unit" }, [
+            el("span", { className: "ltr-num", text: formatNumber(rec.total_quantity ?? 0, 6) }),
+            baseUnit ? el("span", { className: "qty-unit-name", text: baseUnit }) : null,
+          ]),
         },
         { label: "قائمة الأسعار", value: rec.price_list || "—" },
         {
@@ -2298,15 +2321,16 @@ export function createDailyTransactionsPage(container) {
             el("div", { className: "tx-card-metrics-grid" }, [
               el("div", { className: "tx-card-metric" }, [
                 el("span", { className: "tx-card-metric-label", text: "الكمية" }),
-                el("strong", {
-                  className: "tx-card-metric-val ltr-num",
-                  text: `${formatNumber(rec.quantity ?? 0, 4)} ${getUnitName(rec)}`,
-                }),
+                el("strong", { className: "tx-card-metric-val qty-with-unit" }, [
+                  el("span", { className: "ltr-num", text: formatNumber(rec.quantity ?? 0, 4) }),
+                  el("span", { className: "qty-unit-name", text: getUnitName(rec) }),
+                ]),
                 showBaseTotal
-                  ? el("span", {
-                      className: "tx-card-metric-sub ltr-num",
-                      text: `الإجمالي: ${formatNumber(rec.total_quantity ?? 0, 4)}${baseUnit ? ` ${baseUnit}` : ""}`,
-                    })
+                  ? el("span", { className: "tx-card-metric-sub" }, [
+                      el("span", { text: "الإجمالي: " }),
+                      el("span", { className: "ltr-num", text: formatNumber(rec.total_quantity ?? 0, 4) }),
+                      baseUnit ? el("span", { text: ` ${baseUnit}` }) : null,
+                    ])
                   : null,
               ]),
               el("div", { className: "tx-card-metric" }, [
@@ -2822,7 +2846,7 @@ export function createDailyTransactionsPage(container) {
 
     const presets = (state.operationTypes || [])
       .filter((op) => op.is_active !== false && Boolean(op.is_quick_preset))
-      .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
+      .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"));
 
     if (presets.length === 0 && !state.loading && state.operationTypes.length === 0) {
       return null;
@@ -2931,7 +2955,10 @@ export function createDailyTransactionsPage(container) {
           el("div", {}, [
             el("div", { className: "stock-anomaly-title" }, [
               el("span", { text: "تنبيه خطأ مخزني: رصد أرصدة سالبة" }),
-              el("span", { className: "badge badge-alert-critical ltr-num", text: `${formatNumber(negatives.length, 0)} حالة` }),
+              el("span", { className: "badge badge-alert-critical inline-count-with-word" }, [
+                el("span", { className: "ltr-num", text: formatNumber(negatives.length, 0) }),
+                el("span", { text: "حالة" }),
+              ]),
             ]),
             el("p", {
               className: "stock-anomaly-subtitle",
@@ -2987,10 +3014,10 @@ export function createDailyTransactionsPage(container) {
             },
             [
               el("span", { text: `${b.item_name} — ${b.warehouse_name}` }),
-              el("span", {
-                className: "stock-anomaly-chip-qty ltr-num",
-                text: `${formatNumber(b.net_balance_base, 2)} ${b.base_unit_name}`,
-              }),
+              el("span", { className: "stock-anomaly-chip-qty qty-with-unit" }, [
+                el("span", { className: "ltr-num", text: formatNumber(b.net_balance_base, 2) }),
+                el("span", { className: "qty-unit-name", text: b.base_unit_name }),
+              ]),
             ]
           )
         ),

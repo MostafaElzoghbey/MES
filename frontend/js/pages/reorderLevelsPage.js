@@ -87,7 +87,7 @@ export function createReorderLevelsPage(container) {
   function getItemPreferredUnits(itemId) {
     if (!itemId) return { linkedIds: new Set(), baseUnitId: "" };
     const rels = state.itemUnitsRelations.filter(
-      (r) => r.item === itemId && r.is_active !== false && normalizeText(r.unit)
+      (r) => r.item === itemId && normalizeText(r.unit)
     );
     const linkedIds = new Set(rels.map((r) => r.unit));
     const baseRel = rels.find((r) => Boolean(r.is_base));
@@ -182,12 +182,10 @@ export function createReorderLevelsPage(container) {
         ? "badge-alert-critical"
         : status.level === "warning"
           ? "badge-alert-warning"
-          : status.level === "ok"
-            ? "badge-alert-ok"
-            : "badge-inactive";
+          : "badge-alert-ok";
 
     return el("span", { className: `badge ${badgeClass}`, title: status.label }, [
-      status.level !== "inactive" ? el("span", { className: "badge-alert-dot", "aria-hidden": "true" }) : null,
+      el("span", { className: "badge-alert-dot", "aria-hidden": "true" }),
       el("span", { text: detailed ? status.label : status.shortLabel }),
     ]);
   }
@@ -208,11 +206,9 @@ export function createReorderLevelsPage(container) {
       filterable: true,
       searchable: true,
       primary: true,
-      renderCell: (rec) =>
-        el("div", { className: "table-primary-cell" }, [
-          el("strong", { text: getWarehouseName(rec) }),
-          !rec.is_active ? el("span", { className: "badge badge-inactive-inline", text: "معطل" }) : null,
-        ]),
+      renderCell: (rec) => el("div", { className: "table-primary-cell" }, [
+        el("strong", { text: getWarehouseName(rec) }),
+      ]),
     },
     {
       key: "warehouse_type",
@@ -369,7 +365,7 @@ export function createReorderLevelsPage(container) {
       accessor: (rec) => computeStockAlertStatus(rec).label,
       filterValue: (rec) => computeStockAlertStatus(rec).level,
       sortValue: (rec) => {
-        const order = { critical: 0, warning: 1, ok: 2, inactive: 3 };
+        const order = { critical: 0, warning: 1, ok: 2 };
         return order[computeStockAlertStatus(rec).level] ?? 9;
       },
       sortable: true,
@@ -390,26 +386,6 @@ export function createReorderLevelsPage(container) {
         rec.notes
           ? el("span", { className: "item-set-notes-text", text: rec.notes })
           : el("span", { className: "item-set-notes-empty", text: "—" }),
-    },
-    {
-      key: "is_active",
-      label: "الحالة",
-      type: "boolean",
-      aliases: ["نشط", "نشطة", "مفعل", "active", "is_active", "status", "enabled"],
-      defaultValue: true,
-      hideInTable: true,
-      hideInCard: true,
-      detailVisible: false,
-      quickFilter: true,
-      quickFilterAllLabel: "كل الحالات",
-      sortable: true,
-      filterable: true,
-      searchable: false,
-      exportLabels: ["نشط", "معطل"],
-      filterOptions: [
-        { value: true, label: "النشطة فقط" },
-        { value: false, label: "المعطلة فقط" },
-      ],
     },
   ];
 
@@ -706,7 +682,6 @@ export function createReorderLevelsPage(container) {
             safety_stock: safetyStockInput.value,
             max_stock: maxStockInput.value,
             source_warehouse: sourceWarehouseSelect.value,
-            is_active: isEdit ? Boolean(existingRecord.is_active) : true,
             notes: notesInput.value,
           };
 
@@ -863,21 +838,6 @@ export function createReorderLevelsPage(container) {
     warehouseSelect.focus({ preventScroll: true });
   }
 
-  async function handleToggleActive(rec) {
-    try {
-      await reorderLevelsService.toggleActive(rec);
-      showToast(
-        rec.is_active
-          ? `تم تعطيل حد الطلب للصنف "${getItemName(rec)}".`
-          : `تم تفعيل حد الطلب للصنف "${getItemName(rec)}".`,
-        "success"
-      );
-      await loadData();
-    } catch (err) {
-      showToast(err.message || "تعذر تغيير حالة حد الطلب.", "error");
-    }
-  }
-
   async function handleDeleteRecord(rec) {
     const confirmed = await confirmDialog({
       title: "تأكيد حذف حد الطلب",
@@ -900,23 +860,21 @@ export function createReorderLevelsPage(container) {
 
   function renderKpis() {
     const total = state.records.length;
-    const activeRecords = state.records.filter((r) => r.is_active !== false);
-    const activeTotal = activeRecords.length;
 
     let okCount = 0;
     let warningCount = 0;
     let criticalCount = 0;
 
-    for (const rec of activeRecords) {
+    for (const rec of state.records) {
       const { level } = computeStockAlertStatus(rec);
       if (level === "critical") criticalCount += 1;
       else if (level === "warning") warningCount += 1;
       else if (level === "ok") okCount += 1;
     }
 
-    const okPercent = activeTotal > 0 ? (okCount / activeTotal) * 100 : 0;
-    const warningPercent = activeTotal > 0 ? (warningCount / activeTotal) * 100 : 0;
-    const criticalPercent = activeTotal > 0 ? (criticalCount / activeTotal) * 100 : 0;
+    const okPercent = total > 0 ? (okCount / total) * 100 : 0;
+    const warningPercent = total > 0 ? (warningCount / total) * 100 : 0;
+    const criticalPercent = total > 0 ? (criticalCount / total) * 100 : 0;
 
     return renderKpiGrid(
       [
@@ -988,7 +946,6 @@ export function createReorderLevelsPage(container) {
     searchInputId: "reorder-levels-search-input",
     defaultSort: { key: "alert_status", direction: "asc" },
     columns: reorderColumns,
-    isRowInactive: (rec) => !rec.is_active,
     getRowClassName: (rec) => {
       const { level } = computeStockAlertStatus(rec);
       if (level === "critical") return "row-alert-critical";
@@ -1016,7 +973,11 @@ export function createReorderLevelsPage(container) {
           label: "الإجراء والكمية المقترحة",
           value:
             status.suggestedQty > 0
-              ? `${status.actionLabel}: ${formatNumber(status.suggestedQty, 2)} ${getUnitName(rec)}`
+              ? el("span", { className: "qty-with-unit" }, [
+                  el("span", { text: `${status.actionLabel}: ` }),
+                  el("span", { className: "ltr-num", text: formatNumber(status.suggestedQty, 2) }),
+                  el("span", { className: "qty-unit-name", text: getUnitName(rec) }),
+                ])
               : "لا يوجد عجز عن حد الطلب",
         },
         { label: "الملاحظات", value: rec.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
@@ -1038,12 +999,6 @@ export function createReorderLevelsPage(container) {
         onSelect: () => openReorderFormModal(null, { duplicateFrom: rec }),
       },
       {
-        id: "toggle",
-        label: rec.is_active ? "تعطيل الحد" : "تفعيل الحد",
-        icon: "power",
-        onSelect: () => handleToggleActive(rec),
-      },
-      {
         id: "delete",
         label: "حذف السجل",
         icon: "trash",
@@ -1052,7 +1007,7 @@ export function createReorderLevelsPage(container) {
         onSelect: () => handleDeleteRecord(rec),
       },
     ],
-    renderCard: (rec, { actionMenuButton, cardCheckbox, isInactive, isSelected }) => {
+    renderCard: (rec, { actionMenuButton, cardCheckbox, isSelected }) => {
       const status = computeStockAlertStatus(rec);
       const alertCardClass =
         status.level === "critical"
@@ -1069,8 +1024,8 @@ export function createReorderLevelsPage(container) {
       return el(
         "article",
         {
-          className: `data-card ${alertCardClass} ${isInactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
-          title: isInactive ? "حد طلب معطل — اضغط لعرض التفاصيل" : "اضغط لعرض التفاصيل والتعديل",
+          className: `data-card ${alertCardClass} ${isSelected ? "data-card--selected" : ""}`.trim(),
+          title: "اضغط لعرض التفاصيل والتعديل",
         },
         [
           el("div", { className: "data-card-head" }, [
@@ -1110,26 +1065,32 @@ export function createReorderLevelsPage(container) {
                   ])
                 : null,
             ]),
-            !isInactive
-              ? el("div", { className: "stock-level-bar-wrap" }, [
-                  el("div", { className: "stock-level-bar-track", "aria-hidden": "true" }, [
-                    el("div", {
-                      className: `stock-level-bar-fill stock-level-bar-fill--${status.level}`,
-                      style: `width: ${fillPercent}%;`,
-                    }),
-                  ]),
-                ])
-              : null,
+            el("div", { className: "stock-level-bar-wrap" }, [
+              el("div", { className: "stock-level-bar-track", "aria-hidden": "true" }, [
+                el("div", {
+                  className: `stock-level-bar-fill stock-level-bar-fill--${status.level}`,
+                  style: `width: ${fillPercent}%;`,
+                }),
+              ]),
+            ]),
             rec.notes
               ? el("p", { className: "item-set-notes", text: rec.notes })
               : el("p", { className: "item-set-notes item-set-notes--empty", text: "لا توجد ملاحظات مسجلة" }),
           ]),
           el("div", { className: "data-card-footer" }, [
-            el("span", {
-              className: `card-status-pill ${isInactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
-            }, [
+            el("span", { className: "card-status-pill card-status-pill--active" }, [
               el("span", { className: "card-status-dot", "aria-hidden": "true" }),
-              el("span", { text: isInactive ? "معطل" : status.suggestedQty > 0 ? `${status.actionLabel}: ${formatNumber(status.suggestedQty, 2)}` : "نشط" }),
+              el("span", { className: "qty-with-unit" }, [
+                status.suggestedQty > 0
+                  ? el("span", { text: `${status.actionLabel}: ` })
+                  : null,
+                status.suggestedQty > 0
+                  ? el("span", { className: "ltr-num", text: formatNumber(status.suggestedQty, 2) })
+                  : el("span", { text: "مستوى آمن" }),
+                status.suggestedQty > 0
+                  ? el("span", { className: "qty-unit-name", text: getUnitName(rec) })
+                  : null,
+              ]),
             ]),
             el("span", { className: "data-card-details-hint" }, [
               el("span", { text: "التفاصيل" }),
@@ -1153,12 +1114,6 @@ export function createReorderLevelsPage(container) {
         { key: "safety_stock", label: "حد الأمان الحرج", type: "number" },
         { key: "max_stock", label: "الحد الأقصى", type: "number" },
         { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500, placeholder: "ملاحظات مشتركة..." },
-        {
-          key: "is_active",
-          label: "حالة التفعيل",
-          type: "boolean",
-          checkboxLabel: "حد الطلب نشط ومفعّل للتنبيهات",
-        },
       ],
       validate: (patch, selectedRows) => {
         for (const target of selectedRows) {
@@ -1181,7 +1136,6 @@ export function createReorderLevelsPage(container) {
               safety_stock: "safety_stock" in patch ? patch.safety_stock : rec.safety_stock,
               max_stock: "max_stock" in patch ? patch.max_stock : rec.max_stock,
               source_warehouse: rec.source_warehouse || "",
-              is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(rec.is_active),
               notes: "notes" in patch ? patch.notes : rec.notes || "",
             });
             updated++;
@@ -1237,7 +1191,6 @@ export function createReorderLevelsPage(container) {
           max_stock: 250,
           source_warehouse: "",
           notes: "مثال لمخزن يطلب بالشراء",
-          is_active: true,
         },
         {
           warehouse: state.warehouseAccounts[1]?.id || state.warehouseAccounts[0]?.id || "",
@@ -1250,7 +1203,6 @@ export function createReorderLevelsPage(container) {
           max_stock: 40,
           source_warehouse: state.warehouseAccounts[0]?.id || "",
           notes: "مثال لمخزن فرعي يسحب من المخزن الرئيسي",
-          is_active: true,
         },
       ],
       findExisting: (record, list) => {
@@ -1358,9 +1310,7 @@ export function createReorderLevelsPage(container) {
   }
 
   function renderNegativeStockBanner() {
-    const negativeRows = state.records.filter(
-      (r) => r.is_active !== false && Number(r.current_stock) < 0
-    );
+    const negativeRows = state.records.filter((r) => Number(r.current_stock) < 0);
     if (negativeRows.length === 0) {
       return null;
     }
@@ -1371,7 +1321,10 @@ export function createReorderLevelsPage(container) {
           el("div", {}, [
             el("div", { className: "stock-anomaly-title" }, [
               el("span", { text: "تنبيه خطأ مخزني: رصد أرصدة سالبة في حدود الطلب" }),
-              el("span", { className: "badge badge-alert-critical ltr-num", text: `${formatNumber(negativeRows.length, 0)} سجل` }),
+              el("span", { className: "badge badge-alert-critical inline-count-with-word" }, [
+                el("span", { className: "ltr-num", text: formatNumber(negativeRows.length, 0) }),
+                el("span", { text: "سجل" }),
+              ]),
             ]),
             el("p", {
               className: "stock-anomaly-subtitle",
@@ -1394,10 +1347,10 @@ export function createReorderLevelsPage(container) {
         ...negativeRows.slice(0, 6).map((r) =>
           el("span", { className: "stock-anomaly-chip" }, [
             el("span", { text: `${getItemName(r)} — ${getWarehouseName(r)}` }),
-            el("span", {
-              className: "stock-anomaly-chip-qty ltr-num",
-              text: `${formatNumber(r.current_stock, 2)} ${getUnitName(r)}`,
-            }),
+            el("span", { className: "stock-anomaly-chip-qty qty-with-unit" }, [
+              el("span", { className: "ltr-num", text: formatNumber(r.current_stock, 2) }),
+              el("span", { className: "qty-unit-name", text: getUnitName(r) }),
+            ]),
           ])
         ),
         negativeRows.length > 6

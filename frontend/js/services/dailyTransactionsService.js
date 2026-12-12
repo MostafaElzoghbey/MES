@@ -34,11 +34,9 @@ export function findOperationTypeRecord(operationTypes = [], transactionType) {
 export function getTransactionTypeOptions(operationTypes = [], includeType = "") {
   const keepName = normalizeText(includeType);
   const sorted = Array.isArray(operationTypes)
-    ? [...operationTypes].sort((a, b) => {
-        const orderDiff = Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0);
-        if (orderDiff !== 0) return orderDiff;
-        return String(a.name || "").localeCompare(String(b.name || ""), "ar");
-      })
+    ? [...operationTypes].sort((a, b) =>
+        String(a.name || "").localeCompare(String(b.name || ""), "ar")
+      )
     : [];
 
   const list = sorted
@@ -148,7 +146,6 @@ export function findReorderSourceWarehouse({ reorderLevels = [], toAccount = "",
   const match = reorderLevels.find(
     (rl) =>
       rl &&
-      rl.is_active !== false &&
       rl.warehouse === destId &&
       rl.item === itemId &&
       normalizeText(rl.warehouse_type) === "سحب من مخزن آخر" &&
@@ -308,9 +305,8 @@ export function getItemLinkedUnitRelations(relations = [], itemId, { includeUnit
   return relations
     .filter((rel) => {
       if (normalizeText(rel.item) !== targetItem) return false;
-      const unitId = normalizeText(rel.unit);
-      if (!unitId) return false;
-      return rel.is_active !== false || (keepUnit && unitId === keepUnit);
+      if (!normalizeText(rel.unit)) return false;
+      return true;
     })
     .sort((a, b) => {
       if (Boolean(a.is_base) !== Boolean(b.is_base)) {
@@ -679,10 +675,10 @@ export function computeWarehouseStockBalances({
     if (isNegative) {
       health = "negative_error";
       healthLabel = "خطأ: رصيد سالب";
-    } else if (rl && rl.is_active !== false && reorderPointBase > 0 && netBase <= (safetyStockBase > 0 ? safetyStockBase : 0)) {
+    } else if (rl && reorderPointBase > 0 && netBase <= (safetyStockBase > 0 ? safetyStockBase : 0)) {
       health = "critical";
       healthLabel = netBase === 0 ? "نفاد المخزون" : "دون حد الأمان";
-    } else if (rl && rl.is_active !== false && reorderPointBase > 0 && netBase <= reorderPointBase) {
+    } else if (rl && reorderPointBase > 0 && netBase <= reorderPointBase) {
       health = "warning";
       healthLabel = "تحت حد الطلب";
     }
@@ -820,10 +816,6 @@ export function validateDailyTransactionPayload(
   const relation = findItemUnitRelation(relations, item, unit);
   if (!relation) {
     return "الوحدة المختارة غير مرتبطة بهذا الصنف في جدول علاقة الأصناف بالوحدات.";
-  }
-
-  if (!editingId && relation.is_active === false) {
-    return "علاقة الوحدة المختارة لهذا الصنف معطلة حالياً.";
   }
 
   const factor = Number(relation.conversion_factor);

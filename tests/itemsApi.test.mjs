@@ -136,6 +136,25 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   });
   assert.equal(dupNameRes.status, 400);
 
+  // 3b. Item category and net weight are optional
+  const optionalFieldsRes = await fetch(ITEMS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "صنف بدون فئة أو وزن",
+      is_active: true,
+    }),
+  });
+  assert.equal(optionalFieldsRes.status, 200);
+  const optionalItem = await optionalFieldsRes.json();
+  assert.equal(optionalItem.item_set, "");
+  assert.equal(optionalItem.net_weight, 0);
+
+  const delOptionalRes = await fetch(`${ITEMS_URL}/${optionalItem.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(delOptionalRes.status, 204);
+
   // 4. Create, update, and delete an item
   const createRes = await fetch(ITEMS_URL, {
     method: "POST",

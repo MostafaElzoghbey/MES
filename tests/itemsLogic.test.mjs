@@ -36,12 +36,20 @@ test("validateItemPayload enforces required fields, lengths, numeric weight, and
     notes: "",
   }, SAMPLE_ITEMS), /120/);
 
-  assert.match(validateItemPayload({
-    name: "صنف جديد",
+  // Item category and net weight are optional now.
+  assert.equal(validateItemPayload({
+    name: "صنف بدون فئة",
     item_set: "",
-    net_weight: 1,
+    net_weight: "",
     notes: "",
-  }, SAMPLE_ITEMS), /فئة الصنف/);
+  }, SAMPLE_ITEMS), null);
+
+  assert.equal(validateItemPayload({
+    name: "صنف بوزن فارغ",
+    item_set: "set_raw",
+    net_weight: null,
+    notes: "",
+  }, SAMPLE_ITEMS), null);
 
   assert.match(validateItemPayload({
     name: "صنف جديد",

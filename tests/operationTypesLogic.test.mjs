@@ -91,7 +91,6 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
         default_price_list: "سعر شراء",
         is_quick_preset: true,
         preset_label: "شراء مباشر",
-        sort_order: 2,
       },
       existing,
       ACCOUNTS
@@ -102,11 +101,10 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
   const built = buildOperationTypeBody({
     name: "  عملية   معدلة ",
     allowed_from_sets: ["set_sup", "set_sup", ""],
-    sort_order: "5",
   });
   assert.equal(built.name, "عملية معدلة");
   assert.deepEqual(built.allowed_from_sets, ["set_sup"]);
-  assert.equal(built.sort_order, 5);
+  assert.equal("sort_order" in built, false);
 });
 
 test("filterAccountsByAllowedSetIds and dynamic operationTypes account filtering", () => {
@@ -132,14 +130,12 @@ test("filterAccountsByAllowedSetIds and dynamic operationTypes account filtering
       default_to_account: "",
       default_price_list: "سعر خاص",
       is_active: true,
-      sort_order: 1,
     },
     {
       id: "op_inactive",
       name: "عملية قديمة",
       tone: "adjustment",
       is_active: false,
-      sort_order: 2,
     },
   ];
 

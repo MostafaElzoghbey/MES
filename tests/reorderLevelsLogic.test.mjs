@@ -195,7 +195,7 @@ test("validateReorderLevelPayload enforces required fields, thresholds, warehous
   );
 });
 
-test("computeStockAlertStatus returns green, yellow, red, and inactive statuses accurately", () => {
+test("computeStockAlertStatus returns green, yellow, and red statuses accurately", () => {
   const safe = computeStockAlertStatus({
     warehouse_type: "طلب شراء",
     reorder_point: 50,
@@ -246,13 +246,14 @@ test("computeStockAlertStatus returns green, yellow, red, and inactive statuses 
   assert.equal(zeroStockNoSafety.level, "critical");
   assert.equal(zeroStockNoSafety.suggestedQty, 50);
 
-  const inactive = computeStockAlertStatus({
+  // Legacy `is_active: false` no longer suppresses the alert calculation.
+  const legacyFlagIgnored = computeStockAlertStatus({
     reorder_point: 50,
     current_stock: 0,
     is_active: false,
   });
-  assert.equal(inactive.level, "inactive");
-  assert.equal(inactive.tone, "neutral");
+  assert.equal(legacyFlagIgnored.level, "critical");
+  assert.equal(legacyFlagIgnored.tone, "danger");
 });
 
 test("threshold number parsers handle Arabic numerals and empty values", () => {

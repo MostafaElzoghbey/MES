@@ -89,12 +89,13 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   }
 
   // 2. Verify all 10 standard operation types are seeded cleanly
-  const opList = await (await fetch(`${OPTYPES_URL}?perPage=50&sort=sort_order`)).json();
+  const opList = await (await fetch(`${OPTYPES_URL}?perPage=50&sort=name`)).json();
   assert.equal(opList.totalItems, 10);
   const purchaseOp = opList.items.find((o) => o.name === "شراء");
   assert.ok(purchaseOp);
   assert.equal(purchaseOp.is_quick_preset, true);
   assert.equal(purchaseOp.default_price_list, "سعر شراء");
+  assert.equal("sort_order" in purchaseOp, false, "sort_order should be removed from operationTypes");
   assert.ok(purchaseOp.allowed_from_sets.length >= 1);
   assert.ok(purchaseOp.allowed_to_sets.length >= 1);
 
@@ -113,7 +114,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   const customerAcc = accountsJson.items.find((a) => a.account_set === cusSet.id);
   const supplierAcc = accountsJson.items.find((a) => a.account_set === supSet.id);
   const rawMilk = itemsJson.items.find((i) => i.name.includes("لبن")) || itemsJson.items[0];
-  const milkRel = relsJson.items.find((r) => r.item === rawMilk.id && r.is_active !== false) || relsJson.items[0];
+  const milkRel = relsJson.items.find((r) => r.item === rawMilk.id) || relsJson.items[0];
   const linkedUnitId = milkRel.unit;
 
   // 3. Reject duplicate name and mismatched default account set
@@ -149,7 +150,6 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
       default_price_list: "يدوي",
       is_quick_preset: true,
       preset_label: "صرف عينة معملية",
-      sort_order: 20,
       is_active: true,
     }),
   });
