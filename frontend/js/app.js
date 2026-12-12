@@ -1,6 +1,6 @@
 import { pbClient } from "./api/pbClient.js";
 import { openShortcutsHelpModal } from "./components/shortcutsModal.js";
-import { renderSidebar } from "./components/sidebar.js";
+import { DEFAULT_ROUTE, getLiveNavItems, renderSidebar } from "./components/sidebar.js";
 import { mountThemeSwitcher } from "./components/themeSwitcher.js";
 import { showToast } from "./components/toast.js";
 import { initTooltips, setTooltip } from "./components/tooltip.js";
@@ -11,6 +11,7 @@ import { createItemFamiliesPage } from "./pages/itemFamiliesPage.js";
 import { createItemsPage } from "./pages/itemsPage.js";
 import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
+import { createOperationTypesPage } from "./pages/operationTypesPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
@@ -72,6 +73,11 @@ const ROUTES = {
     title: "الحركات اليومية",
     subtitle: "دفتر الحركات اليومية الموحد لفواتير البيع والشراء وعمليات الإنتاج والنقل المخزني والتسويات",
     createPage: createDailyTransactionsPage,
+  },
+  "operation-types": {
+    title: "أنواع العمليات وقواعد التوجيه",
+    subtitle: "التحكم الديناميكي في قواعد الحسابات المسموحة والحسابات الافتراضية والاختصارات السريعة لكل عملية",
+    createPage: createOperationTypesPage,
   },
 };
 
@@ -242,7 +248,7 @@ async function bootstrap() {
     } catch (_) {
       // ignore storage errors
     }
-    return "units";
+    return DEFAULT_ROUTE;
   }
 
   function persistRoute(route, { updateHash = true } = {}) {
@@ -257,7 +263,7 @@ async function bootstrap() {
   }
 
   function mountRoute(routeId, { updateHash = true } = {}) {
-    const route = ROUTES[routeId] ? routeId : "units";
+    const route = ROUTES[routeId] ? routeId : DEFAULT_ROUTE;
     if (activePage && typeof activePage.destroy === "function") {
       activePage.destroy();
     }
@@ -310,23 +316,67 @@ async function bootstrap() {
     handler: () => themeSwitcher.toggle(),
   });
 
+  const liveNavItems = getLiveNavItems();
+
   function renderNav() {
     renderSidebar(sidebarEl, {
       activeRoute,
       backendOnline,
-      onNavigate: (routeId) => {
-        closeSidebar({ onlyMobile: true });
-        if (routeId !== activeRoute) {
-          if (window.location.hash !== `#${routeId}`) {
-            history.pushState(null, "", `#${routeId}`);
-          }
-          mountRoute(routeId, { updateHash: false }).mount();
-          renderNav();
-        }
-      },
+      onNavigate: (routeId) => navigateToRoute(routeId),
       onClose: () => {
         closeSidebar();
       },
+    });
+  }
+
+  function navigateToRoute(routeId, { pushHistory = true } = {}) {
+    if (!ROUTES[routeId]) return;
+    closeSidebar({ onlyMobile: true });
+    if (routeId === activeRoute) return;
+    if (pushHistory && window.location.hash !== `#${routeId}`) {
+      history.pushState(null, "", `#${routeId}`);
+    }
+    mountRoute(routeId, { updateHash: false }).mount();
+    renderNav();
+    const activeBtn = sidebarEl?.querySelector(`.nav-item-btn[data-route="${routeId}"]`);
+    activeBtn?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }
+
+  function stepRoute(delta) {
+    if (liveNavItems.length === 0) return;
+    const currentIndex = liveNavItems.findIndex((item) => item.id === activeRoute);
+    const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+    const nextIndex = (baseIndex + delta + liveNavItems.length) % liveNavItems.length;
+    navigateToRoute(liveNavItems[nextIndex].id);
+  }
+
+  shortcutManager.register("global.navNext", {
+    keys: "]",
+    altKeys: ["Alt+]"],
+    label: "الانتقال إلى الشاشة التالية",
+    category: "التنقل بين الشاشات",
+    scope: "global",
+    handler: () => stepRoute(1),
+  });
+
+  shortcutManager.register("global.navPrev", {
+    keys: "[",
+    altKeys: ["Alt+["],
+    label: "الانتقال إلى الشاشة السابقة",
+    category: "التنقل بين الشاشات",
+    scope: "global",
+    handler: () => stepRoute(-1),
+  });
+
+  for (const item of liveNavItems) {
+    if (!item.shortcutKey || !ROUTES[item.id]) continue;
+    shortcutManager.register(`global.nav.${item.shortcutKey}`, {
+      keys: item.shortcutKey,
+      altKeys: [`Shift+${item.shortcutKey}`],
+      label: `الانتقال إلى: ${item.label}`,
+      category: "التنقل بين الشاشات",
+      scope: "global",
+      handler: () => navigateToRoute(item.id),
     });
   }
 
@@ -349,8 +399,7 @@ async function bootstrap() {
   window.addEventListener("hashchange", () => {
     const hashRoute = window.location.hash.replace(/^#\/?/, "").trim();
     if (hashRoute && ROUTES[hashRoute] && hashRoute !== activeRoute) {
-      mountRoute(hashRoute, { updateHash: false }).mount();
-      renderNav();
+      navigateToRoute(hashRoute, { pushHistory: false });
     }
   });
 

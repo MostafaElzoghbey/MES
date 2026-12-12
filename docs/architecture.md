@@ -18,3 +18,4 @@
 ## ملاحظات مهمة للوكلاء (AI Agents)
 - **بدون Build Step:** الملفات تُحمّل مباشرة كـ ES Modules؛ المكتبات الخارجية (مثل `exceljs.min.js`) موضوعة في `frontend/vendor/`.
 - **الأمان في التطوير:** قواعد الوصول (`listRule / viewRule / createRule / updateRule / deleteRule`) مفتوحة حالياً لتسهيل التطوير المحلي، والتحقق يتم في `pb_hooks`. سيتم تقييدها بـ `@request.auth.id != ""` عند إضافة نظام المستخدمين.
+- **قواعد العمليات الديناميكية (`operationTypes`):** جدول `operationTypes` يدير ديناميكياً أنواع العمليات في `dailyTransactions` وفئات الحسابات المسموحة (`allowed_from_sets` / `allowed_to_sets`) والحسابات الافتراضية وقائمة الأسعار الافتراضية واختصارات المستندات السريعة (`is_quick_preset`)، مع شاشة إدارة كاملة `#operation-types` ومكون البحث الفوري `searchableSelect`.

@@ -208,6 +208,7 @@ export function createShortcutRegistry({ isOverlayOpen = null } = {}) {
       scope: config.scope || "global",
       allowInInput: Boolean(config.allowInInput),
       allowInOverlay: Boolean(config.allowInOverlay),
+      hidden: Boolean(config.hidden),
       priority: Number.isFinite(config.priority) ? config.priority : (SCOPE_PRIORITY[config.scope || "global"] ?? 0),
       when: typeof config.when === "function" ? config.when : null,
       handler: config.handler,

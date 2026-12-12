@@ -1,0 +1,1008 @@
+import { el } from "../utils/dom.js";
+import { createIcon } from "../utils/icons.js";
+import { formatNumber, normalizeText, toWesternDigits } from "../utils/format.js";
+import { buildDuplicateDraft } from "../utils/tableEngine.js";
+import { accountsService } from "../services/accountsService.js";
+import { accountsSetsService } from "../services/accountsSetsService.js";
+import {
+  DEFAULT_PRICE_LIST_CHOICES,
+  filterAccountsByAllowedSetIds,
+  OPERATION_TONES,
+  operationTypesService,
+  validateOperationTypePayload,
+} from "../services/operationTypesService.js";
+import { confirmDialog, openModal } from "../components/modal.js";
+import { showToast } from "../components/toast.js";
+import { createDataTable } from "../components/dataTable.js";
+import { renderKpiGrid } from "../components/kpiGrid.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+
+/**
+ * شاشة إدارة أنواع العمليات وقواعد التوجيه والحسابات الافتراضية (Operation Types Screen).
+ */
+export function createOperationTypesPage(container) {
+  const state = {
+    operationTypes: [],
+    accountSets: [],
+    accounts: [],
+    loading: true,
+    error: null,
+  };
+
+  function getAccountSetMap() {
+    return new Map((state.accountSets || []).map((s) => [s.id, s]));
+  }
+
+  function getAccountMap() {
+    return new Map((state.accounts || []).map((a) => [a.id, a]));
+  }
+
+  function formatSetNames(setIds = [], record = null, side = "from") {
+    const ids = Array.isArray(setIds) ? setIds.filter(Boolean) : [];
+    if (ids.length === 0) return "كل الفئات النشطة";
+    const setMap = getAccountSetMap();
+    const expKey = side === "from" ? "allowed_from_sets" : "allowed_to_sets";
+    const expanded = Array.isArray(record?.expand?.[expKey]) ? record.expand[expKey] : [];
+    const expMap = new Map(expanded.map((item) => [item.id, item]));
+    return ids.map((id) => setMap.get(id)?.name || expMap.get(id)?.name || id).join("، ");
+  }
+
+  function getAccountName(id, expandedObj = null) {
+    if (!id) return "";
+    return getAccountMap().get(id)?.name || expandedObj?.name || "";
+  }
+
+  function formatDateTime(value) {
+    if (!value) return "—";
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
+    return new Intl.DateTimeFormat("ar-EG", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(d);
+  }
+
+  async function loadData() {
+    const savedY = window.scrollY;
+    const isInitialLoad = state.operationTypes.length === 0 && state.loading;
+    state.loading = true;
+    state.error = null;
+
+    if (isInitialLoad) {
+      dataTable.setLoading(true);
+    }
+
+    try {
+      const [operationTypes, accountSets, accounts] = await Promise.all([
+        operationTypesService.list(),
+        accountsSetsService.list(),
+        accountsService.list(),
+      ]);
+      state.operationTypes = operationTypes;
+      state.accountSets = accountSets;
+      state.accounts = accounts;
+    } catch (err) {
+      state.error = err.message || "تعذر تحميل بيانات أنواع العمليات.";
+    } finally {
+      state.loading = false;
+      render();
+      if (savedY > 0) {
+        window.scrollTo({ top: savedY, behavior: "instant" });
+      }
+    }
+  }
+
+  const columns = [
+    {
+      key: "sort_order",
+      label: "الترتيب",
+      type: "number",
+      sortable: true,
+      filterable: false,
+      searchable: false,
+      getValue: (r) => Number(r.sort_order ?? 0),
+      renderCell: (r) =>
+        el("span", {
+          className: "op-order-pill ltr-num",
+          text: formatNumber(r.sort_order ?? 0, 0),
+        }),
+    },
+    {
+      key: "name",
+      label: "نوع العملية",
+      type: "text",
+      required: true,
+      aliases: ["نوع العملية", "العملية", "name"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (r) => {
+        const tone = r.tone || "adjustment";
+        return el("span", {
+          className: `tx-type-pill tx-type-pill--${tone}`,
+          text: r.name || "—",
+        });
+      },
+    },
+    {
+      key: "allowed_from_sets_text",
+      label: "فئات (من حساب)",
+      type: "text",
+      aliases: ["فئات (من حساب)", "المصدر"],
+      sortable: false,
+      filterable: false,
+      searchable: true,
+      getValue: (r) => formatSetNames(r.allowed_from_sets, r, "from"),
+      renderCell: (r) => {
+        const ids = Array.isArray(r.allowed_from_sets) ? r.allowed_from_sets : [];
+        if (ids.length === 0) {
+          return el("span", { className: "op-set-chip op-set-chip--all", text: "كل الفئات النشطة" });
+        }
+        const setMap = getAccountSetMap();
+        return el(
+          "div",
+          { className: "op-sets-chips" },
+          ids.map((id) =>
+            el("span", {
+              className: "op-set-chip",
+              text: setMap.get(id)?.name || id,
+            })
+          )
+        );
+      },
+    },
+    {
+      key: "allowed_to_sets_text",
+      label: "فئات (إلى حساب)",
+      type: "text",
+      aliases: ["فئات (إلى حساب)", "الوجهة"],
+      sortable: false,
+      filterable: false,
+      searchable: true,
+      getValue: (r) => formatSetNames(r.allowed_to_sets, r, "to"),
+      renderCell: (r) => {
+        const ids = Array.isArray(r.allowed_to_sets) ? r.allowed_to_sets : [];
+        if (ids.length === 0) {
+          return el("span", { className: "op-set-chip op-set-chip--all", text: "كل الفئات النشطة" });
+        }
+        const setMap = getAccountSetMap();
+        return el(
+          "div",
+          { className: "op-sets-chips" },
+          ids.map((id) =>
+            el("span", {
+              className: "op-set-chip",
+              text: setMap.get(id)?.name || id,
+            })
+          )
+        );
+      },
+    },
+    {
+      key: "default_from_name",
+      label: "المصدر الافتراضي",
+      type: "text",
+      aliases: ["المصدر الافتراضي"],
+      sortable: true,
+      filterable: false,
+      searchable: true,
+      getValue: (r) => getAccountName(r.default_from_account, r.expand?.default_from_account),
+      renderCell: (r) => {
+        const name = getAccountName(r.default_from_account, r.expand?.default_from_account);
+        return name
+          ? el("span", { className: "op-default-acc", text: name })
+          : el("span", { className: "cell-muted", text: "تلقائي / MRU" });
+      },
+    },
+    {
+      key: "default_to_name",
+      label: "الوجهة الافتراضية",
+      type: "text",
+      aliases: ["الوجهة الافتراضية"],
+      sortable: true,
+      filterable: false,
+      searchable: true,
+      getValue: (r) => getAccountName(r.default_to_account, r.expand?.default_to_account),
+      renderCell: (r) => {
+        const name = getAccountName(r.default_to_account, r.expand?.default_to_account);
+        return name
+          ? el("span", { className: "op-default-acc", text: name })
+          : el("span", { className: "cell-muted", text: "تلقائي / MRU" });
+      },
+    },
+    {
+      key: "default_price_list",
+      label: "التسعير الافتراضي",
+      type: "enum",
+      aliases: ["التسعير الافتراضي"],
+      filterOptions: DEFAULT_PRICE_LIST_CHOICES.filter(Boolean).map((p) => ({ value: p, label: p })),
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      getValue: (r) => r.default_price_list || "",
+      renderCell: (r) =>
+        r.default_price_list
+          ? el("span", { className: "badge-chip", text: r.default_price_list })
+          : el("span", { className: "cell-muted", text: "—" }),
+    },
+    {
+      key: "is_quick_preset",
+      label: "اختصار سريع",
+      type: "boolean",
+      trueLabel: "نعم",
+      falseLabel: "لا",
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      getValue: (r) => Boolean(r.is_quick_preset),
+      renderCell: (r) =>
+        r.is_quick_preset
+          ? el("span", { className: "op-preset-badge", text: r.preset_label || "مفعل" })
+          : el("span", { className: "cell-muted", text: "—" }),
+    },
+    {
+      key: "is_active",
+      label: "الحالة",
+      type: "boolean",
+      trueLabel: "نشطة",
+      falseLabel: "معطلة",
+      quickFilter: true,
+      quickFilterAllLabel: "كل الحالات",
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      getValue: (r) => r.is_active !== false,
+      renderCell: (r) =>
+        el("span", {
+          className: `status-pill ${r.is_active === false ? "status-pill--inactive" : "status-pill--active"}`,
+          text: r.is_active === false ? "معطلة" : "نشطة",
+        }),
+    },
+    {
+      key: "notes",
+      label: "ملاحظات",
+      type: "text",
+      defaultHidden: true,
+      sortable: false,
+      filterable: true,
+      searchable: true,
+      detailFullWidth: true,
+      getValue: (r) => r.notes || "",
+    },
+    {
+      key: "updated",
+      label: "آخر تحديث",
+      type: "date",
+      defaultHidden: true,
+      sortable: true,
+      filterable: false,
+      searchable: false,
+      renderCell: (r) => el("span", { className: "cell-muted", text: formatDateTime(r.updated) }),
+    },
+  ];
+
+  function openOperationTypeFormModal(existingRecord = null, { duplicateFrom = null } = {}) {
+    const isEdit = Boolean(existingRecord?.id);
+    const isDuplicate = Boolean(!isEdit && duplicateFrom);
+    const seed = existingRecord || duplicateFrom || {};
+
+    const selectedFromSets = new Set(Array.isArray(seed.allowed_from_sets) ? seed.allowed_from_sets : []);
+    const selectedToSets = new Set(Array.isArray(seed.allowed_to_sets) ? seed.allowed_to_sets : []);
+
+    const nameValue = isDuplicate
+      ? buildDuplicateDraft(duplicateFrom, columns).draft.name || `${duplicateFrom.name} - نسخة`
+      : seed.name || "";
+
+    const nameInput = el("input", {
+      type: "text",
+      className: "input",
+      placeholder: "مثال: شراء، بيع، تسوية إتلاف...",
+      value: nameValue,
+      required: true,
+      maxLength: 80,
+    });
+
+    let selectedTone = seed.tone || "adjustment";
+    const tonePreviewPill = el("span", {
+      className: `tx-type-pill tx-type-pill--${selectedTone}`,
+      text: nameInput.value || "معاينة الشارة",
+    });
+    const toneSwatchButtons = OPERATION_TONES.map((t) => {
+      const btn = el("button", {
+        type: "button",
+        className: `op-tone-swatch op-tone-swatch--${t.value}${selectedTone === t.value ? " is-selected" : ""}`,
+        "aria-label": t.label,
+        "aria-pressed": selectedTone === t.value ? "true" : "false",
+        onClick: () => {
+          selectedTone = t.value;
+          toneSwatchButtons.forEach((other, idx) => {
+            const active = OPERATION_TONES[idx].value === selectedTone;
+            other.classList.toggle("is-selected", active);
+            other.setAttribute("aria-pressed", active ? "true" : "false");
+          });
+          tonePreviewPill.className = `tx-type-pill tx-type-pill--${selectedTone}`;
+        },
+      });
+      return btn;
+    });
+    nameInput.addEventListener("input", () => {
+      tonePreviewPill.textContent = normalizeText(nameInput.value) || "معاينة الشارة";
+    });
+    const tonePickerControl = el("div", { className: "op-tone-picker" }, [
+      el("div", { className: "op-tone-picker__swatches" }, toneSwatchButtons),
+      tonePreviewPill,
+    ]);
+
+    const sortOrderInput = el("input", {
+      type: "number",
+      className: "input ltr-num",
+      min: "0",
+      step: "1",
+      value: String(seed.sort_order ?? (state.operationTypes.length + 1)),
+    });
+
+    const defaultFromSelect = el("select", { className: "select" });
+    const defaultToSelect = el("select", { className: "select" });
+
+    function populateAccountDropdown(selectEl, allowedSetIds, currentValue, emptyLabel) {
+      const prev = selectEl.value || currentValue || "";
+      selectEl.replaceChildren(el("option", { value: "", text: emptyLabel }));
+      const filtered = filterAccountsByAllowedSetIds(state.accounts, allowedSetIds, prev);
+      for (const acc of filtered) {
+        selectEl.appendChild(
+          el("option", {
+            value: acc.id,
+            text: acc.name,
+            selected: acc.id === prev,
+          })
+        );
+      }
+    }
+
+    function createSetsChecklist(selectedSet, onChange) {
+      const box = el("div", { className: "op-sets-checklist" });
+      const activeSets = (state.accountSets || []).filter(
+        (s) => s.is_active !== false || selectedSet.has(s.id)
+      );
+
+      const summaryEl = el("span", {
+        className: "op-sets-checklist__summary",
+        text: selectedSet.size === 0 ? "مفتوح: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`,
+      });
+
+      const headerBar = el("div", { className: "op-sets-checklist__bar" }, [
+        summaryEl,
+        el("button", {
+          type: "button",
+          className: "op-sets-checklist__clear",
+          text: "السماح للكل",
+          onClick: () => {
+            selectedSet.clear();
+            box.querySelectorAll("input[type='checkbox']").forEach((cb) => {
+              cb.checked = false;
+            });
+            updateSummary();
+            onChange();
+          },
+        }),
+      ]);
+
+      function updateSummary() {
+        summaryEl.textContent =
+          selectedSet.size === 0 ? "مفتوح: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`;
+      }
+
+      const grid = el("div", { className: "op-sets-checklist__grid" });
+      for (const s of activeSets) {
+        const cb = el("input", {
+          type: "checkbox",
+          checked: selectedSet.has(s.id),
+        });
+        cb.addEventListener("change", () => {
+          if (cb.checked) selectedSet.add(s.id);
+          else selectedSet.delete(s.id);
+          updateSummary();
+          onChange();
+        });
+        grid.appendChild(
+          el("label", { className: "op-sets-checklist__item" }, [cb, el("span", { text: s.name })])
+        );
+      }
+
+      box.append(headerBar, grid);
+      return box;
+    }
+
+    const fromSetsChecklist = createSetsChecklist(selectedFromSets, () => {
+      populateAccountDropdown(
+        defaultFromSelect,
+        [...selectedFromSets],
+        defaultFromSelect.value,
+        "تلقائي (MRU / مخزن المصدر)"
+      );
+    });
+
+    const toSetsChecklist = createSetsChecklist(selectedToSets, () => {
+      populateAccountDropdown(
+        defaultToSelect,
+        [...selectedToSets],
+        defaultToSelect.value,
+        "تلقائي (MRU / بدون افتراضي)"
+      );
+    });
+
+    populateAccountDropdown(
+      defaultFromSelect,
+      [...selectedFromSets],
+      seed.default_from_account || "",
+      "تلقائي (MRU / مخزن المصدر)"
+    );
+    populateAccountDropdown(
+      defaultToSelect,
+      [...selectedToSets],
+      seed.default_to_account || "",
+      "تلقائي (MRU / بدون افتراضي)"
+    );
+
+    const priceListSelect = el(
+      "select",
+      { className: "select" },
+      DEFAULT_PRICE_LIST_CHOICES.map((p) =>
+        el("option", {
+          value: p,
+          text: p || "غير محدد (تحديد آلي من الصنف)",
+          selected: (seed.default_price_list || "") === p,
+        })
+      )
+    );
+
+    const presetCheckbox = el("input", {
+      type: "checkbox",
+      checked: Boolean(seed.is_quick_preset),
+    });
+
+    const presetLabelInput = el("input", {
+      type: "text",
+      className: "input",
+      placeholder: "مثال: فاتورة شراء جديدة",
+      value: seed.preset_label || "",
+      maxLength: 60,
+    });
+
+    const activeCheckbox = el("input", {
+      type: "checkbox",
+      checked: seed.is_active !== false,
+    });
+
+    const notesInput = el("textarea", {
+      className: "textarea",
+      rows: 2,
+      placeholder: "وصف قواعد الاستخدام لهذه العملية...",
+      value: seed.notes || "",
+      maxLength: 500,
+    });
+
+    const errorEl = el("div", { className: "form-error", hidden: true });
+    let submitting = false;
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      text: isEdit ? "حفظ التعديلات" : "إضافة نوع العملية",
+    });
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary",
+      text: "إلغاء",
+    });
+
+    const form = el(
+      "form",
+      {
+        className: "form-grid",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          if (submitting) return;
+          errorEl.hidden = true;
+
+          const payload = {
+            name: nameInput.value,
+            tone: selectedTone,
+            allowed_from_sets: [...selectedFromSets],
+            allowed_to_sets: [...selectedToSets],
+            default_from_account: defaultFromSelect.value,
+            default_to_account: defaultToSelect.value,
+            default_price_list: priceListSelect.value,
+            is_quick_preset: presetCheckbox.checked,
+            preset_label: presetLabelInput.value,
+            sort_order: sortOrderInput.value,
+            is_active: activeCheckbox.checked,
+            notes: notesInput.value,
+          };
+
+          const errMsg = validateOperationTypePayload(
+            payload,
+            state.operationTypes,
+            state.accounts,
+            existingRecord?.id || null
+          );
+
+          if (errMsg) {
+            errorEl.textContent = errMsg;
+            errorEl.hidden = false;
+            return;
+          }
+
+          submitting = true;
+          saveBtn.disabled = true;
+          saveBtn.textContent = "جاري الحفظ...";
+
+          try {
+            if (isEdit) {
+              await operationTypesService.update(existingRecord.id, payload);
+              showToast(`تم تحديث نوع العملية "${normalizeText(payload.name)}" بنجاح.`, "success");
+            } else {
+              await operationTypesService.create(payload);
+              showToast(`تم إضافة نوع العملية "${normalizeText(payload.name)}" بنجاح.`, "success");
+            }
+            close();
+            await loadData();
+          } catch (err) {
+            submitting = false;
+            saveBtn.disabled = false;
+            saveBtn.textContent = isEdit ? "حفظ التعديلات" : "إضافة نوع العملية";
+            errorEl.textContent = err.message || "حدث خطأ أثناء حفظ نوع العملية.";
+            errorEl.hidden = false;
+          }
+        },
+      },
+      [
+        el("div", { className: "form-field form-field--full" }, [errorEl]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label" }, [
+            "اسم نوع العملية",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
+          nameInput,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "لون الشارة" }),
+          tonePickerControl,
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "الفئات المسموحة في (من حساب)" }),
+          fromSetsChecklist,
+          el("span", {
+            className: "form-help",
+            text: "اترك الاختيارات فارغة للسماح لجميع الحسابات النشطة بالظهور في خانة (من حساب).",
+          }),
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "الفئات المسموحة في (إلى حساب)" }),
+          toSetsChecklist,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "الحساب الافتراضي للمصدر (من حساب)" }),
+          defaultFromSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "الحساب الافتراضي للوجهة (إلى حساب)" }),
+          defaultToSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "قائمة الأسعار الافتراضية" }),
+          priceListSelect,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "ترتيب الظهور" }),
+          sortOrderInput,
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-check" }, [
+            presetCheckbox,
+            el("span", { text: "إظهار كزر اختصار سريع أعلى شاشة الحركات اليومية (Document Preset)" }),
+          ]),
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "عنوان زر الاختصار السريع" }),
+          presetLabelInput,
+        ]),
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "حالة التفعيل" }),
+          el("label", { className: "form-check" }, [
+            activeCheckbox,
+            el("span", { text: "نوع عملية نشط ومتاح للإدخال" }),
+          ]),
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "ملاحظات" }),
+          notesInput,
+        ]),
+      ]
+    );
+
+    const close = openModal({
+      title: isEdit
+        ? `تعديل نوع العملية: ${existingRecord.name}`
+        : isDuplicate
+          ? `نسخ نوع العملية: ${duplicateFrom.name}`
+          : "إضافة نوع عملية وقواعد توجيه جديدة",
+      wide: true,
+      body: [form],
+      footer: [cancelBtn, saveBtn],
+    });
+
+    cancelBtn.addEventListener("click", () => close());
+    saveBtn.addEventListener("click", () => form.requestSubmit());
+
+    nameInput.focus({ preventScroll: true });
+  }
+
+  async function handleToggleActive(record) {
+    try {
+      await operationTypesService.toggleActive(record);
+      showToast(
+        record.is_active === false
+          ? `تم تفعيل نوع العملية "${record.name}".`
+          : `تم تعطيل نوع العملية "${record.name}".`,
+        "success"
+      );
+      await loadData();
+    } catch (err) {
+      showToast(err.message || "تعذر تغيير حالة نوع العملية.", "error");
+    }
+  }
+
+  async function handleDelete(record) {
+    const confirmed = await confirmDialog({
+      title: "تأكيد حذف نوع العملية",
+      message: `هل أنت متأكد من حذف نوع العملية "${record.name}"؟ لن يسمح النظام بحذفه إذا كان مستخدماً في الحركات اليومية.`,
+      confirmText: "نعم، احذف العملية",
+      cancelText: "تراجع",
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    try {
+      await operationTypesService.remove(record.id);
+      showToast(`تم حذف نوع العملية "${record.name}" بنجاح.`, "success");
+      await loadData();
+    } catch (err) {
+      showToast(err.message || "تعذر حذف نوع العملية.", "error");
+    }
+  }
+
+  function renderKpis() {
+    const total = state.operationTypes.length;
+    const activeCount = state.operationTypes.filter((r) => r.is_active !== false).length;
+    const presetsCount = state.operationTypes.filter(
+      (r) => r.is_quick_preset && r.is_active !== false
+    ).length;
+    const withDefaultsCount = state.operationTypes.filter(
+      (r) => Boolean(r.default_from_account || r.default_to_account)
+    ).length;
+
+    return renderKpiGrid(
+      [
+        {
+          label: "إجمالي أنواع العمليات",
+          value: formatNumber(total, 0),
+          hint: "قواعد ديناميكية قابلة للتخصيص",
+          icon: "slidersHorizontal",
+          tone: "teal",
+        },
+        {
+          label: "العمليات النشطة",
+          value: formatNumber(activeCount, 0),
+          hint: `${formatNumber(total - activeCount, 0)} معطلة`,
+          icon: "checkCircle",
+          tone: "green",
+        },
+        {
+          label: "الاختصارات السريعة",
+          value: formatNumber(presetsCount, 0),
+          hint: "أزرار فتح المستند بنقرة واحدة",
+          icon: "spark",
+          tone: "blue",
+        },
+        {
+          label: "بحسابات افتراضية",
+          value: formatNumber(withDefaultsCount, 0),
+          hint: "تعبئة تلقائية عند اختيار العملية",
+          icon: "cards",
+          tone: "gold",
+        },
+      ],
+      { ariaLabel: "ملخص أنواع العمليات وقواعد التوجيه" }
+    );
+  }
+
+  const dataTable = createDataTable({
+    id: "operationTypes",
+    title: "أنواع العمليات وقواعد التوجيه",
+    icon: "slidersHorizontal",
+    itemLabel: "نوع عملية مسجل",
+    searchPlaceholder: "ابحث باسم العملية أو الفئة أو الحساب الافتراضي... (اضغط /)",
+    searchInputId: "operation-types-search-input",
+    defaultSort: { key: "sort_order", direction: "asc" },
+    columns,
+    isRowInactive: (r) => r.is_active === false,
+    detailTitle: (r) => `قواعد العملية: ${r.name}`,
+    detailFields: (r) => [
+      { label: "نوع العملية", value: el("strong", { text: r.name }) },
+      { label: "فئات (من حساب)", value: formatSetNames(r.allowed_from_sets, r, "from") },
+      { label: "فئات (إلى حساب)", value: formatSetNames(r.allowed_to_sets, r, "to") },
+      {
+        label: "الحساب الافتراضي للمصدر",
+        value: getAccountName(r.default_from_account, r.expand?.default_from_account) || "تلقائي / MRU",
+      },
+      {
+        label: "الحساب الافتراضي للوجهة",
+        value: getAccountName(r.default_to_account, r.expand?.default_to_account) || "تلقائي / MRU",
+      },
+      { label: "التسعير الافتراضي", value: r.default_price_list || "تحديد آلي" },
+      {
+        label: "الاختصار السريع",
+        value: r.is_quick_preset ? r.preset_label || "مفعل" : "غير مفعل",
+      },
+      { label: "الملاحظات", value: r.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
+      { label: "آخر تحديث", value: formatDateTime(r.updated) },
+    ],
+    getRowActions: (r) => [
+      {
+        id: "edit",
+        label: "تعديل القواعد والافتراضيات",
+        icon: "edit",
+        onSelect: () => openOperationTypeFormModal(r),
+      },
+      {
+        id: "duplicate",
+        label: "نسخ إلى عملية جديدة",
+        icon: "copy",
+        onSelect: () => openOperationTypeFormModal(null, { duplicateFrom: r }),
+      },
+      {
+        id: "toggle",
+        label: r.is_active === false ? "تفعيل العملية" : "تعطيل العملية",
+        icon: "power",
+        onSelect: () => handleToggleActive(r),
+      },
+      {
+        id: "delete",
+        label: "حذف نوع العملية",
+        icon: "trash",
+        danger: true,
+        dividerBefore: true,
+        onSelect: () => handleDelete(r),
+      },
+    ],
+    renderCard: (r, { actionMenuButton, cardCheckbox, isInactive, isSelected }) => {
+      const tone = r.tone || "adjustment";
+      const fromAcc = getAccountName(r.default_from_account, r.expand?.default_from_account);
+      const toAcc = getAccountName(r.default_to_account, r.expand?.default_to_account);
+      return el(
+        "article",
+        {
+          className: `data-card ${isInactive ? "data-card--inactive" : ""} ${isSelected ? "data-card--selected" : ""}`.trim(),
+        },
+        [
+          el("div", { className: "data-card-head" }, [
+            el("div", { className: "data-card-head-main" }, [
+              cardCheckbox,
+              el("span", { className: "op-order-pill ltr-num", text: `#${r.sort_order ?? 0}` }),
+              el("span", { className: `tx-type-pill tx-type-pill--${tone}`, text: r.name }),
+            ]),
+            el("div", { className: "data-card-menu" }, [actionMenuButton]),
+          ]),
+          el("div", { className: "data-card-body" }, [
+            el("div", { className: "tx-card-flow" }, [
+              el("span", { text: formatSetNames(r.allowed_from_sets, r, "from") }),
+              el("span", { className: "tx-card-arrow", text: "←" }),
+              el("span", { text: formatSetNames(r.allowed_to_sets, r, "to") }),
+            ]),
+            fromAcc || toAcc
+              ? el("p", {
+                  className: "account-set-notes",
+                  text: `الافتراضي: ${fromAcc || "تلقائي"} ← ${toAcc || "تلقائي"}`,
+                })
+              : null,
+          ]),
+          el("div", { className: "data-card-footer" }, [
+            el("span", {
+              className: `card-status-pill ${isInactive ? "card-status-pill--inactive" : "card-status-pill--active"}`,
+              text: isInactive ? "معطلة" : r.is_quick_preset ? "نشطة • اختصار سريع" : "نشطة",
+            }),
+            el("span", { className: "data-card-details-hint" }, [
+              el("span", { text: "التفاصيل" }),
+              createIcon("chevronLeft", { size: 13 }),
+            ]),
+          ]),
+        ]
+      );
+    },
+    selectable: true,
+    pagination: {
+      enabled: true,
+      pageSize: 10,
+      pageSizeOptions: [10, 25, 50, 100],
+    },
+    bulkEdit: {
+      fields: [
+        {
+          key: "tone",
+          label: "النمط اللوني",
+          type: "enum",
+          options: OPERATION_TONES,
+        },
+        {
+          key: "default_price_list",
+          label: "التسعير الافتراضي",
+          type: "enum",
+          options: DEFAULT_PRICE_LIST_CHOICES.map((p) => ({ value: p, label: p || "غير محدد" })),
+        },
+        {
+          key: "is_quick_preset",
+          label: "اختصار سريع",
+          type: "boolean",
+          checkboxLabel: "إظهار كاختصار سريع في دفتر الحركات",
+        },
+        {
+          key: "is_active",
+          label: "حالة التفعيل",
+          type: "boolean",
+          checkboxLabel: "نوع عملية نشط ومتاح في دفتر الحركات",
+        },
+        { key: "notes", label: "الملاحظات", type: "text", multiline: true, maxLength: 500 },
+      ],
+      validate: (patch) => {
+        if ("notes" in patch && normalizeText(patch.notes).length > 500) {
+          return "الملاحظات يجب ألا تتجاوز 500 حرف.";
+        }
+        return null;
+      },
+      onSave: async ({ selectedRows, patch }) => {
+        let updated = 0;
+        let failed = 0;
+        for (const r of selectedRows) {
+          try {
+            await operationTypesService.update(r.id, {
+              ...r,
+              tone: "tone" in patch ? patch.tone : r.tone,
+              default_price_list:
+                "default_price_list" in patch ? patch.default_price_list : r.default_price_list,
+              is_quick_preset:
+                "is_quick_preset" in patch ? Boolean(patch.is_quick_preset) : Boolean(r.is_quick_preset),
+              is_active: "is_active" in patch ? Boolean(patch.is_active) : r.is_active !== false,
+              notes: "notes" in patch ? patch.notes : r.notes || "",
+            });
+            updated++;
+          } catch (_) {
+            failed++;
+          }
+        }
+        await loadData();
+        if (failed > 0 && updated === 0) {
+          throw new Error("تعذر تحديث العمليات المحددة.");
+        }
+        showToast(
+          failed > 0
+            ? `تم تحديث ${formatNumber(updated, 0)} عملية وفشل ${formatNumber(failed, 0)}.`
+            : `تم تحديث ${formatNumber(updated, 0)} عملية بنجاح.`,
+          failed > 0 ? "warning" : "success"
+        );
+      },
+    },
+    onBulkDelete: async (selectedRows) => {
+      let deleted = 0;
+      let failed = 0;
+      for (const r of selectedRows) {
+        try {
+          await operationTypesService.remove(r.id);
+          deleted++;
+        } catch (_) {
+          failed++;
+        }
+      }
+      await loadData();
+      showToast(
+        failed > 0
+          ? `تم حذف ${formatNumber(deleted, 0)} عملية وتعذر حذف ${formatNumber(failed, 0)} (ربما مستخدمة في الحركات).`
+          : `تم حذف ${formatNumber(deleted, 0)} عملية بنجاح.`,
+        failed > 0 ? "warning" : "success"
+      );
+    },
+    quickEntry: {
+      gridTitle: "إدخال سريع متعدد — أنواع العمليات",
+      fields: [
+        { key: "sort_order", label: "الترتيب", type: "number", defaultValue: 10 },
+        { key: "name", label: "اسم العملية", type: "text", required: true, unique: true, maxLength: 80, placeholder: "مثال: إهلاك تشغيل" },
+        { key: "tone", label: "اللون", type: "enum", options: OPERATION_TONES, defaultValue: "adjustment" },
+        {
+          key: "default_price_list",
+          label: "التسعير",
+          type: "enum",
+          options: DEFAULT_PRICE_LIST_CHOICES.map((p) => ({ value: p, label: p || "تلقائي" })),
+          defaultValue: "",
+        },
+        { key: "preset_label", label: "عنوان الاختصار", type: "text", maxLength: 60, placeholder: "اختياري" },
+      ],
+      validate: (record, allRows) =>
+        validateOperationTypePayload(
+          {
+            ...record,
+            is_quick_preset: Boolean(normalizeText(record.preset_label)),
+          },
+          [...state.operationTypes, ...(allRows || []).filter((r) => r !== record)],
+          state.accounts,
+          null
+        ),
+      onCreateRow: (record) =>
+        operationTypesService.create({
+          ...record,
+          is_quick_preset: Boolean(normalizeText(record.preset_label)),
+        }),
+      onComplete: () => loadData(),
+    },
+    primaryAction: {
+      label: "إضافة نوع عملية",
+      icon: "plus",
+      onClick: () => openOperationTypeFormModal(null),
+    },
+    onRefresh: () => loadData(),
+    emptyTitle: "لا توجد أنواع عمليات معرّفة بعد.",
+    emptyFilteredTitle: "لا توجد نتائج مطابقة للبحث.",
+    emptyActionLabel: "إضافة نوع عملية",
+    onCreateEmpty: () => openOperationTypeFormModal(null),
+    onRetry: () => loadData(),
+  });
+
+  const kpiSlot = el("div");
+  const tableSlot = el("div");
+  let slotsMounted = false;
+
+  function ensureSlots() {
+    if (slotsMounted) return;
+    tableSlot.replaceChildren(dataTable.element);
+    container.replaceChildren(kpiSlot, tableSlot);
+    slotsMounted = true;
+  }
+
+  function preserveScroll(fn) {
+    const prevY = window.scrollY;
+    fn();
+    if (window.scrollY !== prevY) {
+      window.scrollTo({ top: prevY, behavior: "instant" });
+    }
+  }
+
+  function render() {
+    ensureSlots();
+    preserveScroll(() => {
+      kpiSlot.replaceChildren(renderKpis());
+      dataTable.setData(state.operationTypes, {
+        loading: state.loading,
+        error: state.error,
+      });
+    });
+  }
+
+  function handleKeyDown(e) {
+    if (matchesShortcutEvent(e, "Ctrl+Shift+N")) {
+      e.preventDefault();
+      openOperationTypeFormModal(null);
+    }
+  }
+
+  return {
+    mount() {
+      ensureSlots();
+      document.addEventListener("keydown", handleKeyDown);
+      loadData();
+    },
+    destroy() {
+      document.removeEventListener("keydown", handleKeyDown);
+      dataTable.destroy();
+    },
+  };
+}

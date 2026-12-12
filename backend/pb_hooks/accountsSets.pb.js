@@ -22,3 +22,29 @@ onRecordValidate((e) => {
 
   return e.next();
 }, "accountsSets");
+
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  try {
+    const opCol = $app.findCollectionByNameOrId("operationTypes");
+    if (opCol) {
+      const linked = $app.findRecordsByFilter(
+        "operationTypes",
+        "allowed_from_sets ?= {:setId} || allowed_to_sets ?= {:setId}",
+        "",
+        1,
+        0,
+        { setId: record.id }
+      );
+      if (linked.length > 0) {
+        throw new BadRequestError("لا يمكن حذف فئة الحسابات لأنها مرتبطة بقواعد جدول أنواع العمليات.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
+  return e.next();
+}, "accountsSets");

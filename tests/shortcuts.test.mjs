@@ -106,3 +106,62 @@ test("createShortcutRegistry respects scopes, overlays, input guards, and when p
 
   assert.deepEqual(calls, ["new", "search", "modalSave"]);
 });
+
+test("screen-switching shortcuts (1-9, Shift+1-9, [, ], Alt+[, Alt+]) work on EN/AR layouts without Alt+Number", () => {
+  assert.equal(
+    matchesShortcutEvent({ key: "١", code: "Digit1", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, "1"),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent({ key: "!", code: "Digit1", ctrlKey: false, shiftKey: true, altKey: false, metaKey: false }, "Shift+1"),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent({ key: "د", code: "BracketRight", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, "]"),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent({ key: "ج", code: "BracketLeft", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, "["),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent({ key: "]", code: "BracketRight", ctrlKey: false, shiftKey: false, altKey: true, metaKey: false }, "Alt+]"),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent({ key: "[", code: "BracketLeft", ctrlKey: false, shiftKey: false, altKey: true, metaKey: false }, "Alt+["),
+    true
+  );
+
+  // Digits & brackets should NOT fire inside text inputs
+  const registry = createShortcutRegistry({ isOverlayOpen: () => false });
+  let navigated = null;
+  registry.register("global.nav.1", {
+    keys: "1",
+    altKeys: ["Shift+1"],
+    scope: "global",
+    handler: () => { navigated = "daily-transactions"; },
+  });
+  registry.register("global.navNext", {
+    keys: "]",
+    altKeys: ["Alt+]"],
+    scope: "global",
+    handler: () => { navigated = "next"; },
+  });
+
+  assert.equal(
+    registry.handleKeyDown({ key: "1", code: "Digit1", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: { tagName: "INPUT", type: "text" } }),
+    false
+  );
+  assert.equal(
+    registry.handleKeyDown({ key: "1", code: "Digit1", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: { tagName: "BODY" } }),
+    true
+  );
+  assert.equal(navigated, "daily-transactions");
+
+  assert.equal(
+    registry.handleKeyDown({ key: "د", code: "BracketRight", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, target: { tagName: "BODY" } }),
+    true
+  );
+  assert.equal(navigated, "next");
+});

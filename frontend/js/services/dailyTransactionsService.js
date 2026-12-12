@@ -14,62 +14,6 @@ import {
 
 export { formatDateDmy, getTodayDmyDate, getTodayIsoDate };
 
-export const TRANSACTION_TYPES = [
-  { value: "شراء", label: "شراء", tone: "purchase" },
-  { value: "بيع", label: "بيع", tone: "sale" },
-  { value: "إنتاج", label: "إنتاج", tone: "production" },
-  { value: "صرف خامات للإنتاج", label: "صرف خامات للإنتاج", tone: "issue" },
-  { value: "نقل مخزني", label: "نقل مخزني", tone: "transfer" },
-  { value: "مرتجع شراء", label: "مرتجع شراء", tone: "return-purchase" },
-  { value: "مرتجع بيع", label: "مرتجع بيع", tone: "return-sale" },
-  { value: "تسوية جردية", label: "تسوية جردية", tone: "adjustment" },
-  { value: "تالف / هالك", label: "تالف / هالك", tone: "scrap" },
-  { value: "رصيد افتتاحي", label: "رصيد افتتاحي", tone: "opening" },
-];
-
-export const TRANSACTION_TYPE_ACCOUNT_RULES = {
-  "شراء": {
-    fromSets: ["مورد", "مورد لبن", "خزينة", "موظف"],
-    toSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط", "مصاريف"],
-  },
-  "مرتجع شراء": {
-    fromSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط"],
-    toSets: ["مورد", "مورد لبن", "خزينة", "موظف"],
-  },
-  "بيع": {
-    fromSets: ["مخزن", "منفذ بيع", "سيارة"],
-    toSets: ["عميل", "منفذ بيع", "خزينة", "موظف"],
-  },
-  "مرتجع بيع": {
-    fromSets: ["عميل", "منفذ بيع", "خزينة", "موظف"],
-    toSets: ["مخزن", "منفذ بيع", "سيارة"],
-  },
-  "إنتاج": {
-    fromSets: ["تصنيع", "خط", "مخزن"],
-    toSets: ["مخزن"],
-  },
-  "صرف خامات للإنتاج": {
-    fromSets: ["مخزن"],
-    toSets: ["مخزن", "تصنيع", "خط"],
-  },
-  "نقل مخزني": {
-    fromSets: ["مخزن", "منفذ بيع", "سيارة"],
-    toSets: ["مخزن", "منفذ بيع", "سيارة"],
-  },
-  "تسوية جردية": {
-    fromSets: ["تسوية", "مخزن", "منفذ بيع", "سيارة"],
-    toSets: ["مخزن", "منفذ بيع", "سيارة", "تسوية"],
-  },
-  "تالف / هالك": {
-    fromSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط"],
-    toSets: ["مصاريف", "تسوية", "تصنيع"],
-  },
-  "رصيد افتتاحي": {
-    fromSets: ["تسوية", "مورد", "مورد لبن", "خزينة"],
-    toSets: ["مخزن", "منفذ بيع", "سيارة", "خزينة"],
-  },
-};
-
 export function getAccountSetName(account, accountSets = []) {
   if (!account) return "";
   if (account.expand?.account_set?.name) {
@@ -79,39 +23,231 @@ export function getAccountSetName(account, accountSets = []) {
   return foundSet ? normalizeText(foundSet.name) : "";
 }
 
-/**
- * إرجاع أسماء فئات الحسابات المسموح بها لحساب المصدر أو الوجهة وفق نوع العملية.
- */
-export function getAllowedAccountSetsForTransaction(transactionType, side = "from", { isReversal = false } = {}) {
-  const rule = TRANSACTION_TYPE_ACCOUNT_RULES[normalizeText(transactionType)];
-  if (!rule) return null;
-  const effectiveSide = isReversal ? (side === "from" ? "to" : "from") : side;
-  return effectiveSide === "from" ? rule.fromSets : rule.toSets;
+export const TX_MRU_STORAGE_KEY = "mes_tx_mru_accounts";
+
+export function findOperationTypeRecord(operationTypes = [], transactionType) {
+  const target = normalizeText(transactionType);
+  if (!target || !Array.isArray(operationTypes) || operationTypes.length === 0) return null;
+  return operationTypes.find((op) => normalizeText(op?.name) === target) || null;
+}
+
+export function getTransactionTypeOptions(operationTypes = [], includeType = "") {
+  const keepName = normalizeText(includeType);
+  const sorted = Array.isArray(operationTypes)
+    ? [...operationTypes].sort((a, b) => {
+        const orderDiff = Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        return String(a.name || "").localeCompare(String(b.name || ""), "ar");
+      })
+    : [];
+
+  const list = sorted
+    .filter((op) => op.is_active !== false || (keepName && normalizeText(op.name) === keepName))
+    .map((op) => ({
+      value: op.name,
+      label: op.name,
+      tone: op.tone || "adjustment",
+      record: op,
+    }));
+
+  if (keepName && !list.some((opt) => normalizeText(opt.value) === keepName)) {
+    list.push({ value: keepName, label: keepName, tone: "adjustment", record: null });
+  }
+  return list;
 }
 
 /**
- * تصفية قائمة الحسابات لإظهار الحسابات الصالحة فقط لنوع العملية المختار (من حساب / إلى حساب).
+ * إرجاع معرفات فئات الحسابات المسموحة من جدول operationTypes.
+ */
+export function getAllowedAccountSetIdsForTransaction(
+  transactionType,
+  side = "from",
+  { operationTypes = [], isReversal = false } = {}
+) {
+  const op = findOperationTypeRecord(operationTypes, transactionType);
+  if (!op) return null;
+  const effectiveSide = isReversal ? (side === "from" ? "to" : "from") : side;
+  const raw = effectiveSide === "from" ? op.allowed_from_sets : op.allowed_to_sets;
+  return Array.isArray(raw) ? raw.filter(Boolean) : [];
+}
+
+/**
+ * تصفية قائمة الحسابات لإظهار الحسابات الصالحة فقط لنوع العملية المختار وفق قواعد جدول operationTypes.
  */
 export function filterAccountsForTransaction(
   accounts = [],
-  accountSets = [],
+  _accountSets = [],
   transactionType,
   side = "from",
-  { includeAccountId = "", isReversal = false } = {}
+  { includeAccountId = "", isReversal = false, operationTypes = [] } = {}
 ) {
   const type = normalizeText(transactionType);
   if (!type) return [];
-  const allowedSets = getAllowedAccountSetsForTransaction(type, side, { isReversal });
   const keepId = normalizeText(includeAccountId);
+
+  const allowedSetIds = getAllowedAccountSetIdsForTransaction(type, side, {
+    operationTypes,
+    isReversal,
+  });
+
+  if (allowedSetIds === null) {
+    return keepId ? accounts.filter((acc) => acc.id === keepId) : [];
+  }
 
   return accounts.filter((acc) => {
     const isKeep = keepId && acc.id === keepId;
     if (acc.is_active === false && !isKeep) return false;
-    if (!allowedSets) return true;
-    const setName = getAccountSetName(acc, accountSets);
-    if (!setName) return true;
-    return allowedSets.includes(setName) || isKeep;
+    if (allowedSetIds.length === 0) return true;
+    return allowedSetIds.includes(acc.account_set) || isKeep;
   });
+}
+
+export function readMruAccountsMap() {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(TX_MRU_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+export function readMruAccountsForType(transactionType) {
+  const key = normalizeText(transactionType);
+  if (!key) return { from_account: "", to_account: "" };
+  const map = readMruAccountsMap();
+  const entry = map[key];
+  return {
+    from_account: normalizeText(entry?.from_account),
+    to_account: normalizeText(entry?.to_account),
+  };
+}
+
+export function saveMruAccountsForType(transactionType, { from_account = "", to_account = "" } = {}) {
+  const key = normalizeText(transactionType);
+  if (!key || typeof localStorage === "undefined") return;
+  try {
+    const map = readMruAccountsMap();
+    map[key] = {
+      from_account: normalizeText(from_account),
+      to_account: normalizeText(to_account),
+      updated_at: Date.now(),
+    };
+    localStorage.setItem(TX_MRU_STORAGE_KEY, JSON.stringify(map));
+  } catch (_) {
+    // تجاهل أخطاء سعة التخزين بصمت
+  }
+}
+
+export function findReorderSourceWarehouse({ reorderLevels = [], toAccount = "", item = "" } = {}) {
+  const destId = normalizeText(toAccount);
+  const itemId = normalizeText(item);
+  if (!destId || !itemId || !Array.isArray(reorderLevels) || reorderLevels.length === 0) return "";
+  const match = reorderLevels.find(
+    (rl) =>
+      rl &&
+      rl.is_active !== false &&
+      rl.warehouse === destId &&
+      rl.item === itemId &&
+      normalizeText(rl.warehouse_type) === "سحب من مخزن آخر" &&
+      normalizeText(rl.source_warehouse)
+  );
+  return match ? normalizeText(match.source_warehouse) : "";
+}
+
+/**
+ * اختيار الحسابات الافتراضية بذكاء لكل نوع عملية وفق الأولوية:
+ * 1. قاعدة السحب من مخزن آخر في حد الطلب (عند النقل المخزني)
+ * 2. الحساب الافتراضي المعرّف في جدول operationTypes
+ * 3. الاختيار التلقائي إذا كان هناك حساب واحد فقط مطابق
+ * 4. آخر حساب مستخدم (MRU) لنفس نوع العملية
+ */
+export function resolveSmartAccountDefaults({
+  transactionType,
+  accounts = [],
+  accountSets = [],
+  operationTypes = [],
+  reorderLevels = [],
+  mruOverride = null,
+  toAccount = "",
+  item = "",
+  includeFromId = "",
+  includeToId = "",
+  isReversal = false,
+} = {}) {
+  const opType = findOperationTypeRecord(operationTypes, transactionType);
+  const validFrom = filterAccountsForTransaction(accounts, accountSets, transactionType, "from", {
+    includeAccountId: includeFromId,
+    isReversal,
+    operationTypes,
+  });
+  const validTo = filterAccountsForTransaction(accounts, accountSets, transactionType, "to", {
+    includeAccountId: includeToId,
+    isReversal,
+    operationTypes,
+  });
+
+  const validFromIds = new Set(validFrom.map((a) => a.id));
+  const validToIds = new Set(validTo.map((a) => a.id));
+  const mru = mruOverride || readMruAccountsForType(transactionType);
+
+  let suggestedTo = "";
+  let toSource = "none";
+
+  const opDefaultTo = isReversal
+    ? normalizeText(opType?.default_from_account)
+    : normalizeText(opType?.default_to_account);
+
+  if (opDefaultTo && validToIds.has(opDefaultTo)) {
+    suggestedTo = opDefaultTo;
+    toSource = "op_default";
+  } else if (validTo.length === 1) {
+    suggestedTo = validTo[0].id;
+    toSource = "single_option";
+  } else if (mru.to_account && validToIds.has(mru.to_account)) {
+    suggestedTo = mru.to_account;
+    toSource = "mru";
+  }
+
+  let suggestedFrom = "";
+  let fromSource = "none";
+
+  const isTransferOp =
+    normalizeText(transactionType) === "نقل مخزني" || opType?.tone === "transfer";
+  const effectiveDest = normalizeText(toAccount) || suggestedTo;
+  const reorderSource = isTransferOp
+    ? findReorderSourceWarehouse({ reorderLevels, toAccount: effectiveDest, item })
+    : "";
+
+  const opDefaultFrom = isReversal
+    ? normalizeText(opType?.default_to_account)
+    : normalizeText(opType?.default_from_account);
+
+  if (reorderSource && validFromIds.has(reorderSource) && reorderSource !== effectiveDest) {
+    suggestedFrom = reorderSource;
+    fromSource = "reorder_rule";
+  } else if (opDefaultFrom && validFromIds.has(opDefaultFrom) && opDefaultFrom !== suggestedTo) {
+    suggestedFrom = opDefaultFrom;
+    fromSource = "op_default";
+  } else if (validFrom.length === 1 && validFrom[0].id !== suggestedTo) {
+    suggestedFrom = validFrom[0].id;
+    fromSource = "single_option";
+  } else if (mru.from_account && validFromIds.has(mru.from_account) && mru.from_account !== suggestedTo) {
+    suggestedFrom = mru.from_account;
+    fromSource = "mru";
+  }
+
+  return {
+    from_account: suggestedFrom,
+    to_account: suggestedTo,
+    fromSource,
+    toSource,
+    validFrom,
+    validTo,
+    opType,
+  };
 }
 
 export const TRANSACTION_STATUSES = [
@@ -233,27 +369,24 @@ export function resolvePriceFromRelation(relation, priceList) {
   return Number.isFinite(price) && price > 0 ? price : null;
 }
 
-export function suggestDefaultPriceList(transactionType, availableOptions = []) {
+export function suggestDefaultPriceList(
+  transactionType,
+  availableOptions = [],
+  operationTypes = []
+) {
   const type = normalizeText(transactionType);
   const availableSet = new Set(availableOptions.map((o) => o.value));
 
-  let preferredOrder = [];
-  if (type === "شراء" || type === "مرتجع شراء") {
-    preferredOrder = ["سعر شراء"];
-  } else if (type === "بيع" || type === "مرتجع بيع") {
-    preferredOrder = ["سعر جملة", "سعر قطاعي", "سعر خاص"];
-  } else if (
-    type === "صرف خامات للإنتاج" ||
-    type === "نقل مخزني" ||
-    type === "تالف / هالك" ||
-    type === "تسوية جردية" ||
-    type === "رصيد افتتاحي"
-  ) {
-    preferredOrder = ["سعر شراء"];
+  const op = findOperationTypeRecord(operationTypes, type);
+  const configuredDefault = normalizeText(op?.default_price_list);
+  if (configuredDefault && (configuredDefault === "يدوي" || availableSet.has(configuredDefault))) {
+    return configuredDefault;
   }
 
-  for (const candidate of preferredOrder) {
-    if (availableSet.has(candidate)) return candidate;
+  if (op?.tone === "sale" || op?.tone === "return-sale") {
+    for (const candidate of ["سعر جملة", "سعر قطاعي", "سعر خاص"]) {
+      if (availableSet.has(candidate)) return candidate;
+    }
   }
   return "يدوي";
 }
@@ -275,17 +408,46 @@ export function computeTransactionTotals({ quantity, conversionFactor, unitPrice
  * - تصفية قائمة الأسعار المتاحة للوحدة وملء/قفل سعر الوحدة الاسترشادي أو تفريغه لليدوي
  * - حساب إجمالي الكمية وإجمالي السعر لحظياً
  */
-export function syncQuickEntryTransactionRow(rowData, changedKey, relations = [], { accounts = [], accountSets = [] } = {}) {
+export function syncQuickEntryTransactionRow(
+  rowData,
+  changedKey,
+  relations = [],
+  { accounts = [], accountSets = [], operationTypes = [], reorderLevels = [], applySmartDefaults = false } = {}
+) {
   if (!rowData || typeof rowData !== "object") return rowData;
 
   if (changedKey === "transaction_type" && accounts.length > 0) {
-    const validFrom = filterAccountsForTransaction(accounts, accountSets, rowData.transaction_type, "from");
+    const validFrom = filterAccountsForTransaction(accounts, accountSets, rowData.transaction_type, "from", {
+      operationTypes,
+    });
     if (rowData.from_account && !validFrom.some((a) => a.id === rowData.from_account)) {
       rowData.from_account = "";
     }
-    const validTo = filterAccountsForTransaction(accounts, accountSets, rowData.transaction_type, "to");
+    const validTo = filterAccountsForTransaction(accounts, accountSets, rowData.transaction_type, "to", {
+      operationTypes,
+    });
     if (rowData.to_account && !validTo.some((a) => a.id === rowData.to_account)) {
       rowData.to_account = "";
+    }
+  }
+
+  if (applySmartDefaults && accounts.length > 0 && (changedKey === "transaction_type" || changedKey === "to_account" || changedKey === "item")) {
+    const smart = resolveSmartAccountDefaults({
+      transactionType: rowData.transaction_type,
+      accounts,
+      accountSets,
+      operationTypes,
+      reorderLevels,
+      toAccount: rowData.to_account,
+      item: rowData.item,
+    });
+    if (changedKey === "transaction_type") {
+      if (!rowData.to_account && smart.to_account) rowData.to_account = smart.to_account;
+      if (!rowData.from_account && smart.from_account && smart.from_account !== rowData.to_account) {
+        rowData.from_account = smart.from_account;
+      }
+    } else if ((changedKey === "to_account" || changedKey === "item") && smart.fromSource === "reorder_rule" && !rowData.from_account) {
+      rowData.from_account = smart.from_account;
     }
   }
 
@@ -310,10 +472,10 @@ export function syncQuickEntryTransactionRow(rowData, changedKey, relations = []
   if (changedKey === "item" || changedKey === "unit" || changedKey === "transaction_type" || !currentPriceValid) {
     if (changedKey === "item" || changedKey === "unit" || !currentPriceValid) {
       rowData.price_list = rel
-        ? suggestDefaultPriceList(rowData.transaction_type, availablePrices)
+        ? suggestDefaultPriceList(rowData.transaction_type, availablePrices, operationTypes)
         : "يدوي";
     } else if (changedKey === "transaction_type") {
-      rowData.price_list = suggestDefaultPriceList(rowData.transaction_type, availablePrices);
+      rowData.price_list = suggestDefaultPriceList(rowData.transaction_type, availablePrices, operationTypes);
     }
   }
 
@@ -559,7 +721,7 @@ export function validateDailyTransactionPayload(
   relations = [],
   editingId = null,
   existingRecord = null,
-  { accounts = [], accountSets = [] } = {}
+  { accounts = [], accountSets = [], operationTypes = [] } = {}
 ) {
   if (editingId && existingRecord) {
     const origStatus = normalizeText(existingRecord.status);
@@ -595,8 +757,16 @@ export function validateDailyTransactionPayload(
     return "يجب إدخال سبب الإلغاء الموثق.";
   }
 
-  if (!transactionType || !TRANSACTION_TYPES.some((t) => t.value === transactionType)) {
+  const matchedOp = findOperationTypeRecord(operationTypes, transactionType);
+
+  if (!transactionType) {
     return "يرجى اختيار نوع العملية.";
+  }
+  if (!matchedOp) {
+    return "نوع العملية المختار غير معرّف في جدول أنواع العمليات.";
+  }
+  if (!editingId && matchedOp.is_active === false) {
+    return "نوع العملية المختار معطّل حالياً.";
   }
 
   if (!fromAccount) {
@@ -615,18 +785,25 @@ export function validateDailyTransactionPayload(
     const isReversal = Boolean(normalizeText(payload.reversed_transaction));
     const fromAccObj = accounts.find((a) => a.id === fromAccount);
     const toAccObj = accounts.find((a) => a.id === toAccount);
-    const allowedFromSets = getAllowedAccountSetsForTransaction(transactionType, "from", { isReversal });
-    const allowedToSets = getAllowedAccountSetsForTransaction(transactionType, "to", { isReversal });
 
-    if (fromAccObj && allowedFromSets) {
-      const fromSet = getAccountSetName(fromAccObj, accountSets);
-      if (fromSet && !allowedFromSets.includes(fromSet)) {
+    const allowedFromIds = getAllowedAccountSetIdsForTransaction(transactionType, "from", {
+      operationTypes,
+      isReversal,
+    });
+    const allowedToIds = getAllowedAccountSetIdsForTransaction(transactionType, "to", {
+      operationTypes,
+      isReversal,
+    });
+
+    if (fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
+      if (!allowedFromIds.includes(fromAccObj.account_set)) {
+        const fromSet = getAccountSetName(fromAccObj, accountSets);
         return `حساب المصدر "${fromAccObj.name}" (${fromSet}) غير صالح لنوع العملية "${transactionType}".`;
       }
     }
-    if (toAccObj && allowedToSets) {
-      const toSet = getAccountSetName(toAccObj, accountSets);
-      if (toSet && !allowedToSets.includes(toSet)) {
+    if (toAccObj && Array.isArray(allowedToIds) && allowedToIds.length > 0) {
+      if (!allowedToIds.includes(toAccObj.account_set)) {
+        const toSet = getAccountSetName(toAccObj, accountSets);
         return `حساب الوجهة "${toAccObj.name}" (${toSet}) غير صالح لنوع العملية "${transactionType}".`;
       }
     }
@@ -720,7 +897,7 @@ export function getDailyTransactionsBulkDeleteGuard(selectedRows = []) {
 export function validateDailyTransactionsBulkEdit(
   patch = {},
   selectedRows = [],
-  { relations = [], accounts = [], accountSets = [] } = {}
+  { relations = [], accounts = [], accountSets = [], operationTypes = [] } = {}
 ) {
   const guard = getDailyTransactionsBulkEditGuard(selectedRows);
   if (guard) return guard;
@@ -731,7 +908,7 @@ export function validateDailyTransactionsBulkEdit(
       relations,
       row.id,
       row,
-      { accounts, accountSets }
+      { accounts, accountSets, operationTypes }
     );
     if (err) return err;
   }

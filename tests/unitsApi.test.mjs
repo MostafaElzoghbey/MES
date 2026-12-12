@@ -82,7 +82,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
   assert.match(html, /lang="ar" dir="rtl"/);
-  assert.match(html, /وحدات القياس/);
+  assert.match(html, /الحركات اليومية/);
 
   const jsRes = await fetch(`${BASE_URL}/js/pages/unitsPage.js`);
   assert.equal(jsRes.status, 200);

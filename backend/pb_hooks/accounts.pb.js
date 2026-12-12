@@ -102,5 +102,24 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  try {
+    const opCol = $app.findCollectionByNameOrId("operationTypes");
+    if (opCol) {
+      const linkedOps = $app.findRecordsByFilter(
+        "operationTypes",
+        "default_from_account = {:accId} || default_to_account = {:accId}",
+        "",
+        1,
+        0,
+        { accId: record.id }
+      );
+      if (linkedOps.length > 0) {
+        throw new BadRequestError("لا يمكن حذف الحساب لأنه معيّن كحساب افتراضي في جدول أنواع العمليات.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "accounts");

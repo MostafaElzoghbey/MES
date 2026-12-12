@@ -113,22 +113,29 @@ onRecordValidate((e) => {
   }
   const compactDate = `${dateMatch[1]}${dateMatch[2]}${dateMatch[3]}`;
 
-  // 3. Validate transaction_type
-  const allowedTypes = [
-    "شراء",
-    "بيع",
-    "إنتاج",
-    "صرف خامات للإنتاج",
-    "نقل مخزني",
-    "مرتجع شراء",
-    "مرتجع بيع",
-    "تسوية جردية",
-    "تالف / هالك",
-    "رصيد افتتاحي",
-  ];
+  // 3. Validate transaction_type dynamically from `operationTypes` (fallback if migration not applied yet)
   const transactionType = normalizeText(record.getString("transaction_type"));
-  if (!transactionType || allowedTypes.indexOf(transactionType) === -1) {
-    throw new BadRequestError("نوع العملية المحدد غير صالح.");
+  if (!transactionType) {
+    throw new BadRequestError("نوع العملية مطلوب.");
+  }
+
+  let opTypesCol = null;
+  try {
+    opTypesCol = $app.findCollectionByNameOrId("operationTypes");
+  } catch (_) {
+    opTypesCol = null;
+  }
+
+  let opTypeRecord = null;
+  if (opTypesCol) {
+    try {
+      opTypeRecord = $app.findFirstRecordByData("operationTypes", "name", transactionType);
+    } catch (_) {
+      throw new BadRequestError(`نوع العملية "${transactionType}" غير معرّف في جدول أنواع العمليات.`);
+    }
+    if (record.isNew() && !opTypeRecord.getBool("is_active")) {
+      throw new BadRequestError(`نوع العملية "${transactionType}" معطّل حالياً.`);
+    }
   }
 
   // 4. Validate from_account & to_account
@@ -157,71 +164,31 @@ onRecordValidate((e) => {
     throw new BadRequestError("حساب الوجهة (إلى حساب) غير موجود في دليل الحسابات.");
   }
 
-  // Enforce valid account categories per transaction_type (swapped for reversals)
-  const txAccountRules = {
-    "شراء": {
-      fromSets: ["مورد", "مورد لبن", "خزينة", "موظف"],
-      toSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط", "مصاريف"],
-    },
-    "مرتجع شراء": {
-      fromSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط"],
-      toSets: ["مورد", "مورد لبن", "خزينة", "موظف"],
-    },
-    "بيع": {
-      fromSets: ["مخزن", "منفذ بيع", "سيارة"],
-      toSets: ["عميل", "منفذ بيع", "خزينة", "موظف"],
-    },
-    "مرتجع بيع": {
-      fromSets: ["عميل", "منفذ بيع", "خزينة", "موظف"],
-      toSets: ["مخزن", "منفذ بيع", "سيارة"],
-    },
-    "إنتاج": {
-      fromSets: ["تصنيع", "خط", "مخزن"],
-      toSets: ["مخزن"],
-    },
-    "صرف خامات للإنتاج": {
-      fromSets: ["مخزن"],
-      toSets: ["مخزن", "تصنيع", "خط"],
-    },
-    "نقل مخزني": {
-      fromSets: ["مخزن", "منفذ بيع", "سيارة"],
-      toSets: ["مخزن", "منفذ بيع", "سيارة"],
-    },
-    "تسوية جردية": {
-      fromSets: ["تسوية", "مخزن", "منفذ بيع", "سيارة"],
-      toSets: ["مخزن", "منفذ بيع", "سيارة", "تسوية"],
-    },
-    "تالف / هالك": {
-      fromSets: ["مخزن", "منفذ بيع", "سيارة", "تصنيع", "خط"],
-      toSets: ["مصاريف", "تسوية", "تصنيع"],
-    },
-    "رصيد افتتاحي": {
-      fromSets: ["تسوية", "مورد", "مورد لبن", "خزينة"],
-      toSets: ["مخزن", "منفذ بيع", "سيارة", "خزينة"],
-    },
-  };
-  const isReversal = hasStatusField && Boolean(normalizeText(record.getString("reversed_transaction")));
-  const rule = txAccountRules[transactionType];
-  if (rule) {
-    const getSetName = (acc) => {
-      const setId = normalizeText(acc.getString("account_set"));
+  // Enforce dynamic account category rules from `operationTypes` (swapped for reversals)
+  if (opTypeRecord) {
+    const isReversal = hasStatusField && Boolean(normalizeText(record.getString("reversed_transaction")));
+    const rawFromSets = (opTypeRecord.getStringSlice("allowed_from_sets") || []).filter(Boolean);
+    const rawToSets = (opTypeRecord.getStringSlice("allowed_to_sets") || []).filter(Boolean);
+    const allowedFromSetIds = isReversal ? rawToSets : rawFromSets;
+    const allowedToSetIds = isReversal ? rawFromSets : rawToSets;
+
+    const fromSetId = normalizeText(fromAccountRec.getString("account_set"));
+    const toSetId = normalizeText(toAccountRec.getString("account_set"));
+
+    const getSetNameById = (setId) => {
       if (!setId) return "";
       try {
-        const setRec = $app.findRecordById("accountsSets", setId);
-        return normalizeText(setRec.getString("name"));
+        return normalizeText($app.findRecordById("accountsSets", setId).getString("name"));
       } catch (_) {
-        return "";
+        return setId;
       }
     };
-    const fromSetName = getSetName(fromAccountRec);
-    const toSetName = getSetName(toAccountRec);
-    const allowedFrom = isReversal ? rule.toSets : rule.fromSets;
-    const allowedTo = isReversal ? rule.fromSets : rule.toSets;
-    if (fromSetName && allowedFrom.indexOf(fromSetName) === -1) {
-      throw new BadRequestError(`فئة حساب المصدر ("${fromSetName}") غير صالحة لنوع العملية "${transactionType}".`);
+
+    if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
+      throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
     }
-    if (toSetName && allowedTo.indexOf(toSetName) === -1) {
-      throw new BadRequestError(`فئة حساب الوجهة ("${toSetName}") غير صالحة لنوع العملية "${transactionType}".`);
+    if (allowedToSetIds.length > 0 && allowedToSetIds.indexOf(toSetId) === -1) {
+      throw new BadRequestError(`فئة حساب الوجهة ("${getSetNameById(toSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
     }
   }
 

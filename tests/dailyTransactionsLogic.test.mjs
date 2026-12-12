@@ -22,6 +22,35 @@ import {
 import { computeStockAlertStatus } from "../frontend/js/services/reorderLevelsService.js";
 import { coerceImportedValue } from "../frontend/js/utils/excelEngine.js";
 
+const SAMPLE_SETS = [
+  { id: "s_sup", name: "مورد لبن" },
+  { id: "s_wh", name: "مخزن" },
+  { id: "s_cust", name: "عميل" },
+];
+
+const SAMPLE_OPERATION_TYPES = [
+  {
+    id: "op_purchase",
+    name: "شراء",
+    tone: "purchase",
+    allowed_from_sets: ["s_sup"],
+    allowed_to_sets: ["s_wh"],
+    default_price_list: "سعر شراء",
+    is_active: true,
+    sort_order: 1,
+  },
+  {
+    id: "op_sale",
+    name: "بيع",
+    tone: "sale",
+    allowed_from_sets: ["s_wh"],
+    allowed_to_sets: ["s_cust"],
+    default_price_list: "سعر جملة",
+    is_active: true,
+    sort_order: 2,
+  },
+];
+
 const SAMPLE_RELATIONS = [
   {
     id: "rel_milk_can",
@@ -123,9 +152,9 @@ test("getAvailablePriceOptionsForRelation exposes only existing indicative price
   assert.equal(resolvePriceFromRelation(SAMPLE_RELATIONS[1], "سعر قطاعي"), null);
   assert.equal(resolvePriceFromRelation(SAMPLE_RELATIONS[1], "يدوي"), null);
 
-  assert.equal(suggestDefaultPriceList("شراء", boxPrices), "يدوي");
-  assert.equal(suggestDefaultPriceList("بيع", boxPrices), "سعر جملة");
-  assert.equal(suggestDefaultPriceList("شراء", canPrices), "سعر شراء");
+  assert.equal(suggestDefaultPriceList("شراء", boxPrices, SAMPLE_OPERATION_TYPES), "يدوي");
+  assert.equal(suggestDefaultPriceList("بيع", boxPrices, SAMPLE_OPERATION_TYPES), "سعر جملة");
+  assert.equal(suggestDefaultPriceList("شراء", canPrices, SAMPLE_OPERATION_TYPES), "سعر شراء");
 });
 
 test("DD/MM/YYYY date formatting, parsing, totals, and transaction_number generator work accurately", () => {
@@ -169,7 +198,7 @@ test("syncQuickEntryTransactionRow keeps quick entry synced with form logic", ()
     unit_price: "",
   };
 
-  syncQuickEntryTransactionRow(row, "item", SAMPLE_RELATIONS);
+  syncQuickEntryTransactionRow(row, "item", SAMPLE_RELATIONS, { operationTypes: SAMPLE_OPERATION_TYPES });
   assert.equal(row.unit, "unit_can");
   assert.equal(row.conversion_factor, "1");
   assert.equal(row.price_list, "سعر شراء");
@@ -179,7 +208,7 @@ test("syncQuickEntryTransactionRow keeps quick entry synced with form logic", ()
 
   // Switch unit to qist (factor 4, purchase_price 1100)
   row.unit = "unit_qist";
-  syncQuickEntryTransactionRow(row, "unit", SAMPLE_RELATIONS);
+  syncQuickEntryTransactionRow(row, "unit", SAMPLE_RELATIONS, { operationTypes: SAMPLE_OPERATION_TYPES });
   assert.equal(row.conversion_factor, "4");
   assert.equal(row.unit_price, "1100");
   assert.equal(row.total_quantity, "12");
@@ -187,7 +216,7 @@ test("syncQuickEntryTransactionRow keeps quick entry synced with form logic", ()
 
   // Switch price_list to manual -> clears unit_price
   row.price_list = "يدوي";
-  syncQuickEntryTransactionRow(row, "price_list", SAMPLE_RELATIONS);
+  syncQuickEntryTransactionRow(row, "price_list", SAMPLE_RELATIONS, { operationTypes: SAMPLE_OPERATION_TYPES });
   assert.equal(row.unit_price, "");
   assert.equal(row.total_price, "");
 });
@@ -207,32 +236,65 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     status: "معتمد",
   };
 
-  assert.equal(validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS), null);
+  assert.equal(
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, null, null, {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }),
+    null
+  );
+
+  // Without a matching operationType record, validation must reject (no static fallback)
+  assert.match(
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, null, null, { operationTypes: [] }),
+    /غير معرّف في جدول أنواع العمليات/
+  );
 
   // Editing an approved or cancelled transaction directly is blocked
   assert.match(
-    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_1", { status: "معتمد" }),
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_1", { status: "معتمد" }, {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }),
     /لا يمكن تعديل الحركة المعتمدة/
   );
   assert.match(
-    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_2", { status: "ملغى" }),
+    validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, "tx_2", { status: "ملغى" }, {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }),
     /لا يمكن تعديل حركة ملغاة/
   );
   // Editing a draft is allowed
   assert.equal(
-    validateDailyTransactionPayload({ ...baseValid, status: "مسودة" }, SAMPLE_RELATIONS, "tx_3", { status: "مسودة" }),
+    validateDailyTransactionPayload(
+      { ...baseValid, status: "مسودة" },
+      SAMPLE_RELATIONS,
+      "tx_3",
+      { status: "مسودة" },
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
     null
   );
 
   // Cancelled without reason rejected
   assert.match(
-    validateDailyTransactionPayload({ ...baseValid, status: "ملغى", cancel_reason: "" }, SAMPLE_RELATIONS),
+    validateDailyTransactionPayload(
+      { ...baseValid, status: "ملغى", cancel_reason: "" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
     /سبب الإلغاء/
   );
 
   // Unlinked unit rejected
   assert.match(
-    validateDailyTransactionPayload({ ...baseValid, unit: "unit_box" }, SAMPLE_RELATIONS),
+    validateDailyTransactionPayload(
+      { ...baseValid, unit: "unit_box" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
     /غير مرتبطة بهذا الصنف/
   );
 });
@@ -286,35 +348,45 @@ test("computeWarehouseStockBalances counts approved transactions only and flags 
   assert.equal(coerceImportedValue(new Date(Date.UTC(2026, 11, 10)), { type: "date" }), "2026-12-10");
 });
 
-test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict from/to accounts per transaction_type", () => {
-  const accountSets = [
-    { id: "s_sup", name: "مورد لبن" },
-    { id: "s_wh", name: "مخزن" },
-    { id: "s_cust", name: "عميل" },
-  ];
+test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict from/to accounts per operationTypes", () => {
+  const accountSets = SAMPLE_SETS;
   const accounts = [
     { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
     { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
     { id: "acc_cust", name: "أسواق الخير", account_set: "s_cust", is_active: true },
   ];
 
+  // No operationTypes provided -> empty result (no static rules)
+  assert.deepEqual(
+    filterAccountsForTransaction(accounts, accountSets, "شراء", "from", { operationTypes: [] }),
+    []
+  );
+
   // For شراء: from -> supplier, to -> warehouse
   assert.deepEqual(
-    filterAccountsForTransaction(accounts, accountSets, "شراء", "from").map((a) => a.id),
+    filterAccountsForTransaction(accounts, accountSets, "شراء", "from", {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }).map((a) => a.id),
     ["acc_sup"]
   );
   assert.deepEqual(
-    filterAccountsForTransaction(accounts, accountSets, "شراء", "to").map((a) => a.id),
+    filterAccountsForTransaction(accounts, accountSets, "شراء", "to", {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }).map((a) => a.id),
     ["acc_wh"]
   );
 
   // For بيع: from -> warehouse, to -> customer
   assert.deepEqual(
-    filterAccountsForTransaction(accounts, accountSets, "بيع", "from").map((a) => a.id),
+    filterAccountsForTransaction(accounts, accountSets, "بيع", "from", {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }).map((a) => a.id),
     ["acc_wh"]
   );
   assert.deepEqual(
-    filterAccountsForTransaction(accounts, accountSets, "بيع", "to").map((a) => a.id),
+    filterAccountsForTransaction(accounts, accountSets, "بيع", "to", {
+      operationTypes: SAMPLE_OPERATION_TYPES,
+    }).map((a) => a.id),
     ["acc_cust"]
   );
 
@@ -326,7 +398,11 @@ test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict fro
     item: "itm_milk",
     unit: "unit_can",
   };
-  syncQuickEntryTransactionRow(row, "transaction_type", SAMPLE_RELATIONS, { accounts, accountSets });
+  syncQuickEntryTransactionRow(row, "transaction_type", SAMPLE_RELATIONS, {
+    accounts,
+    accountSets,
+    operationTypes: SAMPLE_OPERATION_TYPES,
+  });
   assert.equal(row.from_account, "");
   assert.equal(row.to_account, "");
 
@@ -349,18 +425,14 @@ test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict fro
       SAMPLE_RELATIONS,
       null,
       null,
-      { accounts, accountSets }
+      { accounts, accountSets, operationTypes: SAMPLE_OPERATION_TYPES }
     ),
     /غير صالح لنوع العملية/
   );
 });
 
 test("bulk edit and bulk delete enforce identical rules as single edit (Audit Trail & per-row validation)", () => {
-  const accountSets = [
-    { id: "s_sup", name: "مورد لبن" },
-    { id: "s_wh", name: "مخزن" },
-    { id: "s_cust", name: "عميل" },
-  ];
+  const accountSets = SAMPLE_SETS;
   const accounts = [
     { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
     { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
@@ -409,7 +481,7 @@ test("bulk edit and bulk delete enforce identical rules as single edit (Audit Tr
     validateDailyTransactionsBulkEdit(
       { from_account: "acc_wh" },
       [draft1, draft2],
-      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+      { relations: SAMPLE_RELATIONS, accounts, accountSets, operationTypes: SAMPLE_OPERATION_TYPES }
     ),
     /نفس حساب الوجهة|غير صالح/
   );
@@ -417,7 +489,7 @@ test("bulk edit and bulk delete enforce identical rules as single edit (Audit Tr
     validateDailyTransactionsBulkEdit(
       { transaction_type: "بيع" },
       [draft1, draft2],
-      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+      { relations: SAMPLE_RELATIONS, accounts, accountSets, operationTypes: SAMPLE_OPERATION_TYPES }
     ),
     /غير صالح لنوع العملية/
   );
@@ -427,7 +499,7 @@ test("bulk edit and bulk delete enforce identical rules as single edit (Audit Tr
     validateDailyTransactionsBulkEdit(
       { notes: "ملاحظة موحدة", status: "معتمد" },
       [draft1, draft2],
-      { relations: SAMPLE_RELATIONS, accounts, accountSets }
+      { relations: SAMPLE_RELATIONS, accounts, accountSets, operationTypes: SAMPLE_OPERATION_TYPES }
     ),
     null
   );

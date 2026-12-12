@@ -1,0 +1,164 @@
+/// <reference path="../pb_data/types.d.ts" />
+
+/**
+ * Server-side validation & referential integrity rules for `operationTypes`
+ * (أنواع العمليات وقواعد التوجيه).
+ */
+
+onRecordValidate((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const normalizeText = (val) => String(val || "").trim().replace(/\s+/g, " ");
+
+  const name = normalizeText(record.getString("name"));
+  const presetLabel = normalizeText(record.getString("preset_label"));
+  const notes = normalizeText(record.getString("notes"));
+  const defaultFrom = normalizeText(record.getString("default_from_account"));
+  const defaultTo = normalizeText(record.getString("default_to_account"));
+  const defaultPriceList = normalizeText(record.getString("default_price_list"));
+  const allowedFromSets = (record.getStringSlice("allowed_from_sets") || []).filter(Boolean);
+  const allowedToSets = (record.getStringSlice("allowed_to_sets") || []).filter(Boolean);
+
+  if (!name) {
+    throw new BadRequestError("اسم نوع العملية مطلوب ولا يمكن أن يكون فارغاً.");
+  }
+  if (name.length > 80) {
+    throw new BadRequestError("اسم نوع العملية يجب ألا يتجاوز 80 حرفاً.");
+  }
+  if (presetLabel.length > 60) {
+    throw new BadRequestError("اسم الاختصار السريع يجب ألا يتجاوز 60 حرفاً.");
+  }
+  if (notes.length > 500) {
+    throw new BadRequestError("الملاحظات يجب ألا تتجاوز 500 حرف.");
+  }
+
+  // Unique name check
+  const existing = $app.findRecordsByFilter(
+    "operationTypes",
+    "name = {:name}",
+    "",
+    5,
+    0,
+    { name }
+  );
+  for (const rec of existing) {
+    if (rec.id !== record.id) {
+      throw new BadRequestError("يوجد نوع عملية مسجل بنفس الاسم مسبقاً.");
+    }
+  }
+
+  // Prevent renaming if already referenced by dailyTransactions
+  if (!record.isNew()) {
+    const orig = record.original();
+    const origName = orig ? normalizeText(orig.getString("name")) : "";
+    if (origName && origName !== name) {
+      try {
+        const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+        if (txCol) {
+          const used = $app.findRecordsByFilter(
+            "dailyTransactions",
+            "transaction_type = {:txType}",
+            "",
+            1,
+            0,
+            { txType: origName }
+          );
+          if (used.length > 0) {
+            throw new BadRequestError("لا يمكن تغيير اسم نوع العملية لأنه مستخدم بالفعل في سجل الحركات اليومية.");
+          }
+        }
+      } catch (err) {
+        if (err instanceof BadRequestError) throw err;
+      }
+    }
+  }
+
+  // Verify allowed account sets exist
+  for (const setId of allowedFromSets) {
+    try {
+      $app.findRecordById("accountsSets", setId);
+    } catch (_) {
+      throw new BadRequestError("إحدى فئات حساب المصدر المحددة غير موجودة.");
+    }
+  }
+  for (const setId of allowedToSets) {
+    try {
+      $app.findRecordById("accountsSets", setId);
+    } catch (_) {
+      throw new BadRequestError("إحدى فئات حساب الوجهة المحددة غير موجودة.");
+    }
+  }
+
+  // Verify default accounts exist and comply with allowed sets
+  if (defaultFrom && defaultTo && defaultFrom === defaultTo) {
+    throw new BadRequestError("لا يمكن أن يكون الحساب الافتراضي للمصدر هو نفس الحساب الافتراضي للوجهة.");
+  }
+
+  if (defaultFrom) {
+    let fromAcc = null;
+    try {
+      fromAcc = $app.findRecordById("accounts", defaultFrom);
+    } catch (_) {
+      throw new BadRequestError("الحساب الافتراضي للمصدر غير موجود.");
+    }
+    if (allowedFromSets.length > 0 && allowedFromSets.indexOf(fromAcc.getString("account_set")) === -1) {
+      throw new BadRequestError("الحساب الافتراضي للمصدر يجب أن ينتمي إلى فئات المصدر المسموحة.");
+    }
+  }
+
+  if (defaultTo) {
+    let toAcc = null;
+    try {
+      toAcc = $app.findRecordById("accounts", defaultTo);
+    } catch (_) {
+      throw new BadRequestError("الحساب الافتراضي للوجهة غير موجود.");
+    }
+    if (allowedToSets.length > 0 && allowedToSets.indexOf(toAcc.getString("account_set")) === -1) {
+      throw new BadRequestError("الحساب الافتراضي للوجهة يجب أن ينتمي إلى فئات الوجهة المسموحة.");
+    }
+  }
+
+  const allowedPriceLists = ["", "سعر شراء", "سعر جملة", "سعر قطاعي", "سعر خاص", "يدوي"];
+  if (allowedPriceLists.indexOf(defaultPriceList) === -1) {
+    throw new BadRequestError("قائمة الأسعار الافتراضية غير صالحة.");
+  }
+
+  record.set("name", name);
+  record.set("preset_label", presetLabel);
+  record.set("notes", notes);
+  record.set("default_from_account", defaultFrom);
+  record.set("default_to_account", defaultTo);
+  record.set("default_price_list", defaultPriceList);
+
+  return e.next();
+}, "operationTypes");
+
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const name = String(record.getString("name") || "").trim();
+  if (!name) return e.next();
+
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linked = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "transaction_type = {:txType}",
+        "",
+        1,
+        0,
+        { txType: name }
+      );
+      if (linked.length > 0) {
+        throw new BadRequestError("لا يمكن حذف نوع العملية لأنه مستخدم في جدول الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
+  return e.next();
+}, "operationTypes");
