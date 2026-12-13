@@ -37,6 +37,7 @@ export function createSearchableSelect({
   disabled = false,
   className = "",
   ariaLabel = "",
+  minPopoverWidth = 230,
   onChange = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
@@ -144,7 +145,7 @@ export function createSearchableSelect({
     const rect = trigger.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const width = Math.max(rect.width, 230);
+    const width = Math.max(rect.width, Number(minPopoverWidth) || 230);
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const openAbove = spaceBelow < 210 && spaceAbove > spaceBelow;

@@ -724,6 +724,7 @@ export function createDailyTransactionsPage(container) {
       ariaLabel: "رقم العملية (الفاتورة)",
       required: true,
       className: "tx-number-picker",
+      minPopoverWidth: 380,
       onChange: (val) => {
         if (val === "__auto__") {
           transactionNumberInput.value = generateNextTransactionNumber(
@@ -1527,7 +1528,7 @@ export function createDailyTransactionsPage(container) {
           ]),
           statusSelect,
         ]),
-        el("div", { className: "form-field" }, [
+        el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-label" }, [
             "رقم العملية (الفاتورة)",
             el("span", { className: "form-required", text: "*" }),

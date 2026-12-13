@@ -168,6 +168,26 @@ test("getBulkMatchingFields unlocks only identical non-unique fields across sele
     fields
   );
   assert.equal(singleRow.every((f) => f.editable), true);
+
+  // Multi-enum arrays compare as sets (order-independent) and are copied, not shared
+  const multiFields = [{ key: "allowed_from_sets", label: "الفئات", type: "multi-enum" }];
+  const multiRows = [
+    { id: 1, allowed_from_sets: ["a", "b"] },
+    { id: 2, allowed_from_sets: ["b", "a", "b"] },
+  ];
+  const multiMatch = getBulkMatchingFields(multiRows, multiFields)[0];
+  assert.equal(multiMatch.editable, true);
+  assert.deepEqual(multiMatch.sharedValue, ["a", "b"]);
+  assert.notEqual(multiMatch.sharedValue, multiRows[0].allowed_from_sets);
+
+  const multiDiff = getBulkMatchingFields(
+    [
+      { id: 1, allowed_from_sets: ["a", "b"] },
+      { id: 2, allowed_from_sets: ["a", "c"] },
+    ],
+    multiFields
+  )[0];
+  assert.equal(multiDiff.editable, false);
 });
 
 test("paginateItems and getPaginationRange handle boundaries and ellipses accurately", () => {

@@ -25,6 +25,7 @@ import { closeActiveActionMenu, createActionMenuTrigger } from "./actionMenu.js"
 import { createDateInput } from "./dateInput.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
+import { createMultiSelect } from "./multiSelect.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
@@ -556,6 +557,26 @@ export function createDataTable(config) {
           },
         });
         inputEl = sw.element;
+      } else if (field.type === "multi-enum") {
+        const resolvedOpts = typeof field.getOptions === "function"
+          ? (field.getOptions(selectedRows, draftValues) || [])
+          : (field.options || []);
+        const multi = createMultiSelect({
+          options: resolvedOpts,
+          values: Array.isArray(field.sharedValue) ? field.sharedValue : [],
+          placeholder: field.placeholder || `اختر ${field.label}...`,
+          searchPlaceholder: `ابحث في ${field.label}...`,
+          allSelectedLabel: field.allSelectedLabel || "",
+          ariaLabel: field.label,
+          onChange: (values) => {
+            draftValues[field.key] = values;
+            if (typeof bulkEdit.onFieldChange === "function") {
+              bulkEdit.onFieldChange(draftValues, field.key, selectedRows);
+            }
+            refreshDynamicBulkSelects();
+          },
+        });
+        inputEl = multi.element;
       } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
         const resolvedOpts = typeof field.getOptions === "function"
           ? (field.getOptions(selectedRows, draftValues) || [])
@@ -634,6 +655,9 @@ export function createDataTable(config) {
         ])
       );
     }
+
+    // Sync dependent account dropdowns with the initial shared values.
+    refreshDynamicBulkSelects();
 
     const saveBtn = el("button", {
       type: "button",
@@ -1532,6 +1556,27 @@ export function createDataTable(config) {
           }
         });
         wrapperEl = inputEl;
+      } else if (field.type === "multi-enum") {
+        const multi = createMultiSelect({
+          options: getQuickEntryFieldOptions(field, draft),
+          values: Array.isArray(draft[field.key]) ? draft[field.key] : [],
+          placeholder: field.placeholder || `اختر ${field.label}...`,
+          searchPlaceholder: `ابحث في ${field.label}...`,
+          allSelectedLabel: field.allSelectedLabel || "",
+          className: "qe-inline-input",
+          ariaLabel: field.label,
+          disabled: isQuickEntryFieldReadOnly(field, draft),
+          onChange: (values) => {
+            draft[field.key] = values;
+            if (!errorEl.hidden) errorEl.hidden = true;
+            if (typeof quickEntry.onFieldChange === "function") {
+              quickEntry.onFieldChange(draft, field.key);
+            }
+            syncInlineFieldsInDom(idx);
+          },
+        });
+        inputEl = multi.element;
+        wrapperEl = multi.element;
       } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
         const currentVal = String(draft[field.key] ?? "");
         const enumOptions = getQuickEntryFieldOptions(field, draft);

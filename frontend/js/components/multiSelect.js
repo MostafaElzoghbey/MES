@@ -1,0 +1,332 @@
+import { clearChildren, el } from "../utils/dom.js";
+import { normalizeText } from "../utils/format.js";
+import { createIcon } from "../utils/icons.js";
+
+function normalizeOptions(options = []) {
+  return (options || []).map((opt) => {
+    if (typeof opt === "string") {
+      return { value: opt, label: opt, disabled: false };
+    }
+    return {
+      value: String(opt?.value ?? ""),
+      label: String(opt?.label ?? opt?.value ?? ""),
+      disabled: Boolean(opt?.disabled),
+    };
+  });
+}
+
+/**
+ * قائمة اختيار متعددة القيم مع بحث فوري ولوحة تحكم سريعة (Multi-Select Combobox).
+ * تُستخدم في الإدخال السريع والتعديل الجماعي لتمكين اختيار عدة فئات/قيم
+ * بنفس تجربة فورمة الإدخال العادية.
+ */
+export function createMultiSelect({
+  options = [],
+  values = [],
+  placeholder = "اختر...",
+  searchPlaceholder = "ابحث...",
+  selectAllLabel = "تحديد الكل",
+  clearLabel = "تفريغ",
+  allSelectedLabel = "",
+  disabled = false,
+  className = "",
+  ariaLabel = "",
+  onChange = null,
+} = {}) {
+  let normalizedOptions = normalizeOptions(options);
+  let selected = new Set(
+    (Array.isArray(values) ? values : []).map((v) => String(v ?? "")).filter(Boolean)
+  );
+  let currentPlaceholder = placeholder;
+  let isDisabled = Boolean(disabled);
+  let isOpen = false;
+
+  const valueLabelEl = el("span", { className: "multi-select__label" });
+  const arrowEl = el("span", { className: "multi-select__arrow", "aria-hidden": "true" }, [
+    createIcon("chevronDown", { size: 15 }),
+  ]);
+  const trigger = el(
+    "button",
+    {
+      type: "button",
+      className: "multi-select__trigger",
+      disabled: isDisabled,
+      "aria-haspopup": "listbox",
+      "aria-expanded": "false",
+      "aria-label": ariaLabel || currentPlaceholder,
+    },
+    [valueLabelEl, arrowEl]
+  );
+
+  const searchInput = el("input", {
+    type: "text",
+    className: "multi-select__search-input",
+    placeholder: searchPlaceholder,
+    autocomplete: "off",
+  });
+  const listEl = el("div", { className: "multi-select__list", role: "listbox", "aria-multiselectable": "true" });
+
+  const selectAllBtn = el("button", {
+    type: "button",
+    className: "multi-select__action",
+    text: selectAllLabel,
+  });
+  const clearBtn = el("button", {
+    type: "button",
+    className: "multi-select__action multi-select__action--clear",
+    text: clearLabel,
+  });
+
+  const popover = el(
+    "div",
+    { className: "multi-select__popover", dir: "rtl" },
+    [
+      el("div", { className: "multi-select__search-wrap" }, [
+        el("span", { className: "multi-select__search-icon" }, [createIcon("search", { size: 14 })]),
+        searchInput,
+      ]),
+      el("div", { className: "multi-select__actions" }, [selectAllBtn, clearBtn]),
+      listEl,
+    ]
+  );
+
+  const root = el(
+    "div",
+    { className: `multi-select${className ? ` ${className}` : ""}` },
+    [trigger]
+  );
+
+  // The root can receive programmatic focus (e.g. spreadsheet cell navigation)
+  // and opens the popover without letting Enter/Arrow keys bubble to the host grid.
+  root.tabIndex = -1;
+  root.addEventListener("keydown", (e) => {
+    if (isDisabled) return;
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      open();
+    }
+  });
+
+  function syncTriggerUi() {
+    const labels = normalizedOptions
+      .filter((opt) => selected.has(opt.value))
+      .map((opt) => opt.label);
+    const allSelected =
+      allSelectedLabel &&
+      normalizedOptions.length > 0 &&
+      selected.size === normalizedOptions.length &&
+      normalizedOptions.every((opt) => selected.has(opt.value));
+    if (labels.length === 0) {
+      valueLabelEl.textContent = currentPlaceholder;
+    } else if (allSelected) {
+      valueLabelEl.textContent = allSelectedLabel;
+    } else if (labels.length <= 2) {
+      valueLabelEl.textContent = labels.join("، ");
+    } else {
+      valueLabelEl.textContent = `${labels.length} قيم محددة`;
+    }
+    root.classList.toggle("multi-select--has-value", labels.length > 0);
+    root.classList.toggle("multi-select--disabled", isDisabled);
+    root.classList.toggle("multi-select--open", isOpen);
+    trigger.disabled = isDisabled;
+    trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  }
+
+  function positionPopover() {
+    if (!isOpen || !document.body.contains(trigger)) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.max(rect.width, 240);
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(150, Math.min(290, openAbove ? spaceAbove - 88 : spaceBelow - 88));
+
+    listEl.style.maxHeight = `${maxHeight}px`;
+    popover.style.width = `${Math.min(width, vw - 24)}px`;
+
+    let left = rect.left;
+    if (left + width > vw - 12) {
+      left = Math.max(12, rect.right - width);
+    }
+    popover.style.left = `${Math.max(12, left)}px`;
+
+    if (openAbove) {
+      popover.style.top = "auto";
+      popover.style.bottom = `${vh - rect.top + 4}px`;
+      popover.classList.add("multi-select__popover--above");
+    } else {
+      popover.style.bottom = "auto";
+      popover.style.top = `${rect.bottom + 4}px`;
+      popover.classList.remove("multi-select__popover--above");
+    }
+  }
+
+  function renderList() {
+    clearChildren(listEl);
+    const query = normalizeText(searchInput.value).toLowerCase();
+    const filtered = normalizedOptions.filter((opt) => {
+      if (!query) return true;
+      return `${opt.label} ${opt.value}`.toLowerCase().includes(query);
+    });
+
+    if (filtered.length === 0) {
+      listEl.appendChild(
+        el("div", { className: "multi-select__empty", text: "لا توجد نتائج مطابقة للبحث" })
+      );
+      return;
+    }
+
+    for (const opt of filtered) {
+      const isSelected = selected.has(opt.value);
+      const cb = el("input", {
+        type: "checkbox",
+        checked: isSelected,
+        disabled: opt.disabled,
+      });
+      cb.addEventListener("change", () => {
+        if (cb.checked) selected.add(opt.value);
+        else selected.delete(opt.value);
+        syncTriggerUi();
+        emitChange();
+        renderList();
+      });
+      listEl.appendChild(
+        el("label", { className: `multi-select__option${isSelected ? " is-selected" : ""}` }, [
+          cb,
+          el("span", { className: "multi-select__option-label", text: opt.label }),
+        ])
+      );
+    }
+  }
+
+  function emitChange() {
+    if (typeof onChange === "function") {
+      onChange([...selected]);
+    }
+  }
+
+  function open() {
+    if (isDisabled || isOpen) return;
+    isOpen = true;
+    searchInput.value = "";
+    document.body.appendChild(popover);
+    syncTriggerUi();
+    renderList();
+    positionPopover();
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
+    requestAnimationFrame(() => searchInput.focus());
+  }
+
+  function close({ restoreFocus = false } = {}) {
+    if (!isOpen) return;
+    isOpen = false;
+    if (popover.parentNode) popover.parentNode.removeChild(popover);
+    document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+    window.removeEventListener("resize", handleViewportChange);
+    window.removeEventListener("scroll", handleViewportChange, true);
+    syncTriggerUi();
+    if (restoreFocus && document.body.contains(trigger)) trigger.focus();
+  }
+
+  function handleOutsidePointerDown(e) {
+    if (!isOpen) return;
+    if (root.contains(e.target) || popover.contains(e.target)) return;
+    close({ restoreFocus: false });
+  }
+
+  function handleViewportChange(e) {
+    if (!isOpen) return;
+    if (e?.type === "scroll" && popover.contains(e.target)) return;
+    if (!document.body.contains(trigger)) {
+      close({ restoreFocus: false });
+      return;
+    }
+    positionPopover();
+  }
+
+  trigger.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (isOpen) close({ restoreFocus: false });
+    else open();
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    if (isDisabled) return;
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      open();
+    }
+  });
+
+  searchInput.addEventListener("input", renderList);
+
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+    } else if (e.key === "Tab") {
+      close({ restoreFocus: false });
+    }
+  });
+
+  selectAllBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    for (const opt of normalizedOptions) {
+      if (!opt.disabled) selected.add(opt.value);
+    }
+    syncTriggerUi();
+    emitChange();
+    renderList();
+  });
+
+  clearBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    selected.clear();
+    syncTriggerUi();
+    emitChange();
+    renderList();
+  });
+
+  syncTriggerUi();
+
+  return {
+    element: root,
+    getValue() {
+      return [...selected];
+    },
+    setValue(nextValues = []) {
+      selected = new Set(
+        (Array.isArray(nextValues) ? nextValues : []).map((v) => String(v ?? "")).filter(Boolean)
+      );
+      syncTriggerUi();
+      if (isOpen) renderList();
+    },
+    setOptions(nextOptions = [], { values } = {}) {
+      normalizedOptions = normalizeOptions(nextOptions);
+      if (Array.isArray(values)) {
+        selected = new Set(values.map((v) => String(v ?? "")).filter(Boolean));
+      }
+      syncTriggerUi();
+      if (isOpen) renderList();
+    },
+    setDisabled(nextDisabled) {
+      isDisabled = Boolean(nextDisabled);
+      if (isDisabled && isOpen) close({ restoreFocus: false });
+      else syncTriggerUi();
+    },
+    setPlaceholder(nextPlaceholder) {
+      currentPlaceholder = nextPlaceholder || "اختر...";
+      syncTriggerUi();
+    },
+    destroy() {
+      close({ restoreFocus: false });
+    },
+  };
+}

@@ -29,22 +29,88 @@ export function createOperationTypesPage(container) {
     error: null,
   };
 
-  function getAccountSetMap() {
-    return new Map((state.accountSets || []).map((s) => [s.id, s]));
+  function getAccountSetOptions(selectedIds = []) {
+    const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+    return (state.accountSets || [])
+      .filter((s) => s.is_active !== false || selected.has(s.id))
+      .map((s) => ({
+        value: s.id,
+        label: s.is_active === false ? `${s.name} (معطلة)` : s.name,
+      }));
+  }
+
+  function getAccountOptionsForSets(setIds, includeId = "") {
+    return filterAccountsByAllowedSetIds(
+      state.accounts,
+      Array.isArray(setIds) ? setIds : [],
+      includeId
+    ).map((a) => ({ value: a.id, label: a.name }));
+  }
+
+  function isAccountAllowedInSets(accountId, setIds) {
+    const id = normalizeText(accountId);
+    const allowedIds = Array.isArray(setIds) ? setIds : [];
+    if (!id || allowedIds.length === 0) return true;
+    const account = state.accounts.find((a) => a.id === id);
+    if (!account) return true;
+    return allowedIds.includes(account.account_set);
   }
 
   function getAccountMap() {
     return new Map((state.accounts || []).map((a) => [a.id, a]));
   }
 
+  function analyzeSetSelection(setIds = []) {
+    const ids = Array.isArray(setIds) ? [...new Set(setIds.filter(Boolean))] : [];
+    const allSets = state.accountSets || [];
+    const setMap = new Map(allSets.map((s) => [s.id, s]));
+    const activeSets = allSets.filter((s) => s.is_active !== false);
+    const allActiveSelected =
+      activeSets.length > 0 && activeSets.every((s) => ids.includes(s.id));
+    const inactiveSelected = ids
+      .map((id) => setMap.get(id))
+      .filter((s) => s && s.is_active === false);
+    return { ids, allActiveSelected, inactiveSelected, setMap };
+  }
+
+  function renderSetChips(setIds = []) {
+    const { ids, allActiveSelected, inactiveSelected, setMap } = analyzeSetSelection(setIds);
+    if (ids.length === 0 || allActiveSelected) {
+      const allChip = el("span", {
+        className: "op-set-chip op-set-chip--all",
+        text: "كل الفئات النشطة",
+      });
+      if (inactiveSelected.length === 0) return allChip;
+      return el("div", { className: "op-sets-chips" }, [
+        allChip,
+        ...inactiveSelected.map((s) => el("span", { className: "op-set-chip", text: s.name })),
+      ]);
+    }
+    return el(
+      "div",
+      { className: "op-sets-chips" },
+      ids.map((id) =>
+        el("span", {
+          className: "op-set-chip",
+          text: setMap.get(id)?.name || id,
+        })
+      )
+    );
+  }
+
   function formatSetNames(setIds = [], record = null, side = "from") {
-    const ids = Array.isArray(setIds) ? setIds.filter(Boolean) : [];
+    const { ids, allActiveSelected, inactiveSelected, setMap } = analyzeSetSelection(setIds);
     if (ids.length === 0) return "كل الفئات النشطة";
-    const setMap = getAccountSetMap();
     const expKey = side === "from" ? "allowed_from_sets" : "allowed_to_sets";
     const expanded = Array.isArray(record?.expand?.[expKey]) ? record.expand[expKey] : [];
     const expMap = new Map(expanded.map((item) => [item.id, item]));
-    return ids.map((id) => setMap.get(id)?.name || expMap.get(id)?.name || id).join("، ");
+    const labelFor = (id) => setMap.get(id)?.name || expMap.get(id)?.name || id;
+
+    if (allActiveSelected) {
+      return ["كل الفئات النشطة", ...inactiveSelected.map((s) => s.name)].join("، ");
+    }
+
+    return ids.map(labelFor).join("، ");
   }
 
   function getAccountName(id, expandedObj = null) {
@@ -119,23 +185,7 @@ export function createOperationTypesPage(container) {
       filterable: false,
       searchable: true,
       getValue: (r) => formatSetNames(r.allowed_from_sets, r, "from"),
-      renderCell: (r) => {
-        const ids = Array.isArray(r.allowed_from_sets) ? r.allowed_from_sets : [];
-        if (ids.length === 0) {
-          return el("span", { className: "op-set-chip op-set-chip--all", text: "كل الفئات النشطة" });
-        }
-        const setMap = getAccountSetMap();
-        return el(
-          "div",
-          { className: "op-sets-chips" },
-          ids.map((id) =>
-            el("span", {
-              className: "op-set-chip",
-              text: setMap.get(id)?.name || id,
-            })
-          )
-        );
-      },
+      renderCell: (r) => renderSetChips(r.allowed_from_sets),
     },
     {
       key: "allowed_to_sets_text",
@@ -146,23 +196,7 @@ export function createOperationTypesPage(container) {
       filterable: false,
       searchable: true,
       getValue: (r) => formatSetNames(r.allowed_to_sets, r, "to"),
-      renderCell: (r) => {
-        const ids = Array.isArray(r.allowed_to_sets) ? r.allowed_to_sets : [];
-        if (ids.length === 0) {
-          return el("span", { className: "op-set-chip op-set-chip--all", text: "كل الفئات النشطة" });
-        }
-        const setMap = getAccountSetMap();
-        return el(
-          "div",
-          { className: "op-sets-chips" },
-          ids.map((id) =>
-            el("span", {
-              className: "op-set-chip",
-              text: setMap.get(id)?.name || id,
-            })
-          )
-        );
-      },
+      renderCell: (r) => renderSetChips(r.allowed_to_sets),
     },
     {
       key: "default_from_name",
@@ -345,7 +379,7 @@ export function createOperationTypesPage(container) {
 
       const summaryEl = el("span", {
         className: "op-sets-checklist__summary",
-        text: selectedSet.size === 0 ? "مفتوح: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`,
+        text: selectedSet.size === 0 ? "بدون قيود: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`,
       });
 
       const headerBar = el("div", { className: "op-sets-checklist__bar" }, [
@@ -353,11 +387,11 @@ export function createOperationTypesPage(container) {
         el("button", {
           type: "button",
           className: "op-sets-checklist__clear",
-          text: "السماح للكل",
+          text: "تحديد الكل",
           onClick: () => {
-            selectedSet.clear();
+            for (const s of activeSets) selectedSet.add(s.id);
             box.querySelectorAll("input[type='checkbox']").forEach((cb) => {
-              cb.checked = false;
+              cb.checked = true;
             });
             updateSummary();
             onChange();
@@ -366,8 +400,14 @@ export function createOperationTypesPage(container) {
       ]);
 
       function updateSummary() {
+        const allSelected =
+          activeSets.length > 0 && activeSets.every((s) => selectedSet.has(s.id));
         summaryEl.textContent =
-          selectedSet.size === 0 ? "مفتوح: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`;
+          selectedSet.size === 0
+            ? "بدون قيود: كل الفئات النشطة"
+            : allSelected
+              ? `جميع الفئات محددة (${formatNumber(activeSets.length, 0)})`
+              : `محدد: ${formatNumber(selectedSet.size, 0)} فئة`;
       }
 
       const grid = el("div", { className: "op-sets-checklist__grid" });
@@ -552,12 +592,16 @@ export function createOperationTypesPage(container) {
           fromSetsChecklist,
           el("span", {
             className: "form-help",
-            text: "اترك الاختيارات فارغة للسماح لجميع الحسابات النشطة بالظهور في خانة (من حساب).",
+            text: "اضغط «تحديد الكل» لاختيار جميع الفئات",
           }),
         ]),
         el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-label", text: "الفئات المسموحة في (إلى حساب)" }),
           toSetsChecklist,
+          el("span", {
+            className: "form-help",
+            text: "اضغط «تحديد الكل» لاختيار جميع الفئات",
+          }),
         ]),
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label", text: "الحساب الافتراضي للمصدر (من حساب)" }),
@@ -574,7 +618,7 @@ export function createOperationTypesPage(container) {
         el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-check" }, [
             presetCheckbox,
-            el("span", { text: "إظهار كزر اختصار سريع أعلى شاشة الحركات اليومية (Document Preset)" }),
+            el("span", { text: "إظهار كزر اختصار سريع أعلى شاشة الحركات اليومية" }),
           ]),
         ]),
         el("div", { className: "form-field" }, [
@@ -802,10 +846,70 @@ export function createOperationTypesPage(container) {
     bulkEdit: {
       fields: [
         {
+          key: "name",
+          label: "اسم نوع العملية",
+          type: "text",
+          unique: true,
+          maxLength: 80,
+          placeholder: "اسم العملية",
+        },
+        {
           key: "tone",
           label: "النمط اللوني",
           type: "enum",
           options: OPERATION_TONES,
+        },
+        {
+          key: "allowed_from_sets",
+          label: "الفئات المسموحة (من حساب)",
+          type: "multi-enum",
+          getOptions: (selectedRows, draftValues) =>
+            getAccountSetOptions(
+              Array.isArray(draftValues?.allowed_from_sets)
+                ? draftValues.allowed_from_sets
+                : selectedRows[0]?.allowed_from_sets
+            ),
+          placeholder: "كل الفئات النشطة",
+          allSelectedLabel: "كل الفئات النشطة",
+        },
+        {
+          key: "allowed_to_sets",
+          label: "الفئات المسموحة (إلى حساب)",
+          type: "multi-enum",
+          getOptions: (selectedRows, draftValues) =>
+            getAccountSetOptions(
+              Array.isArray(draftValues?.allowed_to_sets)
+                ? draftValues.allowed_to_sets
+                : selectedRows[0]?.allowed_to_sets
+            ),
+          placeholder: "كل الفئات النشطة",
+          allSelectedLabel: "كل الفئات النشطة",
+        },
+        {
+          key: "default_from_account",
+          label: "الحساب الافتراضي للمصدر",
+          type: "enum",
+          getOptions: (selectedRows, draftValues) =>
+            getAccountOptionsForSets(
+              Array.isArray(draftValues?.allowed_from_sets)
+                ? draftValues.allowed_from_sets
+                : selectedRows[0]?.allowed_from_sets,
+              draftValues?.default_from_account
+            ),
+          placeholder: "تلقائي (MRU / مخزن المصدر)",
+        },
+        {
+          key: "default_to_account",
+          label: "الحساب الافتراضي للوجهة",
+          type: "enum",
+          getOptions: (selectedRows, draftValues) =>
+            getAccountOptionsForSets(
+              Array.isArray(draftValues?.allowed_to_sets)
+                ? draftValues.allowed_to_sets
+                : selectedRows[0]?.allowed_to_sets,
+              draftValues?.default_to_account
+            ),
+          placeholder: "تلقائي (MRU / بدون افتراضي)",
         },
         {
           key: "default_price_list",
@@ -820,6 +924,13 @@ export function createOperationTypesPage(container) {
           checkboxLabel: "إظهار كاختصار سريع في دفتر الحركات",
         },
         {
+          key: "preset_label",
+          label: "عنوان زر الاختصار",
+          type: "text",
+          maxLength: 60,
+          placeholder: "عنوان الاختصار السريع",
+        },
+        {
           key: "is_active",
           label: "حالة التفعيل",
           type: "boolean",
@@ -831,6 +942,9 @@ export function createOperationTypesPage(container) {
         if ("notes" in patch && normalizeText(patch.notes).length > 500) {
           return "الملاحظات يجب ألا تتجاوز 500 حرف.";
         }
+        if ("name" in patch && !normalizeText(patch.name)) {
+          return "اسم نوع العملية مطلوب.";
+        }
         return null;
       },
       onSave: async ({ selectedRows, patch }) => {
@@ -840,11 +954,24 @@ export function createOperationTypesPage(container) {
           try {
             await operationTypesService.update(r.id, {
               ...r,
+              name: "name" in patch ? patch.name : r.name,
               tone: "tone" in patch ? patch.tone : r.tone,
+              allowed_from_sets:
+                "allowed_from_sets" in patch ? patch.allowed_from_sets : r.allowed_from_sets,
+              allowed_to_sets:
+                "allowed_to_sets" in patch ? patch.allowed_to_sets : r.allowed_to_sets,
+              default_from_account:
+                "default_from_account" in patch
+                  ? patch.default_from_account
+                  : r.default_from_account,
+              default_to_account:
+                "default_to_account" in patch ? patch.default_to_account : r.default_to_account,
               default_price_list:
                 "default_price_list" in patch ? patch.default_price_list : r.default_price_list,
               is_quick_preset:
                 "is_quick_preset" in patch ? Boolean(patch.is_quick_preset) : Boolean(r.is_quick_preset),
+              preset_label:
+                "preset_label" in patch ? patch.preset_label : r.preset_label || "",
               is_active: "is_active" in patch ? Boolean(patch.is_active) : r.is_active !== false,
               notes: "notes" in patch ? patch.notes : r.notes || "",
             });
@@ -890,19 +1017,82 @@ export function createOperationTypesPage(container) {
         { key: "name", label: "اسم العملية", type: "text", required: true, unique: true, maxLength: 80, placeholder: "مثال: إهلاك تشغيل" },
         { key: "tone", label: "اللون", type: "enum", options: OPERATION_TONES, defaultValue: "adjustment" },
         {
+          key: "allowed_from_sets",
+          label: "فئات (من حساب)",
+          type: "multi-enum",
+          getOptions: (row) => getAccountSetOptions(row?.allowed_from_sets),
+          placeholder: "كل الفئات النشطة",
+          allSelectedLabel: "كل الفئات النشطة",
+          carryOver: true,
+        },
+        {
+          key: "allowed_to_sets",
+          label: "فئات (إلى حساب)",
+          type: "multi-enum",
+          getOptions: (row) => getAccountSetOptions(row?.allowed_to_sets),
+          placeholder: "كل الفئات النشطة",
+          allSelectedLabel: "كل الفئات النشطة",
+          carryOver: true,
+        },
+        {
+          key: "default_from_account",
+          label: "حساب المصدر الافتراضي",
+          type: "enum",
+          getOptions: (row) =>
+            getAccountOptionsForSets(row?.allowed_from_sets, row?.default_from_account),
+          placeholder: "تلقائي (MRU / مخزن المصدر)",
+        },
+        {
+          key: "default_to_account",
+          label: "حساب الوجهة الافتراضي",
+          type: "enum",
+          getOptions: (row) =>
+            getAccountOptionsForSets(row?.allowed_to_sets, row?.default_to_account),
+          placeholder: "تلقائي (MRU / بدون افتراضي)",
+        },
+        {
           key: "default_price_list",
           label: "التسعير",
           type: "enum",
           options: DEFAULT_PRICE_LIST_CHOICES.map((p) => ({ value: p, label: p || "تلقائي" })),
           defaultValue: "",
         },
+        {
+          key: "is_quick_preset",
+          label: "اختصار سريع",
+          type: "boolean",
+          defaultValue: false,
+          trueLabel: "نعم",
+          falseLabel: "لا",
+        },
         { key: "preset_label", label: "عنوان الاختصار", type: "text", maxLength: 60, placeholder: "اختياري" },
+        {
+          key: "is_active",
+          label: "حالة التفعيل",
+          type: "boolean",
+          defaultValue: true,
+          trueLabel: "نشط",
+          falseLabel: "معطل",
+        },
+        { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "اختياري" },
       ],
+      onFieldChange: (draft, key) => {
+        if (key === "allowed_from_sets") {
+          if (!isAccountAllowedInSets(draft.default_from_account, draft.allowed_from_sets)) {
+            draft.default_from_account = "";
+          }
+        }
+        if (key === "allowed_to_sets") {
+          if (!isAccountAllowedInSets(draft.default_to_account, draft.allowed_to_sets)) {
+            draft.default_to_account = "";
+          }
+        }
+      },
       validate: (record, allRows) =>
         validateOperationTypePayload(
           {
             ...record,
-            is_quick_preset: Boolean(normalizeText(record.preset_label)),
+            is_quick_preset: Boolean(record.is_quick_preset),
           },
           [...state.operationTypes, ...(allRows || []).filter((r) => r !== record)],
           state.accounts,
@@ -911,7 +1101,7 @@ export function createOperationTypesPage(container) {
       onCreateRow: (record) =>
         operationTypesService.create({
           ...record,
-          is_quick_preset: Boolean(normalizeText(record.preset_label)),
+          is_quick_preset: Boolean(record.is_quick_preset),
         }),
       onComplete: () => loadData(),
     },

@@ -418,6 +418,12 @@ export function getBulkMatchingFields(selectedRows = [], fieldDefs = []) {
 
   const normalizeCompareVal = (val, type) => {
     if (val === null || val === undefined || val === "") return "";
+    if (Array.isArray(val) || type === "multi-enum") {
+      const list = Array.isArray(val) ? val : [val];
+      return [...new Set(list.map((v) => normalizeText(String(v ?? ""))).filter(Boolean))]
+        .sort()
+        .join("\u0001");
+    }
     if (type === "boolean") return Boolean(val);
     if (type === "number") {
       const n = Number(val);
@@ -452,10 +458,17 @@ export function getBulkMatchingFields(selectedRows = [], fieldDefs = []) {
       };
     }
 
+    let sharedValue;
+    if (firstRaw === undefined || firstRaw === null) {
+      sharedValue = type === "boolean" ? true : type === "multi-enum" ? [] : "";
+    } else {
+      sharedValue = Array.isArray(firstRaw) ? [...firstRaw] : firstRaw;
+    }
+
     return {
       ...field,
       editable: true,
-      sharedValue: firstRaw === undefined || firstRaw === null ? (type === "boolean" ? true : "") : firstRaw,
+      sharedValue,
       reason: null,
     };
   });

@@ -19,6 +19,7 @@ import {
 } from "../utils/quickEntryEngine.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
 import { openModal } from "./modal.js";
+import { createMultiSelect } from "./multiSelect.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
 
@@ -420,6 +421,14 @@ export function openQuickEntryGridModal({
         cellEl.value = String(val);
         cellEl.disabled = isRO;
         cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+      } else if (f.type === "multi-enum") {
+        if (cellEl.__multiSelect) {
+          cellEl.__multiSelect.setOptions(getQuickEntryFieldOptions(f, rowData), {
+            values: Array.isArray(val) ? val : [],
+          });
+          cellEl.__multiSelect.setDisabled(isRO);
+        }
+        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
       } else if (cellEl.tagName === "INPUT") {
         cellEl.value = f.type === "date" ? (formatDateDmy(val) || String(val)) : String(val);
         cellEl.readOnly = isRO;
@@ -521,6 +530,42 @@ export function openQuickEntryGridModal({
             if (e.key === " " || e.code === "Space") {
               e.preventDefault();
               syncBoolUI(!currentBool);
+            }
+          });
+        } else if (field.type === "multi-enum") {
+          const isRO = isQuickEntryFieldReadOnly(field, rowData);
+          const multi = createMultiSelect({
+            options: getQuickEntryFieldOptions(field, rowData),
+            values: Array.isArray(val) ? val : [],
+            placeholder: field.placeholder || `اختر ${field.label}...`,
+            searchPlaceholder: `ابحث في ${field.label}...`,
+            allSelectedLabel: field.allSelectedLabel || "",
+            ariaLabel: `${field.label} - صف ${rowIdx + 1}`,
+            disabled: isRO,
+            onChange: (values) => {
+              rowData[field.key] = values;
+              if (typeof onFieldChange === "function") {
+                onFieldChange(rowData, field.key, rows, rowIdx);
+                syncRowCellsInDom(rowIdx, colIdx);
+              }
+              runValidationAndSyncSummary();
+            },
+          });
+          inputEl = el("div", {
+            className: `qe-cell-input qe-cell-input--multi ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+            tabIndex: isRO ? -1 : 0,
+            dataset: { row: String(rowIdx), col: String(colIdx) },
+            "aria-label": `${field.label} - صف ${rowIdx + 1}`,
+          }, [multi.element]);
+          inputEl.__multiSelect = multi;
+          inputEl.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " " || e.key === "Space") {
+              const trigger = inputEl.querySelector(".multi-select__trigger");
+              if (trigger) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                trigger.click();
+              }
             }
           });
         } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {

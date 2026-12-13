@@ -4,6 +4,7 @@ import {
   applyQuickEntryPasteMatrix,
   buildQuickEntryDefaults,
   clearQuickEntryRange,
+  coerceQuickEntryValue,
   deleteQuickEntryRows,
   deriveQuickEntryFields,
   fillDownQuickEntryRange,
@@ -23,6 +24,42 @@ const SAMPLE_COLUMNS = [
   { key: "notes", label: "ملاحظات", type: "text" },
   { key: "is_active", label: "الحالة", type: "boolean", defaultValue: true },
 ];
+
+test("multi-enum fields coerce labels/ids, paste, and carry over as independent arrays", () => {
+  const fields = [
+    {
+      key: "allowed_sets",
+      label: "الفئات",
+      type: "multi-enum",
+      carryOver: true,
+      options: [
+        { value: "set_a", label: "فئة أ" },
+        { value: "set_b", label: "فئة ب" },
+        { value: "set_c", label: "فئة ج" },
+      ],
+    },
+  ];
+
+  assert.deepEqual(buildQuickEntryDefaults(fields), { allowed_sets: [] });
+  assert.deepEqual(coerceQuickEntryValue(fields[0], ["set_a"]), ["set_a"]);
+  assert.deepEqual(coerceQuickEntryValue(fields[0], "فئة أ، set_c"), ["set_a", "set_c"]);
+  assert.deepEqual(coerceQuickEntryValue(fields[0], ""), []);
+
+  const prev = { allowed_sets: ["set_a", "set_b"] };
+  const carried = buildQuickEntryDefaults(fields, prev, { carryOver: true });
+  assert.deepEqual(carried.allowed_sets, ["set_a", "set_b"]);
+  assert.notEqual(carried.allowed_sets, prev.allowed_sets);
+
+  const rows = [buildQuickEntryDefaults(fields)];
+  applyQuickEntryPasteMatrix(rows, fields, [["فئة ب, فئة ج"]]);
+  assert.deepEqual(rows[0].allowed_sets, ["set_b", "set_c"]);
+
+  const cleared = clearQuickEntryRange(rows, fields, { r1: 0, r2: 0, c1: 0, c2: 0 });
+  assert.equal(cleared, 1);
+  assert.deepEqual(rows[0].allowed_sets, []);
+
+  assert.equal(isQuickEntryRowEmpty({ allowed_sets: ["set_a"] }, fields), false);
+});
 
 test("deriveQuickEntryFields & buildQuickEntryDefaults handle carry-over vs unique fields", () => {
   const fields = deriveQuickEntryFields(SAMPLE_COLUMNS);
