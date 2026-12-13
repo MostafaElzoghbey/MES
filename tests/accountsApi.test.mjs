@@ -53,7 +53,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",

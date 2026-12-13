@@ -58,7 +58,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",

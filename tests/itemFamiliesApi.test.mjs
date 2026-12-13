@@ -65,7 +65,7 @@ test("PocketBase itemFamilies API, hooks, migrations, items link, and static fro
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",

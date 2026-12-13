@@ -75,7 +75,7 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",

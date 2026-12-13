@@ -55,7 +55,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",

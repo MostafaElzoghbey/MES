@@ -56,7 +56,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       env: {
         ...process.env,
         DISPLAY: "",
