@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -13,20 +14,6 @@ const TEST_DATA_DIR = path.join(ROOT, "backend", "pb_data_iur_test");
 const REL_URL = `${BASE_URL}/api/collections/itemUnitsRelations/records`;
 const ITEMS_URL = `${BASE_URL}/api/collections/items/records`;
 const UNITS_URL = `${BASE_URL}/api/collections/units/records`;
-
-async function waitForHealth(timeoutMs = 10000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(`${BASE_URL}/api/health`);
-      if (res.ok) return;
-    } catch (_) {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error("PocketBase test server did not become healthy in time.");
-}
 
 test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend", async (t) => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
@@ -65,12 +52,14 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
     }
   );
 
+  const readLog = attachLogTail(pb);
+
   t.after(() => {
     pb.kill("SIGTERM");
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
-  await waitForHealth();
+  await waitForHealth(BASE_URL, 10000, readLog);
 
   // 1. Frontend static files served cleanly
   for (const rel of [
