@@ -27,7 +27,7 @@ const SEEDS = [
   { name: "موظف" },
 ];
 
-async function waitForHealth(timeoutMs = 10000) {
+async function waitForHealth(timeoutMs = 10000, readLog = () => "") {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -38,7 +38,11 @@ async function waitForHealth(timeoutMs = 10000) {
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error("PocketBase test server did not become healthy in time.");
+  const tail = String(readLog() || "").trim().slice(-2048);
+  throw new Error(
+    "PocketBase test server did not become healthy in time." +
+      (tail ? `\n--- pocketbase output (tail) ---\n${tail}` : "")
+  );
 }
 
 test("PocketBase accountsSets API, hooks, migrations, and static frontend", async (t) => {
@@ -67,7 +71,7 @@ test("PocketBase accountsSets API, hooks, migrations, and static frontend", asyn
       `--publicDir=${path.join(ROOT, "frontend")}`,
     ],
     {
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         DISPLAY: "",
@@ -78,12 +82,23 @@ test("PocketBase accountsSets API, hooks, migrations, and static frontend", asyn
     }
   );
 
+  const serverLog = [];
+  const captureServerLog = (chunk) => {
+    serverLog.push(chunk.toString());
+    let total = serverLog.reduce((n, s) => n + s.length, 0);
+    while (total > 2048 && serverLog.length > 1) {
+      total -= serverLog.shift().length;
+    }
+  };
+  pb.stdout.on("data", captureServerLog);
+  pb.stderr.on("data", captureServerLog);
+
   t.after(() => {
     pb.kill("SIGTERM");
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
-  await waitForHealth();
+  await waitForHealth(10000, () => serverLog.join(""));
 
   // 1. Frontend static files served cleanly
   const htmlRes = await fetch(`${BASE_URL}/`);
