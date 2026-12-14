@@ -25,6 +25,10 @@ export function attachLogTail(child, maxBytes = TAIL_LIMIT_BYTES) {
     while (totalBytes > maxBytes && chunks.length > 1) {
       totalBytes -= chunks.shift().length;
     }
+    if (totalBytes > maxBytes && chunks.length === 1) {
+      chunks[0] = chunks[0].subarray(-maxBytes);
+      totalBytes = maxBytes;
+    }
   };
 
   child.stdout.on("data", capture);
