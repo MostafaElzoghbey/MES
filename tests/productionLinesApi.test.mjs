@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -34,24 +35,6 @@ const SEEDS = [
   { name: "تعبئة موتزاريلا" },
   { name: "تقطيع الرومى" },
 ];
-
-async function waitForHealth(timeoutMs = 10000, readLog = () => "") {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(`${BASE_URL}/api/health`);
-      if (res.ok) return;
-    } catch (_) {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  const tail = String(readLog() || "").trim().slice(-2048);
-  throw new Error(
-    "PocketBase test server did not become healthy in time." +
-      (tail ? `\n--- pocketbase output (tail) ---\n${tail}` : "")
-  );
-}
 
 test("PocketBase productionLines API, hooks, migrations, and static frontend", async (t) => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
@@ -90,24 +73,14 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
     }
   );
 
-  const serverLog = [];
-  let serverLogBytes = 0;
-  const captureServerLog = (chunk) => {
-    serverLog.push(chunk);
-    serverLogBytes += chunk.length;
-    while (serverLogBytes > 2048 && serverLog.length > 1) {
-      serverLogBytes -= serverLog.shift().length;
-    }
-  };
-  pb.stdout.on("data", captureServerLog);
-  pb.stderr.on("data", captureServerLog);
+  const readLog = attachLogTail(pb);
 
   t.after(() => {
     pb.kill("SIGTERM");
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
-  await waitForHealth(10000, () => Buffer.concat(serverLog).toString("utf8"));
+  await waitForHealth(BASE_URL, 10000, readLog);
 
   // 1. Frontend static files served cleanly
   const htmlRes = await fetch(`${BASE_URL}/`);
