@@ -87,11 +87,12 @@ test("PocketBase itemsSets API, hooks, migrations, and static frontend", async (
   );
 
   const serverLog = [];
+  let serverLogBytes = 0;
   const captureServerLog = (chunk) => {
-    serverLog.push(chunk.toString());
-    let total = serverLog.reduce((n, s) => n + s.length, 0);
-    while (total > 2048 && serverLog.length > 1) {
-      total -= serverLog.shift().length;
+    serverLog.push(chunk);
+    serverLogBytes += chunk.length;
+    while (serverLogBytes > 2048 && serverLog.length > 1) {
+      serverLogBytes -= serverLog.shift().length;
     }
   };
   pb.stdout.on("data", captureServerLog);
@@ -102,7 +103,7 @@ test("PocketBase itemsSets API, hooks, migrations, and static frontend", async (
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
-  await waitForHealth(10000, () => serverLog.join(""));
+  await waitForHealth(10000, () => Buffer.concat(serverLog).toString("utf8"));
 
   // 1. Frontend static files served cleanly. The itemsSets page/service are
   // implemented in parallel, so only assert them once they exist on disk.
