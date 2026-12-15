@@ -474,7 +474,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       (idx) =>
         String(idx).includes("idx_dtrx_reversed_unique") &&
         String(idx).includes("UNIQUE") &&
-        String(idx).includes("reversed_transaction") &&
+        String(idx).includes("(reversed_transaction)") &&
         String(idx).includes("WHERE reversed_transaction != ''")
     ),
     "dailyTransactions should have a UNIQUE partial index named idx_dtrx_reversed_unique on reversed_transaction"

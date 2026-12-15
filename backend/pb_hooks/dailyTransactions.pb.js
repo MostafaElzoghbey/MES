@@ -180,14 +180,15 @@ onRecordValidate((e) => {
   }
 
   // Reject disabled accounts: always on new records; on existing records only
-  // when the account actually changed, so old transactions pointing at a
-  // since-disabled account can still be edited without touching the accounts.
-  // Approving a draft (مسودة -> معتمد) also counts as introducing its
-  // accounts, even though they did not change. A missing `is_active` value
-  // counts as enabled.
+  // when the account actually changed (or a draft is being approved, which
+  // also counts as introducing its accounts), so old transactions pointing
+  // at a since-disabled account can still be edited without touching the
+  // accounts. An account counts as enabled when the accounts collection has
+  // no `is_active` field at all.
   const isDisabledAccount = (accountRec) => {
-    const rawIsActive = accountRec.get("is_active");
-    return rawIsActive !== null && rawIsActive !== undefined && !accountRec.getBool("is_active");
+    const accountsCol = accountRec.collection();
+    if (!accountsCol || !accountsCol.fields.getByName("is_active")) return false;
+    return !accountRec.getBool("is_active");
   };
   const originalRecord = record.isNew() ? null : record.original();
   const approvingDraft =
@@ -203,23 +204,65 @@ onRecordValidate((e) => {
     approvingDraft ||
     normalizeText(originalRecord.getString("to_account")) !== toAccountId;
   // Reversal exemption: only a candidate that actually undoes its target —
-  // accounts exactly swapped, and same item, unit, quantity and unit_price —
-  // may use an account from the target's pair even when that account has
-  // since been disabled. Anything else is an ordinary new movement and the
-  // disabled-account rule applies normally. The exemption only matters when
-  // the rule would otherwise reject a newly introduced account (above).
+  // accounts exactly swapped, and the same item, unit, total_quantity,
+  // resolved unit price and total price this hook is about to save (computed
+  // here from the authoritative relation/price-list, mirroring sections
+  // 5-7 below) — may use an account from the target's pair even when that
+  // account has since been disabled. Anything else is an ordinary new
+  // movement and the disabled-account rule applies normally. The exemption
+  // only matters when the rule would otherwise reject a newly introduced
+  // account (above).
   const reversedTransactionId = getReversedTransactionId(record);
   let isGenuineReversal = false;
   if (reversedTransactionId) {
     try {
       const reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
-      isGenuineReversal =
-        fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
-        toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
-        normalizeText(record.getString("item")) === normalizeText(reversalOriginal.getString("item")) &&
-        normalizeText(record.getString("unit")) === normalizeText(reversalOriginal.getString("unit")) &&
-        round6(record.get("quantity")) === round6(reversalOriginal.get("quantity")) &&
-        round6(record.get("unit_price")) === round6(reversalOriginal.get("unit_price"));
+      const candidateItemId = normalizeText(record.getString("item"));
+      const candidateUnitId = normalizeText(record.getString("unit"));
+      const candidateRelations = $app.findRecordsByFilter(
+        "itemUnitsRelations",
+        "item = {:item} && unit = {:unit}",
+        "",
+        5,
+        0,
+        { item: candidateItemId, unit: candidateUnitId }
+      );
+      if (candidateRelations && candidateRelations.length > 0) {
+        const candidateRelation = candidateRelations[0];
+        const candidateConversion = Number(candidateRelation.get("conversion_factor"));
+        const candidateQuantity = parseNumberStrict(record.get("quantity"), {
+          required: true,
+          positive: true,
+          label: "الكمية",
+        });
+        const candidatePriceList = normalizeText(record.getString("price_list"));
+        let candidateUnitPrice;
+        if (candidatePriceList === "يدوي") {
+          candidateUnitPrice = parseNumberStrict(record.get("unit_price"), {
+            required: true,
+            positive: false,
+            label: "سعر الوحدة اليدوي",
+          });
+        } else {
+          const candidatePriceKey = {
+            "سعر شراء": "purchase_price",
+            "سعر جملة": "wholesale_price",
+            "سعر قطاعي": "retail_price",
+            "سعر خاص": "special_price",
+          }[candidatePriceList];
+          candidateUnitPrice = candidatePriceKey ? Number(candidateRelation.get(candidatePriceKey)) : NaN;
+        }
+        const candidateTotalQuantity = round6(candidateQuantity * candidateConversion);
+        const candidateTotalPrice = round6(candidateQuantity * candidateUnitPrice);
+        isGenuineReversal =
+          fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
+          toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
+          candidateItemId === normalizeText(reversalOriginal.getString("item")) &&
+          candidateUnitId === normalizeText(reversalOriginal.getString("unit")) &&
+          round6(candidateTotalQuantity) === round6(reversalOriginal.get("total_quantity")) &&
+          round6(candidateUnitPrice) === round6(reversalOriginal.get("unit_price")) &&
+          round6(candidateTotalPrice) === round6(reversalOriginal.get("total_price"));
+      }
     } catch (_) {
       isGenuineReversal = false;
     }

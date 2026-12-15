@@ -22,12 +22,31 @@ export function applyFieldLabels(root, { prefix = "field", fieldSelector = ".for
     controls.forEach((control, idx) => {
       if (!control.id) control.id = idx === 0 ? `${idPrefix}control-${i}` : `${idPrefix}control-${i}-${idx + 1}`;
       if (!label) return;
-      if (idx === 0) label.htmlFor = control.id;
-      control.setAttribute("aria-labelledby", label.id);
+      // The visible label binds to (and names) the first control only.
+      // Additional controls in the same field get their own distinct name:
+      // their existing aria-label if present, else the field label plus a
+      // suffix from their placeholder (or position), never a duplicate.
+      let extraName = "";
+      if (idx === 0) {
+        label.htmlFor = control.id;
+        control.setAttribute("aria-labelledby", label.id);
+      } else {
+        extraName = control.getAttribute("aria-label") || "";
+        if (!extraName) {
+          const labelText = (label.textContent || "").replace(/\s+/g, " ").trim();
+          const suffix = (control.getAttribute("placeholder") || "").trim() || String(idx + 1);
+          extraName = labelText ? `${labelText} - ${suffix}` : suffix;
+          control.setAttribute("aria-label", extraName);
+        }
+      }
       const inner = control.querySelector && control.querySelector("input:not([type='hidden'])");
       if (inner && !inner.getAttribute("aria-label") && !inner.getAttribute("aria-labelledby")) {
         if (!inner.id) inner.id = `${control.id}-input`;
-        inner.setAttribute("aria-labelledby", label.id);
+        if (idx === 0) {
+          inner.setAttribute("aria-labelledby", label.id);
+        } else {
+          inner.setAttribute("aria-label", extraName);
+        }
       }
     });
   }

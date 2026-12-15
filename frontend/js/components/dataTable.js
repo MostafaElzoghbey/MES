@@ -585,6 +585,7 @@ export function createDataTable(config) {
 
     function position() {
       const rect = columnsBtnEl.getBoundingClientRect();
+      popover.style.maxHeight = "";
       const menuRect = popover.getBoundingClientRect();
       const menuW = Math.max(rect.width, menuRect.width || 190);
       const menuH = menuRect.height || 200;
@@ -2375,7 +2376,7 @@ export function createDataTable(config) {
             style: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap",
             text: col.help,
           });
-          headerLabelEl.setAttribute("aria-describedby", helpId);
+          tooltipTargetEl.setAttribute("aria-describedby", helpId);
         }
       }
 

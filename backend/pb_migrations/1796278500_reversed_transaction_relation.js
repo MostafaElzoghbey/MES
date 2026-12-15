@@ -7,17 +7,10 @@
  * partial index on non-empty, non-cancelled values (a cancelled reversal and
  * its active replacement must be able to coexist).
  *
- * The backfill writes use `saveNoValidate` because changing the link on an
- * already approved reversal record would otherwise be rejected by the
- * audit-trail immutability rule in `dailyTransactions.pb.js`.
+ * The backfills write the link with direct SQL instead of the record API,
+ * so no record hook runs during the schema migration (neither the
+ * audit-trail immutability validation nor the stock-sync after-hooks).
  */
-const saveRecordSkippingHooks = (app, rec) => {
-  if (typeof app.saveNoValidate === "function") {
-    app.saveNoValidate(rec);
-  } else {
-    app.save(rec);
-  }
-};
 
 migrate((app) => {
   const txCol = app.findCollectionByNameOrId("dailyTransactions");
@@ -102,15 +95,17 @@ migrate((app) => {
   );
   app.save(txCol);
 
-  // 3. Write the preserved values back. Every target was verified above, and
-  // a failed write aborts the whole migration (all-or-nothing) instead of
-  // succeeding with the relation permanently lost.
-  const updatedCol = app.findCollectionByNameOrId("dailyTransactions");
+  // 3. Write the preserved values back with direct SQL (no record hooks).
+  // Every target was verified above, and a failed write aborts the whole
+  // migration (all-or-nothing) instead of succeeding with the relation
+  // permanently lost.
   for (const [recordId, reversedId] of previousValues) {
     try {
-      const rec = app.findRecordById("dailyTransactions", recordId);
-      rec.set("reversed_transaction", reversedId);
-      saveRecordSkippingHooks(app, rec);
+      app
+        .db()
+        .newQuery("UPDATE dailyTransactions SET reversed_transaction = {:value} WHERE id = {:id}")
+        .bind({ value: reversedId, id: recordId })
+        .execute();
     } catch (err) {
       const message = (err && err.message) || String(err);
       app.logger().warn(
@@ -165,15 +160,34 @@ migrate((app) => {
   );
   app.save(txCol);
 
-  // 3. Write the preserved values back into the text field
+  // 3. Write the preserved values back into the text field with direct SQL
+  // (no record hooks). A missing record aborts the rollback loudly instead
+  // of silently losing its preserved value.
   for (const [recordId, reversedId] of previousValues) {
-    let rec = null;
     try {
-      rec = app.findRecordById("dailyTransactions", recordId);
-    } catch (_) {
-      continue;
+      app.findRecordById("dailyTransactions", recordId);
+    } catch (err) {
+      const message = (err && err.message) || String(err);
+      throw new Error(
+        `Cannot restore reversed_transaction "${reversedId}" on dailyTransactions record ${recordId}: record lookup failed: ${message}`
+      );
     }
-    rec.set("reversed_transaction", reversedId);
-    saveRecordSkippingHooks(app, rec);
+    try {
+      app
+        .db()
+        .newQuery("UPDATE dailyTransactions SET reversed_transaction = {:value} WHERE id = {:id}")
+        .bind({ value: reversedId, id: recordId })
+        .execute();
+    } catch (err) {
+      const message = (err && err.message) || String(err);
+      app.logger().warn(
+        `Failed to write reversed_transaction "${reversedId}" back to dailyTransactions record ${recordId}`,
+        "error",
+        message
+      );
+      throw new Error(
+        `Failed to write reversed_transaction "${reversedId}" back to dailyTransactions record ${recordId}: ${message}`
+      );
+    }
   }
 });
