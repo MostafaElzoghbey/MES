@@ -1,6 +1,7 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
+import { applyFieldLabels } from "../utils/formLabels.js";
 import {
   buildQuickEntryDefaults,
   coerceQuickEntryValue,
@@ -44,6 +45,7 @@ import { showToast } from "./toast.js";
 const VIEW_STORAGE_PREFIX = "mes_table_view_";
 const PAGESIZE_STORAGE_PREFIX = "mes_table_pagesize_";
 const CARDS_COLS_STORAGE_PREFIX = "mes_table_cards_cols_";
+const COLUMNS_STORAGE_PREFIX = "mes_table_columns_";
 
 function readStoredViewMode(tableId) {
   if (!tableId) return null;
@@ -104,6 +106,27 @@ function writeStoredPageSize(tableId, size) {
   }
 }
 
+function readStoredHiddenColumns(tableId) {
+  if (!tableId) return null;
+  try {
+    const raw = localStorage.getItem(`${COLUMNS_STORAGE_PREFIX}${tableId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((key) => typeof key === "string") : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStoredHiddenColumns(tableId, hiddenKeys) {
+  if (!tableId) return;
+  try {
+    localStorage.setItem(`${COLUMNS_STORAGE_PREFIX}${tableId}`, JSON.stringify([...hiddenKeys]));
+  } catch (_) {
+    // ignore storage errors
+  }
+}
+
 export function createDataTable(config) {
   const {
     id = "default",
@@ -149,6 +172,16 @@ export function createDataTable(config) {
   const initialStoredView = readStoredViewMode(id);
   const initialViewMode = initialStoredView || (typeof window !== "undefined" && window.innerWidth <= 768 ? "cards" : "table");
   const initialCardsCols = readStoredCardsCols(id);
+  const storedHiddenColumns = readStoredHiddenColumns(id);
+  const storedHiddenSet = new Set(storedHiddenColumns || []);
+  const storedHidesEveryColumn =
+    storedHiddenColumns &&
+    columns.some((c) => !c.hideInTable) &&
+    columns.filter((c) => !c.hideInTable).every((c) => storedHiddenSet.has(c.key));
+  const initialHiddenColumns =
+    storedHiddenColumns && !storedHidesEveryColumn
+      ? storedHiddenSet
+      : new Set(columns.filter((c) => c.hideByDefault).map((c) => c.key));
 
   const selectionEnabled = Boolean(selectable || bulkEdit || typeof onBulkDelete === "function");
 
@@ -164,6 +197,7 @@ export function createDataTable(config) {
     page: 1,
     pageSize: initialPageSize,
     selectedIds: new Set(),
+    hiddenColumns: initialHiddenColumns,
     focusedRowId: null,
     quickEntryOpen: false,
     quickEntryCarryOver: false,
@@ -175,8 +209,15 @@ export function createDataTable(config) {
     ? deriveQuickEntryFields(columns, quickEntry.fields)
     : [];
   const quickEntryEnabled = quickEntryFields.length > 0;
+  // The quick-entry default must not invent fields the collection does not have.
+  const quickEntrySupportsActiveField = (columns || []).some((c) => c.key === "is_active");
 
-  const visibleTableColumns = columns.filter((c) => !c.hideInTable);
+  function visibleTableColumns() {
+    return columns.filter((c) => !c.hideInTable && !state.hiddenColumns.has(c.key));
+  }
+  function allDataColumns() {
+    return columns.filter((c) => !c.hideInTable);
+  }
   const filterableColumns = columns.filter((c) => c.filterable !== false);
   const sortableColumns = columns.filter((c) => c.sortable !== false);
   const quickFilterColumns = columns.filter((c) => c.quickFilter === true && c.filterable !== false);
@@ -189,6 +230,7 @@ export function createDataTable(config) {
   let sortTriggerLabel = null;
   let sortDirBtn = null;
   let filterBtnEl = null;
+  let columnsBtnEl = null;
   let filterBadgeEl = null;
   let cardsSelectAllWrap = null;
   let cardsSelectAllCheckbox = null;
@@ -213,8 +255,17 @@ export function createDataTable(config) {
     }
   }
 
+  let activeColumnsPopoverCleanup = null;
+
+  function closeColumnsPopover({ restoreFocus = false } = {}) {
+    if (typeof activeColumnsPopoverCleanup === "function") {
+      activeColumnsPopoverCleanup({ restoreFocus });
+    }
+  }
+
   function onExternalPopoverClose() {
     closeFilterPopover({ restoreFocus: false });
+    closeColumnsPopover({ restoreFocus: false });
   }
 
   if (typeof window !== "undefined") {
@@ -352,12 +403,23 @@ export function createDataTable(config) {
   function setViewMode(mode) {
     if (mode !== "table" && mode !== "cards") return;
     if (state.viewMode === mode) return;
+    const focusWasInChooser = Boolean(
+      mode === "cards" &&
+        activeColumnsPopoverCleanup &&
+        document.activeElement?.closest?.(".columns-popover")
+    );
+    if (mode === "cards" && activeColumnsPopoverCleanup) {
+      closeColumnsPopover();
+    }
     state.viewMode = mode;
     writeStoredViewMode(id, mode);
     closeFilterPopover();
     closeActiveActionMenu();
     syncToolbarControls();
     renderDataViews();
+    if (focusWasInChooser) {
+      cardsViewBtn?.focus({ preventScroll: true });
+    }
   }
 
   /* ------------------------------------------------------------------------ */
@@ -470,6 +532,154 @@ export function createDataTable(config) {
     position();
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", closeMenu);
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Column Visibility Chooser                                                */
+  /* ------------------------------------------------------------------------ */
+
+  function openColumnsPopover() {
+    if (!columnsBtnEl) return;
+    if (activeColumnsPopoverCleanup) {
+      closeColumnsPopover();
+      return;
+    }
+    closeActiveActionMenu();
+    closeFilterPopover();
+
+    const toggleableColumns = columns.filter((c) => !c.hideInTable);
+    if (toggleableColumns.length === 0) return;
+
+    const backdrop = el("div", {
+      className: "popover-transparent-backdrop",
+      onClick: (e) => {
+        e.stopPropagation();
+        cleanup();
+      },
+    });
+
+    const optionNodes = toggleableColumns.map((col) => {
+      const checkbox = el("input", {
+        type: "checkbox",
+        className: "table-checkbox",
+        checked: !state.hiddenColumns.has(col.key),
+        "aria-label": col.label,
+      });
+      checkbox.addEventListener("change", () => {
+        if (!checkbox.checked && visibleTableColumns().length <= 1) {
+          checkbox.checked = true;
+          return;
+        }
+        if (checkbox.checked) {
+          state.hiddenColumns.delete(col.key);
+        } else {
+          state.hiddenColumns.add(col.key);
+        }
+        writeStoredHiddenColumns(id, state.hiddenColumns);
+        renderDataViews();
+      });
+      return el("label", { className: "action-menu-item columns-popover-item" }, [
+        checkbox,
+        el("span", { text: col.label }),
+      ]);
+    });
+
+    const popover = el("div", {
+      className: "action-menu-popover columns-popover",
+      role: "dialog",
+      "aria-label": "إظهار أو إخفاء الأعمدة",
+      onClick: (e) => e.stopPropagation(),
+    }, optionNodes);
+    popover.style.maxHeight = "calc(100vh - 24px)";
+    popover.style.maxWidth = "calc(100vw - 24px)";
+    popover.style.overflowY = "auto";
+
+    function position() {
+      const rect = columnsBtnEl.getBoundingClientRect();
+      popover.style.maxHeight = "";
+      const menuRect = popover.getBoundingClientRect();
+      const menuW = Math.max(rect.width, menuRect.width || 190);
+      const menuH = menuRect.height || 200;
+      let left = rect.right - menuW;
+      if (left < 10) left = rect.left;
+      if (left + menuW > window.innerWidth - 12) {
+        left = rect.right - menuW;
+      }
+      left = Math.max(12, Math.min(left, window.innerWidth - menuW - 12));
+      const spaceBelow = window.innerHeight - (rect.bottom + 6) - 12;
+      const spaceAbove = rect.top - 6 - 12;
+      let top;
+      if (menuH <= spaceBelow) {
+        top = rect.bottom + 6;
+        popover.style.maxHeight = `${Math.max(0, spaceBelow)}px`;
+      } else if (menuH <= spaceAbove) {
+        top = rect.top - menuH - 6;
+        popover.style.maxHeight = `${Math.max(0, spaceAbove)}px`;
+      } else if (spaceBelow >= spaceAbove) {
+        top = rect.bottom + 6;
+        popover.style.maxHeight = `${Math.max(0, spaceBelow)}px`;
+      } else {
+        popover.style.maxHeight = `${Math.max(0, spaceAbove)}px`;
+        top = rect.top - Math.min(menuH, Math.max(0, spaceAbove)) - 6;
+      }
+      top = Math.max(12, Math.min(top, Math.max(12, window.innerHeight - 12)));
+      popover.style.left = `${Math.round(left)}px`;
+      popover.style.top = `${Math.round(top)}px`;
+      popover.style.minWidth = `${Math.round(Math.min(Math.max(180, rect.width), Math.max(0, window.innerWidth - 24)))}px`;
+    }
+
+    function onKey(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup({ restoreFocus: true });
+        return;
+      }
+      if (e.key === "Tab") {
+        const checkboxes = [...popover.querySelectorAll("input[type='checkbox']")];
+        if (checkboxes.length === 0) return;
+        const firstCheckbox = checkboxes[0];
+        const lastCheckbox = checkboxes[checkboxes.length - 1];
+        if (!e.shiftKey && document.activeElement === lastCheckbox) {
+          e.preventDefault();
+          firstCheckbox.focus({ preventScroll: true });
+          firstCheckbox.scrollIntoView({ block: "nearest" });
+        } else if (e.shiftKey && document.activeElement === firstCheckbox) {
+          e.preventDefault();
+          lastCheckbox.focus({ preventScroll: true });
+          lastCheckbox.scrollIntoView({ block: "nearest" });
+        }
+      }
+    }
+
+    function onScroll(e) {
+      if (e.target === popover || popover.contains(e.target)) return;
+      cleanup();
+    }
+
+    function cleanup({ restoreFocus = false } = {}) {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", onScroll, true);
+      popover.remove();
+      backdrop.remove();
+      if (activeColumnsPopoverCleanup === cleanup) {
+        activeColumnsPopoverCleanup = null;
+      }
+      columnsBtnEl.setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        columnsBtnEl.focus({ preventScroll: true });
+      }
+    }
+
+    activeColumnsPopoverCleanup = cleanup;
+    columnsBtnEl.setAttribute("aria-expanded", "true");
+    document.body.appendChild(backdrop);
+    document.body.appendChild(popover);
+    position();
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", onScroll, true);
+    popover.querySelector("input[type='checkbox']")?.focus({ preventScroll: true });
   }
 
   /* ------------------------------------------------------------------------ */
@@ -717,6 +927,8 @@ export function createDataTable(config) {
       ...fieldInputs,
     ]);
 
+    applyFieldLabels(form, { prefix: "dt-field", fieldSelector: ".form-field, .qe-inline-field" });
+
     saveBtn.addEventListener("click", () => form.requestSubmit());
 
     const close = openModal({
@@ -776,7 +988,7 @@ export function createDataTable(config) {
     }
 
     const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
-    const primaryCol = visibleTableColumns.find((c) => c.primary) || visibleTableColumns[0];
+    const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
     const resolvedTitle = typeof detailTitle === "function"
       ? detailTitle(row)
       : primaryCol
@@ -1436,7 +1648,7 @@ export function createDataTable(config) {
       for (const field of quickEntryFields) {
         record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
       }
-      if (!("is_active" in record)) record.is_active = true;
+      if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
 
       if (typeof quickEntry.validate === "function") {
         const err = quickEntry.validate(record, state.rows, null);
@@ -1746,6 +1958,8 @@ export function createDataTable(config) {
       errorEl,
     ]);
 
+    applyFieldLabels(bar, { prefix: "dt-field", fieldSelector: ".form-field, .qe-inline-field" });
+
     quickEntrySlot.appendChild(bar);
 
     if (focusFirst && inputNodes[0]) {
@@ -1817,6 +2031,12 @@ export function createDataTable(config) {
     if (cardsColsSelect) {
       cardsColsSelect.hidden = state.viewMode !== "cards";
       cardsColsSelect.value = state.cardsPerRow;
+    }
+
+    // Column visibility is a table-only preference, so the chooser is only
+    // offered in table view; in card view it would change nothing on screen.
+    if (columnsBtnEl) {
+      columnsBtnEl.hidden = state.viewMode !== "table";
     }
 
     if (quickEntryBtnEl) {
@@ -2138,7 +2358,7 @@ export function createDataTable(config) {
       theadRow.appendChild(el("th", { className: "th-select" }, [headerCb]));
     }
 
-    for (const col of visibleTableColumns) {
+    for (const col of visibleTableColumns()) {
       const isSorted = state.sort?.key === col.key;
       const sortDir = isSorted ? state.sort.direction : null;
       const isFiltered = isFilterSpecActive(col, state.filters[col.key]);
@@ -2163,6 +2383,23 @@ export function createDataTable(config) {
           })()
         : el("span", { className: "th-label-text", text: col.label });
 
+      let helpEl = null;
+      if (typeof col.help === "string" && col.help.trim()) {
+        const headerLabelEl = sortTrigger.tagName === "SPAN" ? sortTrigger : sortTrigger.querySelector("span");
+        if (headerLabelEl) {
+          const tooltipTargetEl = sortTrigger.tagName === "BUTTON" ? sortTrigger : headerLabelEl;
+          setTooltip(tooltipTargetEl, col.help);
+          if (tooltipTargetEl.tagName !== "BUTTON") tooltipTargetEl.tabIndex = 0;
+          const helpId = `dt-col-help-${id}-${col.key}`;
+          helpEl = el("span", {
+            id: helpId,
+            style: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap",
+            text: col.help,
+          });
+          tooltipTargetEl.setAttribute("aria-describedby", helpId);
+        }
+      }
+
       const filterTrigger = col.filterable !== false
         ? (() => {
             const btn = el("button", {
@@ -2184,7 +2421,7 @@ export function createDataTable(config) {
           "aria-sort": isSorted ? (sortDir === "asc" ? "ascending" : "descending") : "none",
           className: col.thClassName || "",
         }, [
-          el("div", { className: "th-inner" }, [sortTrigger, filterTrigger]),
+          el("div", { className: "th-inner" }, [sortTrigger, filterTrigger, helpEl]),
         ])
       );
     }
@@ -2227,7 +2464,7 @@ export function createDataTable(config) {
         );
       }
 
-      for (const col of visibleTableColumns) {
+      for (const col of visibleTableColumns()) {
         const content = typeof col.renderCell === "function"
           ? col.renderCell(row)
           : document.createTextNode(String(row?.[col.key] ?? "—"));
@@ -2408,9 +2645,9 @@ export function createDataTable(config) {
     if (typeof renderCard === "function") {
       cardEl = renderCard(row, { actionMenuButton, cardCheckbox, isInactive: inactive, isSelected, columns });
     } else {
-      const primaryCol = visibleTableColumns.find((c) => c.primary) || visibleTableColumns[0];
-      const chipCol = visibleTableColumns.find((c) => c.headerChip && c !== primaryCol);
-      const bodyCols = visibleTableColumns.filter(
+      const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
+      const chipCol = allDataColumns().find((c) => c.headerChip && c !== primaryCol);
+      const bodyCols = allDataColumns().filter(
         (c) => c !== primaryCol && c !== chipCol && !c.hideInCard
       );
 
@@ -2865,6 +3102,21 @@ export function createDataTable(config) {
     ]);
     setTooltip(filterBtnEl, "تصفية متقدمة لكل الأعمدة", "F");
 
+    columnsBtnEl = el("button", {
+      type: "button",
+      className: "btn btn-secondary toolbar-columns-btn",
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+      onClick: (e) => {
+        e.stopPropagation();
+        openColumnsPopover();
+      },
+    }, [
+      createIcon("table", { size: 15 }),
+      el("span", { text: "الأعمدة" }),
+    ]);
+    setTooltip(columnsBtnEl, "إظهار أو إخفاء الأعمدة");
+
     const toolbar = el("div", { className: "toolbar" }, [
       el("div", { className: "search-field-wrap" }, [
         el("span", { className: "search-field-icon" }, [createIcon("search", { size: 16 })]),
@@ -2877,6 +3129,7 @@ export function createDataTable(config) {
         ...quickFilterNodes,
         sortControlWrap,
         filterableColumns.length > 0 ? filterBtnEl : null,
+        columnsBtnEl,
         ...toolbarActions,
       ]),
     ]);
@@ -3192,6 +3445,7 @@ export function createDataTable(config) {
         shortcutCleanups.pop()?.();
       }
       closeFilterPopover();
+      closeColumnsPopover();
       closeActiveActionMenu();
       if (typeof window !== "undefined") {
         window.removeEventListener("mes:close-popovers", onExternalPopoverClose);

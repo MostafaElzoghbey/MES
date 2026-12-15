@@ -1,4 +1,5 @@
 import { el } from "../utils/dom.js";
+import { applyFieldLabels } from "../utils/formLabels.js";
 import { createIcon } from "../utils/icons.js";
 import { formatCurrency, formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
@@ -397,6 +398,8 @@ export function createDailyTransactionsPage(container) {
       type: "number",
       required: false,
       hideInQuickEntry: true,
+      hideByDefault: true,
+      help: "معامل التحويل يُحسب آلياً من ربط الصنف بالوحدة، ويُستخدم لتحويل الكمية إلى الوحدة الأساسية.",
       aliases: ["معامل التحويل", "التحويل", "conversion_factor", "factor"],
       sortable: true,
       filterable: true,
@@ -428,6 +431,7 @@ export function createDailyTransactionsPage(container) {
       label: "قائمة الأسعار",
       type: "enum",
       required: true,
+      hideByDefault: true,
       aliases: ["قائمة الأسعار", "نوع السعر", "price_list"],
       filterOptions: PRICE_LIST_OPTIONS,
       quickFilter: true,
@@ -493,6 +497,7 @@ export function createDailyTransactionsPage(container) {
       type: "text",
       required: false,
       hideInTable: true,
+      hideByDefault: true,
       aliases: ["ملاحظات", "الملاحظات", "الوصف", "notes", "note"],
       sortable: true,
       filterable: true,
@@ -507,18 +512,20 @@ export function createDailyTransactionsPage(container) {
       hideInTable: true,
       hideInCard: true,
       hideInQuickEntry: true,
+      hideByDefault: true,
       aliases: ["سبب الإلغاء", "cancel_reason"],
       sortable: false,
       filterable: true,
       searchable: true,
       detailFullWidth: true,
     },
-    // Second-to-last visible column: نوع العملية
+    // Second-to-last column (hidden by default): نوع العملية
     {
       key: "transaction_type",
       label: "نوع العملية",
       type: "enum",
       required: true,
+      hideByDefault: true,
       aliases: ["نوع العملية", "العملية", "الحركة", "transaction_type", "type"],
       filterOptions: operationTypeFilterOptions,
       quickFilter: true,
@@ -528,7 +535,7 @@ export function createDailyTransactionsPage(container) {
       searchable: true,
       renderCell: (rec) => renderTransactionTypeBadge(rec.transaction_type),
     },
-    // Last visible column: رقم العملية
+    // Last column (visible by default): رقم العملية
     {
       key: "transaction_number",
       label: "رقم العملية",
@@ -1549,6 +1556,8 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
+    applyFieldLabels(form, { prefix: "dtx-field" });
+
     saveBtn.addEventListener("click", () => {
       saveFollowUpMode = "close";
       form.requestSubmit();
@@ -1700,6 +1709,8 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
+    applyFieldLabels(form, { prefix: "dtx-field" });
+
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
       title: `إلغاء موثق للحركة: ${rec.transaction_number}`,
@@ -1793,6 +1804,8 @@ export function createDailyTransactionsPage(container) {
         ]),
       ]
     );
+
+    applyFieldLabels(form, { prefix: "dtx-field" });
 
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
