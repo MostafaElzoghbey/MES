@@ -651,9 +651,15 @@ export function createDataTable(config) {
       }
     }
 
+    function onScroll(e) {
+      if (e.target === popover || popover.contains(e.target)) return;
+      cleanup();
+    }
+
     function cleanup({ restoreFocus = false } = {}) {
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", onScroll, true);
       popover.remove();
       backdrop.remove();
       if (activeColumnsPopoverCleanup === cleanup) {
@@ -672,6 +678,7 @@ export function createDataTable(config) {
     position();
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", position);
+    window.addEventListener("scroll", onScroll, true);
     popover.querySelector("input[type='checkbox']")?.focus({ preventScroll: true });
   }
 
