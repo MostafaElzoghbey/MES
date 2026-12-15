@@ -403,6 +403,11 @@ export function createDataTable(config) {
   function setViewMode(mode) {
     if (mode !== "table" && mode !== "cards") return;
     if (state.viewMode === mode) return;
+    const focusWasInChooser = Boolean(
+      mode === "cards" &&
+        activeColumnsPopoverCleanup &&
+        document.activeElement?.closest?.(".columns-popover")
+    );
     if (mode === "cards" && activeColumnsPopoverCleanup) {
       closeColumnsPopover();
     }
@@ -412,6 +417,9 @@ export function createDataTable(config) {
     closeActiveActionMenu();
     syncToolbarControls();
     renderDataViews();
+    if (focusWasInChooser) {
+      cardsViewBtn?.focus({ preventScroll: true });
+    }
   }
 
   /* ------------------------------------------------------------------------ */
