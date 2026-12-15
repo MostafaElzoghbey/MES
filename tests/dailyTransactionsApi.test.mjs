@@ -520,6 +520,59 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   ).json();
   assert.equal(rlAfterCancelReplacement.items[0].current_stock, 140);
 
+  // 8c. A transaction linked by an approved reversal cannot be deleted: the
+  // database would otherwise clear the reversal's link without validation
+  const linkTargetDraftRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-19",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(linkTargetDraftRes.status, 200);
+  const linkTargetTx = await linkTargetDraftRes.json();
+  const approveLinkTargetRes = await fetch(`${TX_URL}/${linkTargetTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "معتمد" }),
+  });
+  assert.equal(approveLinkTargetRes.status, 200);
+  const linkedRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-19",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: supplierAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: linkTargetTx.id,
+    }),
+  });
+  assert.equal(linkedRevRes.status, 200);
+
+  const deleteLinkedRes = await fetch(`${TX_URL}/${linkTargetTx.id}`, { method: "DELETE" });
+  assert.equal(deleteLinkedRes.status, 400);
+  const deleteLinkedJson = await deleteLinkedRes.json();
+  assert.equal(
+    deleteLinkedJson.message,
+    "لا يمكن حذف حركة مرتبطة بحركة عكسية؛ احتفظ بها للحفاظ على مسار المراجعة."
+  );
+
   // 9. Negative stock balance sync succeeds & stores negative number for error alert (140 - 160 = -20)
   const overIssueRes = await fetch(TX_URL, {
     method: "POST",

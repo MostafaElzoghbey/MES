@@ -49,8 +49,11 @@ import { matchesShortcutEvent } from "../utils/shortcuts.js";
 /**
  * شاشة إدارة الحركات اليومية (Daily Transactions Ledger & Stock Balances Screen).
  */
+let fieldLabelSeq = 0;
+
 function applyFieldLabels(root) {
   if (!root) return;
+  const prefix = `dtx-field-${++fieldLabelSeq}-`;
   let i = 0;
   for (const field of root.querySelectorAll(".form-field")) {
     const label = field.querySelector("label.form-label, .form-label");
@@ -59,9 +62,9 @@ function applyFieldLabels(root) {
     const controls = matched.filter((c) => !matched.some((o) => o !== c && o.contains(c)));
     if (controls.length === 0) continue;
     i += 1;
-    if (!label.id) label.id = `dtx-field-label-${i}`;
+    if (!label.id) label.id = `${prefix}label-${i}`;
     controls.forEach((control, idx) => {
-      if (!control.id) control.id = idx === 0 ? `dtx-field-control-${i}` : `dtx-field-control-${i}-${idx + 1}`;
+      if (!control.id) control.id = idx === 0 ? `${prefix}control-${i}` : `${prefix}control-${i}-${idx + 1}`;
       if (idx === 0) label.htmlFor = control.id;
       control.setAttribute("aria-labelledby", label.id);
       const inner = control.querySelector && control.querySelector("input:not([type='hidden'])");

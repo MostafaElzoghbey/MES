@@ -126,8 +126,11 @@ function writeStoredHiddenColumns(tableId, hiddenKeys) {
   }
 }
 
+let fieldLabelSeq = 0;
+
 function applyFieldLabels(root) {
   if (!root) return;
+  const prefix = `dt-field-${++fieldLabelSeq}-`;
   let i = 0;
   for (const field of root.querySelectorAll(".form-field, .qe-inline-field")) {
     const label = field.querySelector("label.form-label, .form-label");
@@ -135,9 +138,9 @@ function applyFieldLabels(root) {
     const controls = matched.filter((c) => !matched.some((o) => o !== c && o.contains(c)));
     if (controls.length === 0) continue;
     i += 1;
-    if (label && !label.id) label.id = `dt-field-label-${i}`;
+    if (label && !label.id) label.id = `${prefix}label-${i}`;
     controls.forEach((control, idx) => {
-      if (!control.id) control.id = idx === 0 ? `dt-field-control-${i}` : `dt-field-control-${i}-${idx + 1}`;
+      if (!control.id) control.id = idx === 0 ? `${prefix}control-${i}` : `${prefix}control-${i}-${idx + 1}`;
       if (!label) return;
       if (idx === 0) label.htmlFor = control.id;
       control.setAttribute("aria-labelledby", label.id);
@@ -196,12 +199,15 @@ export function createDataTable(config) {
   const initialViewMode = initialStoredView || (typeof window !== "undefined" && window.innerWidth <= 768 ? "cards" : "table");
   const initialCardsCols = readStoredCardsCols(id);
   const storedHiddenColumns = readStoredHiddenColumns(id);
-  const initialHiddenColumns = new Set(storedHiddenColumns || []);
-  if (!storedHiddenColumns) {
-    for (const col of columns) {
-      if (col.hideByDefault) initialHiddenColumns.add(col.key);
-    }
-  }
+  const storedHiddenSet = new Set(storedHiddenColumns || []);
+  const storedHidesEveryColumn =
+    storedHiddenColumns &&
+    columns.some((c) => !c.hideInTable) &&
+    columns.filter((c) => !c.hideInTable).every((c) => storedHiddenSet.has(c.key));
+  const initialHiddenColumns =
+    storedHiddenColumns && !storedHidesEveryColumn
+      ? storedHiddenSet
+      : new Set(columns.filter((c) => c.hideByDefault).map((c) => c.key));
 
   const selectionEnabled = Boolean(selectable || bulkEdit || typeof onBulkDelete === "function");
 
@@ -234,6 +240,9 @@ export function createDataTable(config) {
 
   function visibleTableColumns() {
     return columns.filter((c) => !c.hideInTable && !state.hiddenColumns.has(c.key));
+  }
+  function allDataColumns() {
+    return columns.filter((c) => !c.hideInTable);
   }
   const filterableColumns = columns.filter((c) => c.filterable !== false);
   const sortableColumns = columns.filter((c) => c.sortable !== false);
@@ -571,6 +580,10 @@ export function createDataTable(config) {
         "aria-label": col.label,
       });
       checkbox.addEventListener("change", () => {
+        if (!checkbox.checked && visibleTableColumns().length <= 1) {
+          checkbox.checked = true;
+          return;
+        }
         if (checkbox.checked) {
           state.hiddenColumns.delete(col.key);
         } else {
@@ -592,6 +605,7 @@ export function createDataTable(config) {
       onClick: (e) => e.stopPropagation(),
     }, optionNodes);
     popover.style.maxHeight = "calc(100vh - 24px)";
+    popover.style.maxWidth = "calc(100vw - 24px)";
     popover.style.overflowY = "auto";
 
     function position() {
@@ -601,20 +615,39 @@ export function createDataTable(config) {
       const menuH = menuRect.height || 200;
       let left = rect.right - menuW;
       if (left < 10) left = rect.left;
-      left = Math.max(10, Math.min(left, window.innerWidth - menuW - 10));
+      if (left + menuW > window.innerWidth - 12) {
+        left = rect.right - menuW;
+      }
+      left = Math.max(12, Math.min(left, window.innerWidth - menuW - 12));
       let top = rect.bottom + 6;
-      if (top + menuH > window.innerHeight - 10 && rect.top - menuH - 6 >= 10) {
+      if (top + menuH > window.innerHeight - 12 && rect.top - menuH - 6 >= 12) {
         top = rect.top - menuH - 6;
+      } else {
+        top = Math.max(12, Math.min(top, window.innerHeight - menuH - 12));
       }
       popover.style.left = `${Math.round(left)}px`;
       popover.style.top = `${Math.round(top)}px`;
-      popover.style.minWidth = `${Math.round(Math.max(180, rect.width))}px`;
+      popover.style.minWidth = `${Math.round(Math.min(Math.max(180, rect.width), Math.max(0, window.innerWidth - 24)))}px`;
     }
 
     function onKey(e) {
       if (e.key === "Escape") {
         e.preventDefault();
         cleanup({ restoreFocus: true });
+        return;
+      }
+      if (e.key === "Tab") {
+        const checkboxes = [...popover.querySelectorAll("input[type='checkbox']")];
+        if (checkboxes.length === 0) return;
+        const firstCheckbox = checkboxes[0];
+        const lastCheckbox = checkboxes[checkboxes.length - 1];
+        if (!e.shiftKey && document.activeElement === lastCheckbox) {
+          e.preventDefault();
+          firstCheckbox.focus({ preventScroll: true });
+        } else if (e.shiftKey && document.activeElement === firstCheckbox) {
+          e.preventDefault();
+          lastCheckbox.focus({ preventScroll: true });
+        }
       }
     }
 
@@ -639,6 +672,7 @@ export function createDataTable(config) {
     position();
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", position);
+    popover.querySelector("input[type='checkbox']")?.focus({ preventScroll: true });
   }
 
   /* ------------------------------------------------------------------------ */
@@ -947,7 +981,7 @@ export function createDataTable(config) {
     }
 
     const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
-    const primaryCol = visibleTableColumns().find((c) => c.primary) || visibleTableColumns()[0];
+    const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
     const resolvedTitle = typeof detailTitle === "function"
       ? detailTitle(row)
       : primaryCol
@@ -2336,9 +2370,20 @@ export function createDataTable(config) {
           })()
         : el("span", { className: "th-label-text", text: col.label });
 
+      let helpEl = null;
       if (typeof col.help === "string" && col.help.trim()) {
         const headerLabelEl = sortTrigger.tagName === "SPAN" ? sortTrigger : sortTrigger.querySelector("span");
-        if (headerLabelEl) setTooltip(headerLabelEl, col.help);
+        if (headerLabelEl) {
+          setTooltip(headerLabelEl, col.help);
+          const helpId = `dt-col-help-${id}-${col.key}`;
+          helpEl = el("span", {
+            id: helpId,
+            style: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap",
+            text: col.help,
+          });
+          headerLabelEl.setAttribute("aria-describedby", helpId);
+          headerLabelEl.setAttribute("title", col.help);
+        }
       }
 
       const filterTrigger = col.filterable !== false
@@ -2362,7 +2407,7 @@ export function createDataTable(config) {
           "aria-sort": isSorted ? (sortDir === "asc" ? "ascending" : "descending") : "none",
           className: col.thClassName || "",
         }, [
-          el("div", { className: "th-inner" }, [sortTrigger, filterTrigger]),
+          el("div", { className: "th-inner" }, [sortTrigger, filterTrigger, helpEl]),
         ])
       );
     }
@@ -2586,9 +2631,9 @@ export function createDataTable(config) {
     if (typeof renderCard === "function") {
       cardEl = renderCard(row, { actionMenuButton, cardCheckbox, isInactive: inactive, isSelected, columns });
     } else {
-      const primaryCol = visibleTableColumns().find((c) => c.primary) || visibleTableColumns()[0];
-      const chipCol = visibleTableColumns().find((c) => c.headerChip && c !== primaryCol);
-      const bodyCols = visibleTableColumns().filter(
+      const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
+      const chipCol = allDataColumns().find((c) => c.headerChip && c !== primaryCol);
+      const bodyCols = allDataColumns().filter(
         (c) => c !== primaryCol && c !== chipCol && !c.hideInCard
       );
 

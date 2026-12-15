@@ -368,7 +368,21 @@ onRecordValidate((e) => {
   if (reversedTransaction.length > 60) {
     throw new BadRequestError("مرجع الحركة العكسية يجب ألا يتجاوز 60 حرفاً.");
   }
-  if (record.isNew() && reversedTransaction) {
+  // Run the link checks on creation, whenever the link changes on an existing
+  // record, and when a draft carrying a link is approved. (PocketBase would
+  // otherwise let an update point a reversal at a missing/draft transaction
+  // or at one that already has a reversal.)
+  const originalRecordForLink = record.isNew() ? null : record.original();
+  const originalReversedTransaction = originalRecordForLink
+    ? getReversedTransactionId(originalRecordForLink)
+    : "";
+  const originalLinkStatus = originalRecordForLink
+    ? normalizeText(originalRecordForLink.getString("status"))
+    : "";
+  const linkChanged = reversedTransaction !== originalReversedTransaction;
+  const approvingWithLink =
+    Boolean(reversedTransaction) && status === "معتمد" && originalLinkStatus !== "معتمد";
+  if (reversedTransaction && (record.isNew() || linkChanged || approvingWithLink)) {
     let origTx = null;
     try {
       origTx = $app.findRecordById("dailyTransactions", reversedTransaction);
@@ -386,7 +400,8 @@ onRecordValidate((e) => {
       0,
       { origId: reversedTransaction }
     );
-    if (existingReversals.length > 0) {
+    const otherReversals = existingReversals.filter((r) => r.id !== record.id);
+    if (otherReversals.length > 0) {
       throw new BadRequestError("تم إنشاء حركة عكسية لهذه الحركة مسبقاً.");
     }
   }
@@ -422,6 +437,23 @@ onRecordValidate((e) => {
 onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
+
+  // A transaction that an existing reversal points at must be kept: PocketBase
+  // would otherwise clear the reversal's link on delete without validation,
+  // silently losing the audit trail (this also covers legacy links to drafts).
+  const linkedReversals = $app.findRecordsByFilter(
+    "dailyTransactions",
+    "reversed_transaction = {:origId} && status != ''",
+    "",
+    1,
+    0,
+    { origId: record.id }
+  );
+  if (linkedReversals.length > 0) {
+    throw new BadRequestError(
+      "لا يمكن حذف حركة مرتبطة بحركة عكسية؛ احتفظ بها للحفاظ على مسار المراجعة."
+    );
+  }
 
   const status = String(record.getString("status") || "").trim();
   if (status === "معتمد" || status === "ملغى") {
