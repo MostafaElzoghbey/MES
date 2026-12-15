@@ -179,133 +179,6 @@ onRecordValidate((e) => {
     throw new BadRequestError("حساب الوجهة (إلى حساب) غير موجود في دليل الحسابات.");
   }
 
-  // Reject disabled accounts: always on new records; on existing records only
-  // when the account actually changed (or a draft is being approved, which
-  // also counts as introducing its accounts), so old transactions pointing
-  // at a since-disabled account can still be edited without touching the
-  // accounts. An account counts as enabled when the accounts collection has
-  // no `is_active` field at all.
-  const isDisabledAccount = (accountRec) => {
-    const accountsCol = accountRec.collection();
-    if (!accountsCol || !accountsCol.fields.getByName("is_active")) return false;
-    return !accountRec.getBool("is_active");
-  };
-  const originalRecord = record.isNew() ? null : record.original();
-  const approvingDraft =
-    Boolean(originalRecord) &&
-    normalizeText(originalRecord.getString("status")) === "مسودة" &&
-    status === "معتمد";
-  const fromAccountChanged =
-    !originalRecord ||
-    approvingDraft ||
-    normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
-  const toAccountChanged =
-    !originalRecord ||
-    approvingDraft ||
-    normalizeText(originalRecord.getString("to_account")) !== toAccountId;
-  // Reversal exemption: only a candidate that actually undoes its target —
-  // accounts exactly swapped, and the same item, unit, total_quantity,
-  // resolved unit price and total price this hook is about to save (computed
-  // here from the authoritative relation/price-list, mirroring sections
-  // 5-7 below) — may use an account from the target's pair even when that
-  // account has since been disabled. Anything else is an ordinary new
-  // movement and the disabled-account rule applies normally. The exemption
-  // only matters when the rule would otherwise reject a newly introduced
-  // account (above).
-  const reversedTransactionId = getReversedTransactionId(record);
-  let isGenuineReversal = false;
-  if (reversedTransactionId) {
-    try {
-      const reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
-      const candidateItemId = normalizeText(record.getString("item"));
-      const candidateUnitId = normalizeText(record.getString("unit"));
-      const candidateRelations = $app.findRecordsByFilter(
-        "itemUnitsRelations",
-        "item = {:item} && unit = {:unit}",
-        "",
-        5,
-        0,
-        { item: candidateItemId, unit: candidateUnitId }
-      );
-      if (candidateRelations && candidateRelations.length > 0) {
-        const candidateRelation = candidateRelations[0];
-        const candidateConversion = Number(candidateRelation.get("conversion_factor"));
-        const candidateQuantity = parseNumberStrict(record.get("quantity"), {
-          required: true,
-          positive: true,
-          label: "الكمية",
-        });
-        const candidatePriceList = normalizeText(record.getString("price_list"));
-        let candidateUnitPrice;
-        if (candidatePriceList === "يدوي") {
-          candidateUnitPrice = parseNumberStrict(record.get("unit_price"), {
-            required: true,
-            positive: false,
-            label: "سعر الوحدة اليدوي",
-          });
-        } else {
-          const candidatePriceKey = {
-            "سعر شراء": "purchase_price",
-            "سعر جملة": "wholesale_price",
-            "سعر قطاعي": "retail_price",
-            "سعر خاص": "special_price",
-          }[candidatePriceList];
-          candidateUnitPrice = candidatePriceKey ? Number(candidateRelation.get(candidatePriceKey)) : NaN;
-        }
-        const candidateTotalQuantity = round6(candidateQuantity * candidateConversion);
-        const candidateTotalPrice = round6(candidateQuantity * candidateUnitPrice);
-        isGenuineReversal =
-          fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
-          toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
-          candidateItemId === normalizeText(reversalOriginal.getString("item")) &&
-          candidateUnitId === normalizeText(reversalOriginal.getString("unit")) &&
-          round6(candidateTotalQuantity) === round6(reversalOriginal.get("total_quantity")) &&
-          round6(candidateUnitPrice) === round6(reversalOriginal.get("unit_price")) &&
-          round6(candidateTotalPrice) === round6(reversalOriginal.get("total_price"));
-      }
-    } catch (_) {
-      isGenuineReversal = false;
-    }
-  }
-  if (fromAccountChanged && !isGenuineReversal && isDisabledAccount(fromAccountRec)) {
-    throw new BadRequestError(
-      `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
-    );
-  }
-  if (toAccountChanged && !isGenuineReversal && isDisabledAccount(toAccountRec)) {
-    throw new BadRequestError(
-      `حساب الوجهة "${normalizeText(toAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
-    );
-  }
-
-  // Enforce dynamic account category rules from `operationTypes` (swapped for reversals)
-  if (opTypeRecord) {
-    const isReversal = hasStatusField && Boolean(getReversedTransactionId(record));
-    const rawFromSets = (opTypeRecord.getStringSlice("allowed_from_sets") || []).filter(Boolean);
-    const rawToSets = (opTypeRecord.getStringSlice("allowed_to_sets") || []).filter(Boolean);
-    const allowedFromSetIds = isReversal ? rawToSets : rawFromSets;
-    const allowedToSetIds = isReversal ? rawFromSets : rawToSets;
-
-    const fromSetId = normalizeText(fromAccountRec.getString("account_set"));
-    const toSetId = normalizeText(toAccountRec.getString("account_set"));
-
-    const getSetNameById = (setId) => {
-      if (!setId) return "";
-      try {
-        return normalizeText($app.findRecordById("accountsSets", setId).getString("name"));
-      } catch (_) {
-        return setId;
-      }
-    };
-
-    if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
-      throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
-    }
-    if (allowedToSetIds.length > 0 && allowedToSetIds.indexOf(toSetId) === -1) {
-      throw new BadRequestError(`فئة حساب الوجهة ("${getSetNameById(toSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
-    }
-  }
-
   // 5. Validate item, unit, and strict membership in itemUnitsRelations
   const itemId = normalizeText(record.getString("item"));
   const unitId = normalizeText(record.getString("unit"));
@@ -383,6 +256,94 @@ onRecordValidate((e) => {
   }
 
   const totalPrice = round6(quantity * resolvedUnitPrice);
+
+  // Reject disabled accounts: always on new records; on existing records only
+  // when the account actually changed (or a draft is being approved, which
+  // also counts as introducing its accounts), so old transactions pointing
+  // at a since-disabled account can still be edited without touching the
+  // accounts. An account counts as enabled when the accounts collection has
+  // no `is_active` field at all. This runs after sections 5-7 so the
+  // genuine-reversal test below can compare the values this hook is about
+  // to save, not the raw submitted input.
+  const isDisabledAccount = (accountRec) => {
+    const accountsCol = accountRec.collection();
+    if (!accountsCol || !accountsCol.fields.getByName("is_active")) return false;
+    return !accountRec.getBool("is_active");
+  };
+  const originalRecord = record.isNew() ? null : record.original();
+  const approvingDraft =
+    Boolean(originalRecord) &&
+    normalizeText(originalRecord.getString("status")) === "مسودة" &&
+    status === "معتمد";
+  const fromAccountChanged =
+    !originalRecord ||
+    approvingDraft ||
+    normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
+  const toAccountChanged =
+    !originalRecord ||
+    approvingDraft ||
+    normalizeText(originalRecord.getString("to_account")) !== toAccountId;
+  // Reversal exemption: only a candidate that actually undoes its target —
+  // accounts exactly swapped, same item and unit, and the computed
+  // total_quantity and total_price equal to the target's saved values —
+  // may use an account from the target's pair even when that account has
+  // since been disabled. Anything else is an ordinary new movement and the
+  // disabled-account rule applies normally. The exemption only matters when
+  // the rule would otherwise reject a newly introduced account (above).
+  const reversedTransactionId = getReversedTransactionId(record);
+  let isGenuineReversal = false;
+  if (reversedTransactionId) {
+    try {
+      const reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
+      isGenuineReversal =
+        fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
+        toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
+        itemId === normalizeText(reversalOriginal.getString("item")) &&
+        unitId === normalizeText(reversalOriginal.getString("unit")) &&
+        round6(totalQuantity) === round6(reversalOriginal.get("total_quantity")) &&
+        round6(totalPrice) === round6(reversalOriginal.get("total_price"));
+    } catch (_) {
+      isGenuineReversal = false;
+    }
+  }
+  if (fromAccountChanged && !isGenuineReversal && isDisabledAccount(fromAccountRec)) {
+    throw new BadRequestError(
+      `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+    );
+  }
+  if (toAccountChanged && !isGenuineReversal && isDisabledAccount(toAccountRec)) {
+    throw new BadRequestError(
+      `حساب الوجهة "${normalizeText(toAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+    );
+  }
+
+  // Enforce dynamic account category rules from `operationTypes` (swapped for reversals)
+  if (opTypeRecord) {
+    const isReversal = hasStatusField && Boolean(getReversedTransactionId(record));
+    const rawFromSets = (opTypeRecord.getStringSlice("allowed_from_sets") || []).filter(Boolean);
+    const rawToSets = (opTypeRecord.getStringSlice("allowed_to_sets") || []).filter(Boolean);
+    const allowedFromSetIds = isReversal ? rawToSets : rawFromSets;
+    const allowedToSetIds = isReversal ? rawFromSets : rawToSets;
+
+    const fromSetId = normalizeText(fromAccountRec.getString("account_set"));
+    const toSetId = normalizeText(toAccountRec.getString("account_set"));
+
+    const getSetNameById = (setId) => {
+      if (!setId) return "";
+      try {
+        return normalizeText($app.findRecordById("accountsSets", setId).getString("name"));
+      } catch (_) {
+        return setId;
+      }
+    };
+
+    if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
+      throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
+    }
+    if (allowedToSetIds.length > 0 && allowedToSetIds.indexOf(toSetId) === -1) {
+      throw new BadRequestError(`فئة حساب الوجهة ("${getSetNameById(toSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
+    }
+  }
 
   // 8. Validate or auto-generate transaction_number
   let transactionNumber = normalizeText(toWesternDigits(record.getString("transaction_number")));

@@ -321,6 +321,36 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     `حساب الوجهة "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
   );
 
+  // Same entered quantity as the target but a different unit (جركن,
+  // conversion 1, instead of قسط لبن, conversion 4), so the computed
+  // total_quantity differs from the target's saved total_quantity and the
+  // movement is not a genuine reversal of it
+  const jerkanUnit = unitsJson.items.find((u) => u.name === "جركن");
+  assert.ok(jerkanUnit, "Seeded base unit جركن for raw milk should exist");
+  const fakeDifferentConversionRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: tempAcc.id,
+      item: rawMilk.id,
+      unit: jerkanUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: preDisableApprovedTx.id,
+    }),
+  });
+  assert.equal(fakeDifferentConversionRes.status, 400);
+  const fakeDifferentConversionJson = await fakeDifferentConversionRes.json();
+  assert.equal(
+    fakeDifferentConversionJson.message,
+    `حساب الوجهة "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+  );
+
   // 4. Draft lifecycle: draft does NOT sync reorderLevels, can be edited & deleted
   const draftRes = await fetch(TX_URL, {
     method: "POST",
