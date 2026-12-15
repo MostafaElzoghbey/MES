@@ -618,4 +618,97 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(tempDraftRes.status, 200);
   const tempDraft = await tempDraftRes.json();
   assert.equal((await fetch(`${TX_URL}/${tempDraft.id}`, { method: "DELETE" })).status, 204);
+
+  // 11. Legacy linked reversal: created while its accounts are enabled with
+  // accounts that do not match its target's swapped accounts. After one of
+  // its accounts is disabled, a status-only documented cancellation must
+  // still succeed because its own accounts did not change.
+  const reenableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ is_active: true }),
+  });
+  assert.equal(reenableAccRes.status, 200);
+
+  const legacyTargetRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-20",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(legacyTargetRes.status, 200);
+  const legacyTargetTx = await legacyTargetRes.json();
+
+  // Not a genuine swap of the target (to_account is tempAcc, not supplierAcc)
+  const legacyRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-20",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: tempAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: legacyTargetTx.id,
+    }),
+  });
+  assert.equal(legacyRevRes.status, 200);
+  const legacyRevTx = await legacyRevRes.json();
+  assert.equal(legacyRevTx.reversed_transaction, legacyTargetTx.id);
+
+  const disableAccAgainRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ is_active: false }),
+  });
+  assert.equal(disableAccAgainRes.status, 200);
+
+  const cancelLegacyRevRes = await fetch(`${TX_URL}/${legacyRevTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء حركة عكسية قديمة" }),
+  });
+  assert.equal(cancelLegacyRevRes.status, 200);
+
+  // Fake reversal: disabled account + link to a transaction with no active
+  // reversal (the legacy one is now cancelled), but the accounts are not
+  // the swap of the target, so the disabled-account rule applies normally
+  const fakeRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-20",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: tempAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: legacyTargetTx.id,
+    }),
+  });
+  assert.equal(fakeRevRes.status, 400);
+  const fakeRevJson = await fakeRevRes.json();
+  assert.equal(
+    fakeRevJson.message,
+    `حساب المصدر "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+  );
 });

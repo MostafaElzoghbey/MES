@@ -2026,6 +2026,12 @@ export function createDataTable(config) {
       cardsColsSelect.value = state.cardsPerRow;
     }
 
+    // Column visibility is a table-only preference, so the chooser is only
+    // offered in table view; in card view it would change nothing on screen.
+    if (columnsBtnEl) {
+      columnsBtnEl.hidden = state.viewMode !== "table";
+    }
+
     if (quickEntryBtnEl) {
       quickEntryBtnEl.classList.toggle("is-active", state.quickEntryOpen);
       quickEntryBtnEl.setAttribute("aria-pressed", String(state.quickEntryOpen));
