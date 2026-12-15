@@ -208,6 +208,27 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(preDisableTxRes.status, 200);
   const preDisableTx = await preDisableTxRes.json();
 
+  // Approved transaction using the account while still enabled; it is reversed
+  // below after the account is disabled (the reversal restores the stock it added)
+  const preDisableApprovedRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: tempAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(preDisableApprovedRes.status, 200);
+  const preDisableApprovedTx = await preDisableApprovedRes.json();
+
   // Disable the account, then a new transaction using it must be rejected
   const disableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
@@ -246,6 +267,30 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     body: JSON.stringify({ notes: "ملاحظة بعد تعطيل الحساب" }),
   });
   assert.equal(editPreDisableRes.status, 200);
+
+  // Reversing the approved transaction (accounts swapped) still succeeds even
+  // though its original source account has since been disabled
+  const revDisabledOriginalRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: tempAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: preDisableApprovedTx.id,
+    }),
+  });
+  assert.equal(revDisabledOriginalRes.status, 200);
+  const revDisabledOriginalTx = await revDisabledOriginalRes.json();
+  assert.equal(revDisabledOriginalTx.reversed_transaction, preDisableApprovedTx.id);
+  assert.equal(revDisabledOriginalTx.status, "معتمد");
 
   // 4. Draft lifecycle: draft does NOT sync reorderLevels, can be edited & deleted
   const draftRes = await fetch(TX_URL, {
@@ -401,6 +446,15 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     ),
     "dailyTransactions should have a UNIQUE index named idx_dtrx_reversed_unique"
   );
+  assert.ok(
+    (colJson.indexes || []).some(
+      (idx) =>
+        String(idx).includes("idx_dtrx_reversed_unique") &&
+        String(idx).includes("status") &&
+        String(idx).includes("ملغى")
+    ),
+    "idx_dtrx_reversed_unique should exclude cancelled reversals from its predicate"
+  );
 
   // 8. Documented cancellation of revTx requires cancel_reason and restores stock to 140
   assert.equal(
@@ -423,6 +477,48 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterCancel.items[0].current_stock, 140);
+
+  // 8b. A cancelled reversal frees the original: a replacement reversal for the
+  // same original succeeds and coexists with the cancelled one (140 - 20 = 120)
+  const replacementRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-16",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: supplierAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 5,
+      conversion_factor: 4,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: draftTx.id,
+      notes: "حركة عكسية بديلة بعد إلغاء الأولى",
+    }),
+  });
+  assert.equal(replacementRevRes.status, 200);
+  const replacementRevTx = await replacementRevRes.json();
+  assert.equal(replacementRevTx.reversed_transaction, draftTx.id);
+  assert.equal(replacementRevTx.status, "معتمد");
+  const rlAfterReplacement = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.equal(rlAfterReplacement.items[0].current_stock, 120);
+
+  // Cancel the replacement so the stock is back to 140 for the next section
+  const cancelReplacementRes = await fetch(`${TX_URL}/${replacementRevTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء الحركة العكسية البديلة" }),
+  });
+  assert.equal(cancelReplacementRes.status, 200);
+  const rlAfterCancelReplacement = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.equal(rlAfterCancelReplacement.items[0].current_stock, 140);
 
   // 9. Negative stock balance sync succeeds & stores negative number for error alert (140 - 160 = -20)
   const overIssueRes = await fetch(TX_URL, {

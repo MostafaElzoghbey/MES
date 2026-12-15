@@ -188,10 +188,33 @@ onRecordValidate((e) => {
     return rawIsActive !== null && rawIsActive !== undefined && !accountRec.getBool("is_active");
   };
   const originalRecord = record.isNew() ? null : record.original();
-  const fromAccountChanged =
-    !originalRecord || normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
-  const toAccountChanged =
-    !originalRecord || normalizeText(originalRecord.getString("to_account")) !== toAccountId;
+  // A reversal swaps the original transaction's accounts, so compare its
+  // from/to against the original's to/from: an account the original already
+  // used (on either side of the pair) is not new and must not block the
+  // reversal just because it has since been disabled.
+  const reversedTransactionId = getReversedTransactionId(record);
+  let reversalOriginal = null;
+  if (reversedTransactionId) {
+    try {
+      reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
+    } catch (_) {
+      reversalOriginal = null;
+    }
+  }
+  let fromAccountChanged;
+  let toAccountChanged;
+  if (reversalOriginal) {
+    const origFrom = normalizeText(reversalOriginal.getString("from_account"));
+    const origTo = normalizeText(reversalOriginal.getString("to_account"));
+    fromAccountChanged = fromAccountId !== origTo && fromAccountId !== origFrom;
+    toAccountChanged = toAccountId !== origFrom && toAccountId !== origTo;
+  } else if (originalRecord) {
+    fromAccountChanged = normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
+    toAccountChanged = normalizeText(originalRecord.getString("to_account")) !== toAccountId;
+  } else {
+    fromAccountChanged = true;
+    toAccountChanged = true;
+  }
   if (fromAccountChanged && isDisabledAccount(fromAccountRec)) {
     throw new BadRequestError(
       `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
