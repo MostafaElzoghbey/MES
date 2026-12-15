@@ -454,18 +454,27 @@ onRecordDelete((e) => {
   // A transaction that an existing reversal points at must be kept: PocketBase
   // would otherwise clear the reversal's link on delete without validation,
   // silently losing the audit trail (this also covers legacy links to drafts).
-  const linkedReversals = $app.findRecordsByFilter(
-    "dailyTransactions",
-    "reversed_transaction = {:origId} && status != ''",
-    "",
-    1,
-    0,
-    { origId: record.id }
+  // Only query when both fields exist (e.g. legacy pre-status collections
+  // have neither); otherwise skip the guard and use the delete logic below.
+  const collection = record.collection();
+  const hasStatusField = Boolean(collection && collection.fields.getByName("status"));
+  const hasReversedTransactionField = Boolean(
+    collection && collection.fields.getByName("reversed_transaction")
   );
-  if (linkedReversals.length > 0) {
-    throw new BadRequestError(
-      "لا يمكن حذف حركة مرتبطة بحركة عكسية؛ احتفظ بها للحفاظ على مسار المراجعة."
+  if (hasStatusField && hasReversedTransactionField) {
+    const linkedReversals = $app.findRecordsByFilter(
+      "dailyTransactions",
+      "reversed_transaction = {:origId} && status != ''",
+      "",
+      1,
+      0,
+      { origId: record.id }
     );
+    if (linkedReversals.length > 0) {
+      throw new BadRequestError(
+        "لا يمكن حذف حركة مرتبطة بحركة عكسية؛ احتفظ بها للحفاظ على مسار المراجعة."
+      );
+    }
   }
 
   const status = String(record.getString("status") || "").trim();
