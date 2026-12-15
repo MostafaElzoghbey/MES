@@ -16,6 +16,21 @@ onRecordValidate((e) => {
       .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
       .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
   const round6 = (val) => Math.round(Number(val) * 1e6) / 1e6;
+  // `reversed_transaction` is a single relation; PocketBase may hand it back
+  // as a plain string or as an array/slice depending on how it was set/loaded.
+  const getReversedTransactionId = (candidate) => {
+    const raw = candidate.get("reversed_transaction");
+    if (Array.isArray(raw)) return normalizeText(raw[0] || "");
+    if (typeof raw === "string") return normalizeText(raw);
+    try {
+      const viaGetter = normalizeText(candidate.getString("reversed_transaction"));
+      if (viaGetter) return viaGetter;
+    } catch (_) {
+      // fall through to the raw value below
+    }
+    if (raw && typeof raw.length === "number") return normalizeText(raw[0] || "");
+    return normalizeText(raw);
+  };
   const extractIsoDate = (val) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(toWesternDigits(normalizeText(val)));
     return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
@@ -80,7 +95,7 @@ onRecordValidate((e) => {
           normalizeText(record.getString("unit")) === normalizeText(orig.getString("unit")) &&
           normalizeText(record.getString("price_list")) === normalizeText(orig.getString("price_list")) &&
           normalizeText(record.getString("notes")) === normalizeText(orig.getString("notes")) &&
-          normalizeText(record.getString("reversed_transaction")) === normalizeText(orig.getString("reversed_transaction"));
+          getReversedTransactionId(record) === getReversedTransactionId(orig);
         const sameNumFields =
           round6(record.get("quantity")) === round6(orig.get("quantity")) &&
           round6(record.get("unit_price")) === round6(orig.get("unit_price"));
@@ -164,9 +179,33 @@ onRecordValidate((e) => {
     throw new BadRequestError("حساب الوجهة (إلى حساب) غير موجود في دليل الحسابات.");
   }
 
+  // Reject disabled accounts: always on new records; on existing records only
+  // when the account actually changed, so old transactions pointing at a
+  // since-disabled account can still be edited without touching the accounts.
+  // A missing `is_active` value counts as enabled.
+  const isDisabledAccount = (accountRec) => {
+    const rawIsActive = accountRec.get("is_active");
+    return rawIsActive !== null && rawIsActive !== undefined && !accountRec.getBool("is_active");
+  };
+  const originalRecord = record.isNew() ? null : record.original();
+  const fromAccountChanged =
+    !originalRecord || normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
+  const toAccountChanged =
+    !originalRecord || normalizeText(originalRecord.getString("to_account")) !== toAccountId;
+  if (fromAccountChanged && isDisabledAccount(fromAccountRec)) {
+    throw new BadRequestError(
+      `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+    );
+  }
+  if (toAccountChanged && isDisabledAccount(toAccountRec)) {
+    throw new BadRequestError(
+      `حساب الوجهة "${normalizeText(toAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+    );
+  }
+
   // Enforce dynamic account category rules from `operationTypes` (swapped for reversals)
   if (opTypeRecord) {
-    const isReversal = hasStatusField && Boolean(normalizeText(record.getString("reversed_transaction")));
+    const isReversal = hasStatusField && Boolean(getReversedTransactionId(record));
     const rawFromSets = (opTypeRecord.getStringSlice("allowed_from_sets") || []).filter(Boolean);
     const rawToSets = (opTypeRecord.getStringSlice("allowed_to_sets") || []).filter(Boolean);
     const allowedFromSetIds = isReversal ? rawToSets : rawFromSets;
@@ -302,7 +341,7 @@ onRecordValidate((e) => {
   }
 
   // 9. Validate reversed_transaction if present
-  const reversedTransaction = hasStatusField ? normalizeText(record.getString("reversed_transaction")) : "";
+  const reversedTransaction = hasStatusField ? getReversedTransactionId(record) : "";
   if (reversedTransaction.length > 60) {
     throw new BadRequestError("مرجع الحركة العكسية يجب ألا يتجاوز 60 حرفاً.");
   }

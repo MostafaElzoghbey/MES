@@ -167,6 +167,86 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(unlinkedRes.status, 400);
 
+  // Reject disabled accounts on new transactions, but allow editing an old
+  // transaction that already used the account before it was disabled
+  const disabledAccName = "حساب مورد اختبار مؤقت";
+  const tempAccRes = await fetch(ACCOUNTS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: disabledAccName,
+      account_set: supplierAcc.account_set,
+      contact_name: supplierAcc.contact_name,
+      phone: supplierAcc.phone,
+      address: supplierAcc.address,
+      notes: supplierAcc.notes,
+      is_active: true,
+    }),
+  });
+  assert.equal(tempAccRes.status, 200);
+  const tempAcc = await tempAccRes.json();
+  assert.equal(tempAcc.is_active, true);
+
+  // Transaction created while the account is still enabled (draft on a
+  // separate date so it does not consume the 2026-01-15 numbering below)
+  const preDisableTxRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: tempAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(preDisableTxRes.status, 200);
+  const preDisableTx = await preDisableTxRes.json();
+
+  // Disable the account, then a new transaction using it must be rejected
+  const disableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ is_active: false }),
+  });
+  assert.equal(disableAccRes.status, 200);
+
+  const disabledAccTxRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: tempAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(disabledAccTxRes.status, 400);
+  const disabledAccTxJson = await disabledAccTxRes.json();
+  assert.equal(
+    disabledAccTxJson.message,
+    `حساب المصدر "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+  );
+
+  // The old transaction can still be edited on a non-account field (notes)
+  const editPreDisableRes = await fetch(`${TX_URL}/${preDisableTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes: "ملاحظة بعد تعطيل الحساب" }),
+  });
+  assert.equal(editPreDisableRes.status, 200);
+
   // 4. Draft lifecycle: draft does NOT sync reorderLevels, can be edited & deleted
   const draftRes = await fetch(TX_URL, {
     method: "POST",
@@ -265,29 +345,61 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   ).json();
   assert.equal(rlAfterRev.items[0].current_stock, 120);
 
-  // Duplicate reversal rejected
+  // Duplicate reversal rejected by the duplicate guard (Arabic message)
+  const dupRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-16",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: supplierAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 5,
+      conversion_factor: 4,
+      price_list: "سعر شراء",
+      status: "معتمد",
+      reversed_transaction: draftTx.id,
+    }),
+  });
+  assert.equal(dupRevRes.status, 400);
+  const dupRevJson = await dupRevRes.json();
+  assert.equal(dupRevJson.message, "تم إنشاء حركة عكسية لهذه الحركة مسبقاً.");
+
+  // Database-level protection: `reversed_transaction` is a self-relation
+  // with a unique partial index so one original can have at most one reversal
+  const authRes = await fetch(`${BASE_URL}/api/collections/_superusers/auth-with-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identity: "test@local.test", password: "1234567890" }),
+  });
+  const authJson = await authRes.json().catch(() => ({}));
   assert.equal(
-    (
-      await fetch(TX_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          transaction_date: "2026-01-16",
-          transaction_number: "AUTO",
-          transaction_type: "شراء",
-          from_account: mainWarehouse.id,
-          to_account: supplierAcc.id,
-          item: rawMilk.id,
-          unit: qistUnit.id,
-          quantity: 5,
-          conversion_factor: 4,
-          price_list: "سعر شراء",
-          status: "معتمد",
-          reversed_transaction: draftTx.id,
-        }),
-      })
-    ).status,
-    400
+    authRes.status,
+    200,
+    `Superuser auth should succeed (got ${authRes.status}): ${JSON.stringify(authJson)}`
+  );
+  assert.ok(authJson.token, "Superuser auth should return a token");
+  const colRes = await fetch(`${BASE_URL}/api/collections/dailyTransactions`, {
+    headers: { Authorization: authJson.token },
+  });
+  const colJson = await colRes.json().catch(() => ({}));
+  assert.equal(
+    colRes.status,
+    200,
+    `Fetching dailyTransactions collection schema should succeed (got ${colRes.status}): ${JSON.stringify(colJson)}`
+  );
+  const reversedField = (colJson.fields || []).find((f) => f.name === "reversed_transaction");
+  assert.ok(reversedField, "reversed_transaction field should exist on dailyTransactions");
+  assert.equal(reversedField.type, "relation");
+  assert.equal(reversedField.collectionId, colJson.id);
+  assert.ok(
+    (colJson.indexes || []).some(
+      (idx) => String(idx).includes("idx_dtrx_reversed_unique") && String(idx).includes("UNIQUE")
+    ),
+    "dailyTransactions should have a UNIQUE index named idx_dtrx_reversed_unique"
   );
 
   // 8. Documented cancellation of revTx requires cancel_reason and restores stock to 140

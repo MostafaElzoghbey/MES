@@ -49,6 +49,30 @@ import { matchesShortcutEvent } from "../utils/shortcuts.js";
 /**
  * شاشة إدارة الحركات اليومية (Daily Transactions Ledger & Stock Balances Screen).
  */
+function applyFieldLabels(root) {
+  if (!root) return;
+  let i = 0;
+  for (const field of root.querySelectorAll(".form-field")) {
+    const label = field.querySelector("label.form-label, .form-label");
+    if (!label) continue;
+    const matched = [...field.querySelectorAll("input:not([type='hidden']), select, textarea, [role='combobox'], .searchable-select__trigger, .multi-select__trigger")];
+    const controls = matched.filter((c) => !matched.some((o) => o !== c && o.contains(c)));
+    if (controls.length === 0) continue;
+    i += 1;
+    if (!label.id) label.id = `dtx-field-label-${i}`;
+    controls.forEach((control, idx) => {
+      if (!control.id) control.id = idx === 0 ? `dtx-field-control-${i}` : `dtx-field-control-${i}-${idx + 1}`;
+      if (idx === 0) label.htmlFor = control.id;
+      control.setAttribute("aria-labelledby", label.id);
+      const inner = control.querySelector && control.querySelector("input:not([type='hidden'])");
+      if (inner && !inner.getAttribute("aria-label") && !inner.getAttribute("aria-labelledby")) {
+        if (!inner.id) inner.id = `${control.id}-input`;
+        inner.setAttribute("aria-labelledby", label.id);
+      }
+    });
+  }
+}
+
 export function createDailyTransactionsPage(container) {
   const state = {
     activeTab: "ledger", // "ledger" | "balances"
@@ -397,6 +421,8 @@ export function createDailyTransactionsPage(container) {
       type: "number",
       required: false,
       hideInQuickEntry: true,
+      hideByDefault: true,
+      help: "معامل التحويل يُحسب آلياً من ربط الصنف بالوحدة، ويُستخدم لتحويل الكمية إلى الوحدة الأساسية.",
       aliases: ["معامل التحويل", "التحويل", "conversion_factor", "factor"],
       sortable: true,
       filterable: true,
@@ -428,6 +454,7 @@ export function createDailyTransactionsPage(container) {
       label: "قائمة الأسعار",
       type: "enum",
       required: true,
+      hideByDefault: true,
       aliases: ["قائمة الأسعار", "نوع السعر", "price_list"],
       filterOptions: PRICE_LIST_OPTIONS,
       quickFilter: true,
@@ -493,6 +520,7 @@ export function createDailyTransactionsPage(container) {
       type: "text",
       required: false,
       hideInTable: true,
+      hideByDefault: true,
       aliases: ["ملاحظات", "الملاحظات", "الوصف", "notes", "note"],
       sortable: true,
       filterable: true,
@@ -507,6 +535,7 @@ export function createDailyTransactionsPage(container) {
       hideInTable: true,
       hideInCard: true,
       hideInQuickEntry: true,
+      hideByDefault: true,
       aliases: ["سبب الإلغاء", "cancel_reason"],
       sortable: false,
       filterable: true,
@@ -519,6 +548,7 @@ export function createDailyTransactionsPage(container) {
       label: "نوع العملية",
       type: "enum",
       required: true,
+      hideByDefault: true,
       aliases: ["نوع العملية", "العملية", "الحركة", "transaction_type", "type"],
       filterOptions: operationTypeFilterOptions,
       quickFilter: true,
@@ -534,6 +564,7 @@ export function createDailyTransactionsPage(container) {
       label: "رقم العملية",
       type: "text",
       required: false,
+      hideByDefault: true,
       aliases: ["رقم العملية", "رقم الفاتورة", "رقم المستند", "transaction_number", "invoice_no"],
       sortable: true,
       filterable: true,
@@ -1549,6 +1580,8 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
+    applyFieldLabels(form);
+
     saveBtn.addEventListener("click", () => {
       saveFollowUpMode = "close";
       form.requestSubmit();
@@ -1700,6 +1733,8 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
+    applyFieldLabels(form);
+
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
       title: `إلغاء موثق للحركة: ${rec.transaction_number}`,
@@ -1793,6 +1828,8 @@ export function createDailyTransactionsPage(container) {
         ]),
       ]
     );
+
+    applyFieldLabels(form);
 
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({

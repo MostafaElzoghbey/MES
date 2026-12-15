@@ -982,13 +982,13 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.89rem;
+  font-size: 0.95rem;
 }
 
 .data-table th {
   text-align: right;
   padding: 0.6rem 0.65rem;
-  font-size: 0.78rem;
+  font-size: 0.85rem;
   font-weight: 700;
   color: var(--color-text-muted);
   background: var(--color-surface-muted);
