@@ -268,8 +268,9 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(editPreDisableRes.status, 200);
 
-  // Reversing the approved transaction (accounts swapped) still succeeds even
-  // though its original source account has since been disabled
+  // Reversing the approved transaction (accounts swapped, same item, unit,
+  // quantity and unit_price as the original) still succeeds even though its
+  // original source account has since been disabled
   const revDisabledOriginalRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -283,6 +284,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       unit: qistUnit.id,
       quantity: 1,
       price_list: "سعر شراء",
+      unit_price: 1100,
       status: "معتمد",
       reversed_transaction: preDisableApprovedTx.id,
     }),
@@ -291,6 +293,33 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const revDisabledOriginalTx = await revDisabledOriginalRes.json();
   assert.equal(revDisabledOriginalTx.reversed_transaction, preDisableApprovedTx.id);
   assert.equal(revDisabledOriginalTx.status, "معتمد");
+
+  // Swapped accounts + target id but a different quantity is not a genuine
+  // reversal, so the disabled-account rule applies to the disabled account
+  const fakeExactSwapRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-14",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: tempAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 2,
+      price_list: "سعر شراء",
+      unit_price: 1100,
+      status: "معتمد",
+      reversed_transaction: preDisableApprovedTx.id,
+    }),
+  });
+  assert.equal(fakeExactSwapRes.status, 400);
+  const fakeExactSwapJson = await fakeExactSwapRes.json();
+  assert.equal(
+    fakeExactSwapJson.message,
+    `حساب الوجهة "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+  );
 
   // 4. Draft lifecycle: draft does NOT sync reorderLevels, can be edited & deleted
   const draftRes = await fetch(TX_URL, {

@@ -192,8 +192,8 @@ onRecordValidate((e) => {
     !originalRecord || normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
   const toAccountChanged =
     !originalRecord || normalizeText(originalRecord.getString("to_account")) !== toAccountId;
-  // Reversal exemption: only a genuine reversal of its target — from_account
-  // is the target's to_account AND to_account is the target's from_account —
+  // Reversal exemption: only a candidate that actually undoes its target —
+  // accounts exactly swapped, and same item, unit, quantity and unit_price —
   // may use an account from the target's pair even when that account has
   // since been disabled. Anything else is an ordinary new movement and the
   // disabled-account rule applies normally. The exemption only matters when
@@ -205,7 +205,11 @@ onRecordValidate((e) => {
       const reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
       isGenuineReversal =
         fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
-        toAccountId === normalizeText(reversalOriginal.getString("from_account"));
+        toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
+        normalizeText(record.getString("item")) === normalizeText(reversalOriginal.getString("item")) &&
+        normalizeText(record.getString("unit")) === normalizeText(reversalOriginal.getString("unit")) &&
+        round6(record.get("quantity")) === round6(reversalOriginal.get("quantity")) &&
+        round6(record.get("unit_price")) === round6(reversalOriginal.get("unit_price"));
     } catch (_) {
       isGenuineReversal = false;
     }
