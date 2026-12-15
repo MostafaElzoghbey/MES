@@ -713,6 +713,55 @@ export function computeWarehouseStockBalances({
   });
 }
 
+/**
+ * وصف "صف مقفل غير متغيّر" عند إعادة استيراد Excel: سجل معتمد أو ملغى
+ * جاءت قيم صفه في الورقة مطابقة لقيمه المحفوظة، فيُتجاوز (لا فحص ولا حفظ)
+ * بدل رفضه كمحاولة تعديل. الصفوف المتغيرة تبقى مرفوضة. سعر الوحدة لقوائم
+ * الأسعار الاسترشادية مشتق آلياً وقد يكون فارغاً في الورقة، فلا يُقارن؛
+ * والسعر اليدوي وحقلا سبب الإلغاء والارتباط العكسي يُقارنان حرفياً.
+ */
+export function isUnchangedLockedTransactionRecord(record, existingRecord) {
+  if (!record || !existingRecord) return false;
+  const lockedStatus = normalizeText(existingRecord.status);
+  if (lockedStatus !== "معتمد" && lockedStatus !== "ملغى") return false;
+
+  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
+  const recordDate = toIsoDateString(record.transaction_date);
+  const existingDate = toIsoDateString(existingRecord.transaction_date);
+  if (!recordDate || recordDate !== existingDate) return false;
+
+  if (
+    !sameText(toWesternDigits(record.transaction_number), toWesternDigits(existingRecord.transaction_number)) ||
+    !sameText(record.transaction_type, existingRecord.transaction_type) ||
+    !sameText(record.from_account, existingRecord.from_account) ||
+    !sameText(record.to_account, existingRecord.to_account) ||
+    !sameText(record.item, existingRecord.item) ||
+    !sameText(record.unit, existingRecord.unit) ||
+    !sameText(record.price_list, existingRecord.price_list) ||
+    !sameText(record.status, existingRecord.status) ||
+    !sameText(record.notes, existingRecord.notes) ||
+    !sameText(record.cancel_reason, existingRecord.cancel_reason) ||
+    !sameText(record.reversed_transaction, existingRecord.reversed_transaction)
+  ) {
+    return false;
+  }
+
+  if (roundMetric(parseTransactionNumberValue(record.quantity)) !== roundMetric(parseTransactionNumberValue(existingRecord.quantity))) {
+    return false;
+  }
+
+  if (normalizeText(record.price_list || existingRecord.price_list) === "يدوي") {
+    if (
+      roundMetric(parseTransactionNumberValue(record.unit_price)) !==
+      roundMetric(parseTransactionNumberValue(existingRecord.unit_price))
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function validateDailyTransactionPayload(
   payload,
   relations = [],

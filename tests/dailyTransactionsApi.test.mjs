@@ -446,6 +446,9 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(revRes.status, 200);
   const revTx = await revRes.json();
+  // A newly created reversal is snapshot-priced at the target's price, so
+  // its stored price list is normalised to manual at creation time
+  assert.equal(revTx.price_list, "يدوي");
   const rlAfterRev = await (
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
@@ -892,6 +895,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(approvedFreezeRes.status, 200);
   const approvedFreezeTx = await approvedFreezeRes.json();
+  assert.equal(approvedFreezeTx.price_list, "سعر شراء");
   assert.equal(approvedFreezeTx.unit_price, 1100);
   assert.equal(approvedFreezeTx.conversion_factor, 4);
   assert.equal(approvedFreezeTx.total_quantity, 20);

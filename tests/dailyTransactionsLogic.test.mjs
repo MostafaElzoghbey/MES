@@ -12,6 +12,7 @@ import {
   getItemLinkedUnitRelations,
   getRecentTransactionGroups,
   getTodayIsoDate,
+  isUnchangedLockedTransactionRecord,
   resolvePriceFromRelation,
   suggestDefaultPriceList,
   syncQuickEntryTransactionRow,
@@ -388,6 +389,55 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     ),
     null
   );
+
+  // Excel round-trip: unchanged locked (approved/cancelled) rows are
+  // detected so the importer can skip them instead of rejecting them
+  const lockedExisting = {
+    id: "t_locked",
+    status: "معتمد",
+    transaction_date: "2026-12-10",
+    transaction_number: "OP-20261210-001",
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_qist",
+    quantity: 10,
+    price_list: "سعر شراء",
+    unit_price: 1100,
+    notes: "ملاحظة محفوظة",
+    cancel_reason: "",
+    reversed_transaction: "",
+  };
+  // Indicative unit price may be blank in the sheet (derived), dates may
+  // arrive as DD/MM/YYYY -- both still count as unchanged
+  assert.equal(
+    isUnchangedLockedTransactionRecord({ ...lockedExisting, unit_price: "", transaction_date: "10/12/2026" }, lockedExisting),
+    true
+  );
+  assert.equal(isUnchangedLockedTransactionRecord({ ...lockedExisting, quantity: 11 }, lockedExisting), false);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...lockedExisting, notes: "معدّلة" }, lockedExisting), false);
+  assert.equal(
+    isUnchangedLockedTransactionRecord(
+      { ...lockedExisting, status: "مسودة" },
+      { ...lockedExisting, status: "مسودة" }
+    ),
+    false
+  );
+  const cancelledExisting = { ...lockedExisting, status: "ملغى", cancel_reason: "سبب إلغاء موثّق" };
+  assert.equal(isUnchangedLockedTransactionRecord({ ...cancelledExisting }, cancelledExisting), true);
+  // A reversal row whose link is absent from the sheet never counts as unchanged
+  assert.equal(
+    isUnchangedLockedTransactionRecord(
+      { ...lockedExisting, reversed_transaction: "" },
+      { ...lockedExisting, reversed_transaction: "t_rev" }
+    ),
+    false
+  );
+  // Manual prices are compared literally
+  const manualExisting = { ...lockedExisting, price_list: "يدوي", unit_price: 1100 };
+  assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting }, manualExisting), true);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting, unit_price: 999 }, manualExisting), false);
 });
 
 test("computeWarehouseStockBalances counts approved transactions only and flags negative balances", () => {

@@ -325,7 +325,16 @@ onRecordValidate((e) => {
     if (!Number.isFinite(resolvedUnitPrice) || resolvedUnitPrice < 0) {
       throw new BadRequestError("سعر وحدة الحركة الأصلية المحفوظ غير صالح لاعتماد الحركة العكسية.");
     }
-    effectivePriceList = "يدوي";
+    // Relabel snapshot-priced reversals as manual only while they are not
+    // yet approved: relabelling an already-approved record would silently
+    // change a stored field that the immutability check compares.
+    if (
+      record.isNew() ||
+      !existingOriginalForSnapshot ||
+      normalizeText(existingOriginalForSnapshot.getString("status")) !== "معتمد"
+    ) {
+      effectivePriceList = "يدوي";
+    }
   } else if (priceList === "يدوي") {
     resolvedUnitPrice = parseNumberStrict(record.get("unit_price"), {
       required: true,

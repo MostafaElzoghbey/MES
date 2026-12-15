@@ -28,6 +28,7 @@ import {
   getRecentTransactionGroups,
   getTodayIsoDate,
   getTransactionTypeOptions,
+  isUnchangedLockedTransactionRecord,
   parseTransactionNumberValue,
   resolvePriceFromRelation,
   resolveSmartAccountDefaults,
@@ -573,7 +574,7 @@ export function createDailyTransactionsPage(container) {
   ) {
     if (existingRecord && existingRecord.status !== "مسودة") {
       showToast(
-        "لا يمكن تعديل الحركة المعتمدة أو الملغاة مباشرة؛ استخدم الإلغاء الموثق أو الحركة العكسية.",
+        "لا يمكن تعديل الحركة المعتمدة أو الملغاة مباشرة؛ لتصحيح حركة معتمدة أنشئ حركة عكسية.",
         "warning"
       );
       return;
@@ -1071,9 +1072,36 @@ export function createDailyTransactionsPage(container) {
       return findItemUnitRelation(state.itemUnitsRelations, itemCombo.getValue(), unitSelect.value);
     }
 
+    // When editing a draft, the server freezes the economics captured at
+    // entry time as long as item/unit (and the price list, for the price)
+    // still match the saved record. Mirror that here so the form never
+    // displays repriced values that will not actually be saved.
+    function matchesInitialItemUnit() {
+      return Boolean(
+        isEdit &&
+        initialData?.item &&
+        initialData?.unit &&
+        normalizeText(itemCombo.getValue()) === normalizeText(initialData.item) &&
+        normalizeText(unitSelect.value) === normalizeText(initialData.unit)
+      );
+    }
+
+    function getSnapshotUnitPriceForSelectedList() {
+      if (!matchesInitialItemUnit()) return null;
+      if (normalizeText(priceListSelect.value) !== normalizeText(initialData?.price_list)) return null;
+      const snapshotPrice = Number(initialData?.unit_price);
+      return Number.isFinite(snapshotPrice) && snapshotPrice > 0 ? snapshotPrice : null;
+    }
+
     function recalculateTotalsUI() {
       const rel = getActiveRelation();
-      const factor = rel ? Number(rel.conversion_factor) : NaN;
+      const snapshotFactor = matchesInitialItemUnit() ? Number(initialData?.conversion_factor) : NaN;
+      const factor =
+        Number.isFinite(snapshotFactor) && snapshotFactor > 0
+          ? snapshotFactor
+          : rel
+            ? Number(rel.conversion_factor)
+            : NaN;
       const qty = parseTransactionNumberValue(quantityInput.value);
       const unitPrice = parseTransactionNumberValue(unitPriceInput.value);
 
@@ -1118,7 +1146,8 @@ export function createDailyTransactionsPage(container) {
         }
         unitPriceHelp.textContent = "أدخل سعر الوحدة يدوياً";
       } else {
-        const indicative = resolvePriceFromRelation(rel, selectedPriceList);
+        const snapshotPrice = getSnapshotUnitPriceForSelectedList();
+        const indicative = snapshotPrice !== null ? snapshotPrice : resolvePriceFromRelation(rel, selectedPriceList);
         unitPriceInput.readOnly = true;
         unitPriceInput.classList.add("input-readonly-auto");
         unitPriceInput.required = false;
@@ -1134,12 +1163,20 @@ export function createDailyTransactionsPage(container) {
       const availableOptions = getAvailablePriceOptionsForRelation(rel);
 
       priceListSelect.replaceChildren(
-        ...availableOptions.map((opt) =>
-          el("option", {
+        ...availableOptions.map((opt) => {
+          const displayPrice =
+            !opt.isManual &&
+            matchesInitialItemUnit() &&
+            normalizeText(opt.value) === normalizeText(initialData?.price_list) &&
+            Number.isFinite(Number(initialData?.unit_price)) &&
+            Number(initialData.unit_price) > 0
+              ? Number(initialData.unit_price)
+              : opt.price;
+          return el("option", {
             value: opt.value,
-            text: opt.isManual ? opt.label : `${opt.label} (${formatNumber(opt.price, 2)})`,
-          })
-        )
+            text: opt.isManual ? opt.label : `${opt.label} (${formatNumber(displayPrice, 2)})`,
+          });
+        })
       );
 
       const hasPreferred = preferredPriceList && availableOptions.some((o) => o.value === preferredPriceList);
@@ -1856,7 +1893,7 @@ export function createDailyTransactionsPage(container) {
   async function handleDeleteRecord(rec) {
     if (rec.status !== "مسودة") {
       showToast(
-        "لا يمكن حذف حركة معتمدة أو ملغاة؛ استخدم الإلغاء الموثق أو الحركة العكسية للحفاظ على مسار المراجعة.",
+        "لا يمكن حذف حركة معتمدة أو ملغاة؛ لتصحيح الحركة المعتمدة أنشئ حركة عكسية للحفاظ على مسار المراجعة.",
         "warning"
       );
       return;
@@ -2587,21 +2624,24 @@ export function createDailyTransactionsPage(container) {
           transaction_number: "",
         },
       ],
-      validateRecord: (record, _list, editingId) =>
-        validateDailyTransactionPayload(
-          record,
-          state.itemUnitsRelations,
-          editingId,
-          editingId ? state.records.find((r) => r.id === editingId) || null : null,
-          {
-            accounts: state.accounts,
-            accountSets: state.accountSets,
-            operationTypes: state.operationTypes,
-            records: state.records,
-          }
-        ),
+      validateRecord: (record, _list, editingId) => {
+        const existing = editingId ? state.records.find((r) => r.id === editingId) || null : null;
+        // Unchanged locked (approved/cancelled) rows round-tripping through
+        // Excel are skipped instead of being rejected as edits
+        if (existing && isUnchangedLockedTransactionRecord(record, existing)) return null;
+        return validateDailyTransactionPayload(record, state.itemUnitsRelations, editingId, existing, {
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          operationTypes: state.operationTypes,
+          records: state.records,
+        });
+      },
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
-      onUpdateRow: (id, record) => dailyTransactionsService.update(id, record, state.itemUnitsRelations),
+      onUpdateRow: (id, record) => {
+        const existing = state.records.find((r) => r.id === id) || null;
+        if (existing && isUnchangedLockedTransactionRecord(record, existing)) return existing;
+        return dailyTransactionsService.update(id, record, state.itemUnitsRelations);
+      },
       onImportComplete: () => loadData(),
     },
     quickEntry: {
