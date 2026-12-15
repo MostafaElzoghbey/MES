@@ -403,6 +403,9 @@ export function createDataTable(config) {
   function setViewMode(mode) {
     if (mode !== "table" && mode !== "cards") return;
     if (state.viewMode === mode) return;
+    if (mode === "cards" && activeColumnsPopoverCleanup) {
+      closeColumnsPopover();
+    }
     state.viewMode = mode;
     writeStoredViewMode(id, mode);
     closeFilterPopover();
@@ -631,9 +634,11 @@ export function createDataTable(config) {
         if (!e.shiftKey && document.activeElement === lastCheckbox) {
           e.preventDefault();
           firstCheckbox.focus({ preventScroll: true });
+          firstCheckbox.scrollIntoView({ block: "nearest" });
         } else if (e.shiftKey && document.activeElement === firstCheckbox) {
           e.preventDefault();
           lastCheckbox.focus({ preventScroll: true });
+          lastCheckbox.scrollIntoView({ block: "nearest" });
         }
       }
     }
