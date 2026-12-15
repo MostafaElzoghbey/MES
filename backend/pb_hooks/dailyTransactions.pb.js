@@ -83,7 +83,14 @@ onRecordValidate((e) => {
       }
       if (origStatus === "معتمد") {
         if (status === "مسودة") {
-          throw new BadRequestError("لا يمكن إرجاع حركة معتمدة إلى مسودة؛ استخدم الإلغاء الموثق أو الحركة العكسية.");
+          throw new BadRequestError("لا يمكن إرجاع حركة معتمدة إلى مسودة؛ لتصحيحها أنشئ حركة عكسية.");
+        }
+        // Approved records are never cancelled in place: cancellation would
+        // retroactively erase their effect from the original date (and would
+        // double-negate stock if a reversal already exists). The only
+        // correction path for an approved record is a reversal entry.
+        if (status === "ملغى") {
+          throw new BadRequestError("لا يمكن إلغاء حركة معتمدة؛ لتصحيحها أو إبطال أثرها أنشئ حركة عكسية موثّقة.");
         }
         const sameDate = extractIsoDate(record.getString("transaction_date")) === extractIsoDate(orig.getString("transaction_date"));
         const sameTextFields =
@@ -102,19 +109,21 @@ onRecordValidate((e) => {
 
         if (!sameDate || !sameTextFields || !sameNumFields) {
           throw new BadRequestError(
-            "لا يمكن تعديل بيانات الحركة المعتمدة مباشرة؛ استخدم الإلغاء الموثق أو إنشاء حركة عكسية للحفاظ على مسار المراجعة."
+            "لا يمكن تعديل بيانات الحركة المعتمدة مباشرة؛ إنشاء حركة عكسية هو السبيل الوحيد لتصحيحها للحفاظ على مسار المراجعة."
           );
         }
-
-        if (status === "ملغى" && !cancelReason) {
-          throw new BadRequestError("يجب إدخال سبب الإلغاء الموثق عند إلغاء حركة معتمدة.");
-        }
+      }
+      // Drafts may be cancelled (documented discard), but always with a reason.
+      if (origStatus === "مسودة" && status === "ملغى" && !cancelReason) {
+        throw new BadRequestError("يجب إدخال سبب الإلغاء الموثق عند إلغاء مسودة.");
       }
     }
   }
 
-  if (hasStatusField && status === "ملغى" && record.isNew() && !cancelReason) {
-    throw new BadRequestError("يجب إدخال سبب الإلغاء الموثق.");
+  // A record cannot be born cancelled: create it as a draft first, then
+  // cancel the draft with a documented reason.
+  if (hasStatusField && status === "ملغى" && record.isNew()) {
+    throw new BadRequestError("لا يمكن إنشاء حركة بحالة ملغاة مباشرة؛ أنشئها مسودة ثم ألغِها بسبب موثّق.");
   }
 
   // 2. Validate transaction_date
@@ -127,6 +136,22 @@ onRecordValidate((e) => {
     throw new BadRequestError("صيغة تاريخ الحركة غير صالحة.");
   }
   const compactDate = `${dateMatch[1]}${dateMatch[2]}${dateMatch[3]}`;
+  const isoDate = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+  // Reject impossible calendar dates (e.g. 2026-02-31) and future-dated
+  // movements: an approved future entry would hit current stock immediately.
+  const parsedDate = new Date(Date.UTC(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3])));
+  if (
+    parsedDate.getUTCFullYear() !== Number(dateMatch[1]) ||
+    parsedDate.getUTCMonth() !== Number(dateMatch[2]) - 1 ||
+    parsedDate.getUTCDate() !== Number(dateMatch[3])
+  ) {
+    throw new BadRequestError("تاريخ الحركة غير صالح تقويمياً.");
+  }
+  const nowForDate = new Date();
+  const todayIso = `${nowForDate.getFullYear()}-${String(nowForDate.getMonth() + 1).padStart(2, "0")}-${String(nowForDate.getDate()).padStart(2, "0")}`;
+  if (isoDate > todayIso) {
+    throw new BadRequestError("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
+  }
 
   // 3. Validate transaction_type dynamically from `operationTypes` (fallback if migration not applied yet)
   const transactionType = normalizeText(record.getString("transaction_type"));
@@ -148,7 +173,18 @@ onRecordValidate((e) => {
     } catch (_) {
       throw new BadRequestError(`نوع العملية "${transactionType}" غير معرّف في جدول أنواع العمليات.`);
     }
-    if (record.isNew() && !opTypeRecord.getBool("is_active")) {
+    // A genuine reversal may still reference a since-deactivated operation
+    // type (it only undoes an already-posted record); section 9 enforces the
+    // full mirroring against its target before anything is saved.
+    let reversalCandidateIdForType = "";
+    if (hasStatusField) {
+      try {
+        reversalCandidateIdForType = getReversedTransactionId(record);
+      } catch (_) {
+        reversalCandidateIdForType = "";
+      }
+    }
+    if (record.isNew() && !reversalCandidateIdForType && !opTypeRecord.getBool("is_active")) {
       throw new BadRequestError(`نوع العملية "${transactionType}" معطّل حالياً.`);
     }
   }
@@ -213,9 +249,15 @@ onRecordValidate((e) => {
   }
   const relation = matchedRelations[0];
 
-  // 6. Authoritative conversion_factor & quantity & total_quantity
-  const conversionFactor = Number(relation.get("conversion_factor"));
-  if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) {
+  // 6. Authoritative conversion_factor & quantity & total_quantity.
+  // Snapshot precedence: a genuine reversal mirrors its target's saved
+  // conversion factor; an existing record whose item/unit are unchanged
+  // keeps its own saved factor (approved records stay frozen and a draft
+  // keeps the economics captured when it was entered, even if the unit
+  // relation is edited afterwards); only brand-new movements (or drafts
+  // whose item/unit changed) resolve the factor from the current relation.
+  const relationConversionFactor = Number(relation.get("conversion_factor"));
+  if (!Number.isFinite(relationConversionFactor) || relationConversionFactor <= 0) {
     throw new BadRequestError("معامل التحويل المسجل في علاقة الصنف بالوحدة غير صالح.");
   }
 
@@ -224,6 +266,43 @@ onRecordValidate((e) => {
     positive: true,
     label: "الكمية",
   });
+
+  const existingOriginalForSnapshot = record.isNew() ? null : record.original();
+  const sameItemUnitAsOriginal = Boolean(
+    existingOriginalForSnapshot &&
+    normalizeText(existingOriginalForSnapshot.getString("item")) === itemId &&
+    normalizeText(existingOriginalForSnapshot.getString("unit")) === unitId
+  );
+  let reversalTargetRecord = null;
+  const reversedIdForSnapshot = hasStatusField ? getReversedTransactionId(record) : "";
+  if (reversedIdForSnapshot) {
+    try {
+      reversalTargetRecord = $app.findRecordById("dailyTransactions", reversedIdForSnapshot);
+    } catch (_) {
+      reversalTargetRecord = null;
+    }
+  }
+  const isReversalMirrorCandidate = Boolean(
+    reversalTargetRecord &&
+    fromAccountId === normalizeText(reversalTargetRecord.getString("to_account")) &&
+    toAccountId === normalizeText(reversalTargetRecord.getString("from_account")) &&
+    itemId === normalizeText(reversalTargetRecord.getString("item")) &&
+    unitId === normalizeText(reversalTargetRecord.getString("unit")) &&
+    round6(quantity) === round6(reversalTargetRecord.get("quantity"))
+  );
+
+  let conversionFactor = relationConversionFactor;
+  if (isReversalMirrorCandidate) {
+    conversionFactor = Number(reversalTargetRecord.get("conversion_factor"));
+    if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) {
+      throw new BadRequestError("معامل تحويل الحركة الأصلية المحفوظ غير صالح لاعتماد الحركة العكسية.");
+    }
+  } else if (sameItemUnitAsOriginal) {
+    const frozenFactor = Number(existingOriginalForSnapshot.get("conversion_factor"));
+    if (Number.isFinite(frozenFactor) && frozenFactor > 0) {
+      conversionFactor = frozenFactor;
+    }
+  }
   const totalQuantity = round6(quantity * conversionFactor);
 
   // 7. Validate price_list & unit_price & total_price
@@ -239,23 +318,44 @@ onRecordValidate((e) => {
     throw new BadRequestError("قائمة الأسعار المحددة غير صالحة.");
   }
 
+  let effectivePriceList = priceList;
   let resolvedUnitPrice = 0;
-  if (priceList === "يدوي") {
+  if (isReversalMirrorCandidate) {
+    resolvedUnitPrice = Number(reversalTargetRecord.get("unit_price"));
+    if (!Number.isFinite(resolvedUnitPrice) || resolvedUnitPrice < 0) {
+      throw new BadRequestError("سعر وحدة الحركة الأصلية المحفوظ غير صالح لاعتماد الحركة العكسية.");
+    }
+    effectivePriceList = "يدوي";
+  } else if (priceList === "يدوي") {
     resolvedUnitPrice = parseNumberStrict(record.get("unit_price"), {
       required: true,
       positive: false,
       label: "سعر الوحدة اليدوي",
     });
   } else {
-    const priceKey = priceListMap[priceList];
-    const indicativePrice = Number(relation.get(priceKey));
-    if (!Number.isFinite(indicativePrice) || indicativePrice <= 0) {
-      throw new BadRequestError(`"${priceList}" غير محدد لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`);
+    const frozenIndicativePrice =
+      sameItemUnitAsOriginal &&
+      normalizeText(existingOriginalForSnapshot.getString("price_list")) === priceList
+        ? Number(existingOriginalForSnapshot.get("unit_price"))
+        : NaN;
+    if (Number.isFinite(frozenIndicativePrice) && frozenIndicativePrice > 0) {
+      resolvedUnitPrice = frozenIndicativePrice;
+    } else {
+      const priceKey = priceListMap[priceList];
+      const indicativePrice = Number(relation.get(priceKey));
+      if (!Number.isFinite(indicativePrice) || indicativePrice <= 0) {
+        throw new BadRequestError(`"${priceList}" غير محدد لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`);
+      }
+      resolvedUnitPrice = indicativePrice;
     }
-    resolvedUnitPrice = indicativePrice;
   }
 
   const totalPrice = round6(quantity * resolvedUnitPrice);
+  const isGenuineReversal = Boolean(
+    isReversalMirrorCandidate &&
+    round6(totalQuantity) === round6(reversalTargetRecord.get("total_quantity")) &&
+    round6(totalPrice) === round6(reversalTargetRecord.get("total_price"))
+  );
 
   // Reject disabled accounts: always on new records; on existing records only
   // when the account actually changed (or a draft is being approved, which
@@ -290,22 +390,8 @@ onRecordValidate((e) => {
   // since been disabled. Anything else is an ordinary new movement and the
   // disabled-account rule applies normally. The exemption only matters when
   // the rule would otherwise reject a newly introduced account (above).
-  const reversedTransactionId = getReversedTransactionId(record);
-  let isGenuineReversal = false;
-  if (reversedTransactionId) {
-    try {
-      const reversalOriginal = $app.findRecordById("dailyTransactions", reversedTransactionId);
-      isGenuineReversal =
-        fromAccountId === normalizeText(reversalOriginal.getString("to_account")) &&
-        toAccountId === normalizeText(reversalOriginal.getString("from_account")) &&
-        itemId === normalizeText(reversalOriginal.getString("item")) &&
-        unitId === normalizeText(reversalOriginal.getString("unit")) &&
-        round6(totalQuantity) === round6(reversalOriginal.get("total_quantity")) &&
-        round6(totalPrice) === round6(reversalOriginal.get("total_price"));
-    } catch (_) {
-      isGenuineReversal = false;
-    }
-  }
+  // `isGenuineReversal` was computed in sections 6-7 from the snapshot
+  // values this hook is about to save (see above).
   if (fromAccountChanged && !isGenuineReversal && isDisabledAccount(fromAccountRec)) {
     throw new BadRequestError(
       `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
@@ -337,11 +423,17 @@ onRecordValidate((e) => {
       }
     };
 
-    if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
-      throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
-    }
-    if (allowedToSetIds.length > 0 && allowedToSetIds.indexOf(toSetId) === -1) {
-      throw new BadRequestError(`فئة حساب الوجهة ("${getSetNameById(toSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
+    // An exact mirror of an already-posted target (including a reversal of
+    // a reversal, whose direction matches the original type again) is
+    // exempt from the swapped-set test: section 9 enforces the full
+    // mirroring against the target's actual accounts.
+    if (!isReversalMirrorCandidate) {
+      if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
+        throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
+      }
+      if (allowedToSetIds.length > 0 && allowedToSetIds.indexOf(toSetId) === -1) {
+        throw new BadRequestError(`فئة حساب الوجهة ("${getSetNameById(toSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
+      }
     }
   }
 
@@ -381,27 +473,18 @@ onRecordValidate((e) => {
   if (reversedTransaction.length > 60) {
     throw new BadRequestError("مرجع الحركة العكسية يجب ألا يتجاوز 60 حرفاً.");
   }
-  // Run the link checks on creation, whenever the link changes on an existing
-  // record, and when a draft carrying a link is approved. (PocketBase would
-  // otherwise let an update point a reversal at a missing/draft transaction
-  // or at one that already has a reversal.)
-  const originalRecordForLink = record.isNew() ? null : record.original();
-  const originalReversedTransaction = originalRecordForLink
-    ? getReversedTransactionId(originalRecordForLink)
-    : "";
-  const originalLinkStatus = originalRecordForLink
-    ? normalizeText(originalRecordForLink.getString("status"))
-    : "";
-  const linkChanged = reversedTransaction !== originalReversedTransaction;
-  const approvingWithLink =
-    Boolean(reversedTransaction) && status === "معتمد" && originalLinkStatus !== "معتمد";
-  if (reversedTransaction && (record.isNew() || linkChanged || approvingWithLink)) {
-    let origTx = null;
-    try {
-      origTx = $app.findRecordById("dailyTransactions", reversedTransaction);
-    } catch (_) {
+  // Whenever a link to a reversed transaction is present, the record must
+  // be a genuine reversal of that target: target exists and is approved, no
+  // other active reversal for it, accounts exactly swapped, same type,
+  // item, unit and quantity, saved totals mirroring the target, dated no
+  // earlier than the target, and carrying a documented reason in its notes.
+  // Running this on every save (not only creation/approval) prevents an
+  // update from quietly turning a reversal into an unrelated movement.
+  if (reversedTransaction) {
+    if (!reversalTargetRecord) {
       throw new BadRequestError("الحركة الأصلية المراد عكسها غير موجودة.");
     }
+    const origTx = reversalTargetRecord;
     if (normalizeText(origTx.getString("status")) !== "معتمد") {
       throw new BadRequestError("يمكن إنشاء حركة عكسية للحركات المعتمدة فقط.");
     }
@@ -417,9 +500,100 @@ onRecordValidate((e) => {
     if (otherReversals.length > 0) {
       throw new BadRequestError("تم إنشاء حركة عكسية لهذه الحركة مسبقاً.");
     }
+    const mirrorsTarget =
+      normalizeText(origTx.getString("transaction_type")) === transactionType &&
+      fromAccountId === normalizeText(origTx.getString("to_account")) &&
+      toAccountId === normalizeText(origTx.getString("from_account")) &&
+      itemId === normalizeText(origTx.getString("item")) &&
+      unitId === normalizeText(origTx.getString("unit")) &&
+      round6(quantity) === round6(origTx.get("quantity"));
+    if (!mirrorsTarget) {
+      throw new BadRequestError(
+        "الحركة العكسية يجب أن تعكس الحركة الأصلية بالكامل: نفس نوع العملية والصنف والوحدة والكمية، مع عكس حسابي المصدر والوجهة."
+      );
+    }
+    if (
+      round6(conversionFactor) !== round6(origTx.get("conversion_factor")) ||
+      round6(totalQuantity) !== round6(origTx.get("total_quantity")) ||
+      round6(totalPrice) !== round6(origTx.get("total_price"))
+    ) {
+      throw new BadRequestError(
+        "إجماليات الحركة العكسية (معامل التحويل والكمية الأساسية والقيمة) يجب أن تطابق إجماليات الحركة الأصلية المحفوظة."
+      );
+    }
+    if (isoDate < extractIsoDate(origTx.getString("transaction_date"))) {
+      throw new BadRequestError("لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.");
+    }
+    if (!normalizeText(record.getString("notes"))) {
+      throw new BadRequestError("سبب إنشاء الحركة العكسية مطلوب ويُدوَّن في ملاحظات الحركة.");
+    }
   }
 
-  // 10. Notes
+  // 10. Stock availability (runs after reversal validation so duplicate/
+  // non-mirroring reversals report their specific error first): a newly
+  // approved outflow from a stock-holding
+  // location (warehouse / sales outlet / vehicle) must never drive that
+  // location's balance negative at its date or at any later date. Movements
+  // on the same calendar day are netted, so a same-day receipt covers a
+  // same-day issue regardless of entry order. Drafts are unchecked until
+  // approval; already-approved records are not re-checked on no-op updates.
+  // Skipped on legacy pre-status collections (seed migrations).
+  const introducesStockEffect =
+    hasStatusField && status === "معتمد" && (record.isNew() || approvingDraft);
+  if (introducesStockEffect && totalQuantity > 0) {
+    let fromSetName = "";
+    try {
+      fromSetName = normalizeText(
+        $app.findRecordById("accountsSets", fromAccountRec.getString("account_set")).getString("name")
+      );
+    } catch (_) {
+      fromSetName = "";
+    }
+    const stockHoldingSetNames = ["مخزن", "منفذ بيع", "سيارة"];
+    if (stockHoldingSetNames.indexOf(fromSetName) !== -1) {
+      const netByDate = new Map();
+      const addDelta = (dateIso, delta) => {
+        if (!dateIso || !delta) return;
+        netByDate.set(dateIso, round6((netByDate.get(dateIso) || 0) + delta));
+      };
+      const pageSize = 1000;
+      let offset = 0;
+      while (true) {
+        const batch = $app.findRecordsByFilter(
+          "dailyTransactions",
+          "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+          "",
+          pageSize,
+          offset,
+          { wh: fromAccountId, itm: itemId }
+        );
+        if (!batch || batch.length === 0) break;
+        for (const tx of batch) {
+          if (tx.id === record.id) continue;
+          const txQty = Number(tx.get("total_quantity")) || 0;
+          if (!txQty) continue;
+          const txDate = extractIsoDate(tx.getString("transaction_date"));
+          if (tx.getString("to_account") === fromAccountId) addDelta(txDate, txQty);
+          if (tx.getString("from_account") === fromAccountId) addDelta(txDate, -txQty);
+        }
+        if (batch.length < pageSize) break;
+        offset += batch.length;
+      }
+      addDelta(isoDate, -totalQuantity);
+      const sortedDates = [...netByDate.keys()].sort();
+      let runningBalance = 0;
+      for (const day of sortedDates) {
+        runningBalance = round6(runningBalance + netByDate.get(day));
+        if (day >= isoDate && runningBalance < -0.0000005) {
+          throw new BadRequestError(
+            `رصيد "${normalizeText(fromAccountRec.getString("name"))}" لا يكفي لهذا الصرف بتاريخ ${day}: الرصيد المتاح للصنف المحدد سيصبح سالباً (${runningBalance}). سجّل وارداً أولاً أو عدّل الكمية.`
+          );
+        }
+      }
+    }
+  }
+
+  // 11. Notes
   const notes = normalizeText(record.getString("notes"));
   if (notes.length > 500) {
     throw new BadRequestError("الملاحظات يجب ألا تتجاوز 500 حرف.");
@@ -434,7 +608,7 @@ onRecordValidate((e) => {
   record.set("quantity", quantity);
   record.set("conversion_factor", conversionFactor);
   record.set("total_quantity", totalQuantity);
-  record.set("price_list", priceList);
+  record.set("price_list", effectivePriceList);
   record.set("unit_price", resolvedUnitPrice);
   record.set("total_price", totalPrice);
   if (hasStatusField) {

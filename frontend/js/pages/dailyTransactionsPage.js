@@ -1334,6 +1334,9 @@ export function createDailyTransactionsPage(container) {
             unit_price: unitPriceInput.value,
             status: statusSelect.value,
             notes: notesInput.value,
+            // Preserve audit links when editing a draft (e.g. a draft reversal)
+            cancel_reason: existingRecord?.cancel_reason || "",
+            reversed_transaction: existingRecord?.reversed_transaction || "",
           };
 
           const validationError = validateDailyTransactionPayload(
@@ -1345,6 +1348,7 @@ export function createDailyTransactionsPage(container) {
               accounts: state.accounts,
               accountSets: state.accountSets,
               operationTypes: state.operationTypes,
+              records: state.records,
             }
           );
           if (validationError) {
@@ -1679,7 +1683,7 @@ export function createDailyTransactionsPage(container) {
           confirmBtn.textContent = "جاري الإلغاء...";
           try {
             await dailyTransactionsService.cancelDocumented(rec, reason);
-            showToast("تم إلغاء الحركة وتحديث الأرصدة مع توثيق السبب.", "success");
+            showToast("تم إلغاء الحركة وتوثيق السبب بنجاح.", "success");
             close();
             await loadData();
           } catch (err) {
@@ -1732,13 +1736,22 @@ export function createDailyTransactionsPage(container) {
       className: "textarea",
       rows: 2,
       maxLength: 300,
+      required: true,
       placeholder: "سبب إنشاء الحركة العكسية (مثال: تصحيح صرف بالخطأ)...",
     });
+    const reversalStatusSelect = el(
+      "select",
+      { className: "select", required: true },
+      [
+        el("option", { value: "مسودة", text: "مسودة (للمراجعة قبل الاعتماد)", selected: true }),
+        el("option", { value: "معتمد", text: "معتمد (يؤثر فوراً في الأرصدة)" }),
+      ]
+    );
 
     const confirmBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
-      text: "إنشاء واعتماد الحركة العكسية",
+      text: "إنشاء الحركة العكسية",
     });
     const cancelBtn = el("button", {
       type: "button",
@@ -1760,6 +1773,17 @@ export function createDailyTransactionsPage(container) {
             errorBanner.hidden = false;
             return;
           }
+          if (!normalizeText(reasonInput.value)) {
+            errorBanner.textContent = "سبب إنشاء الحركة العكسية مطلوب.";
+            errorBanner.hidden = false;
+            return;
+          }
+          const originalIsoDate = toIsoDateString(rec.transaction_date);
+          if (originalIsoDate && isoDate < originalIsoDate) {
+            errorBanner.textContent = "لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.";
+            errorBanner.hidden = false;
+            return;
+          }
           errorBanner.hidden = true;
           submitting = true;
           confirmBtn.disabled = true;
@@ -1770,8 +1794,14 @@ export function createDailyTransactionsPage(container) {
               records: state.records,
               transactionDate: isoDate,
               reason: reasonInput.value,
+              status: reversalStatusSelect.value,
             });
-            showToast("تم إنشاء واعتماد الحركة العكسية وعكس الأرصدة بنجاح.", "success");
+            showToast(
+              reversalStatusSelect.value === "معتمد"
+                ? "تم إنشاء واعتماد الحركة العكسية وعكس الأرصدة بنجاح."
+                : "تم إنشاء الحركة العكسية كمسودة؛ اعتمدها لتطبيق أثرها على الأرصدة.",
+              "success"
+            );
             close();
             await loadData();
           } catch (err) {
@@ -1779,7 +1809,7 @@ export function createDailyTransactionsPage(container) {
             errorBanner.hidden = false;
             submitting = false;
             confirmBtn.disabled = false;
-            confirmBtn.textContent = "إنشاء واعتماد الحركة العكسية";
+            confirmBtn.textContent = "إنشاء الحركة العكسية";
           }
         },
       },
@@ -1787,7 +1817,7 @@ export function createDailyTransactionsPage(container) {
         el("div", { className: "form-field form-field--full" }, [
           el("div", {
             className: "bulk-info-banner",
-            text: `سيتم إنشاء حركة معتمدة جديدة تعكس الحسابين ("${getAccountName(rec.to_account, rec.expand?.to_account)}" ← "${getAccountName(rec.from_account, rec.expand?.from_account)}") بنفس الصنف والكمية (${formatNumber(rec.quantity, 4)} ${getUnitName(rec)}) لإبطال أثر الحركة ${rec.transaction_number} مع حفظ مسار المراجعة.`,
+            text: `سيتم إنشاء حركة عكسية جديدة تعكس الحسابين ("${getAccountName(rec.to_account, rec.expand?.to_account)}" ← "${getAccountName(rec.from_account, rec.expand?.from_account)}") بنفس النوع والصنف والكمية والقيمة المحفوظة (${formatNumber(rec.quantity, 4)} ${getUnitName(rec)}) لإبطال أثر الحركة ${rec.transaction_number} مع حفظ مسار المراجعة.`,
           }),
         ]),
         el("div", { className: "form-field form-field--full" }, [errorBanner]),
@@ -1799,8 +1829,15 @@ export function createDailyTransactionsPage(container) {
           dateControl.element,
         ]),
         el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label", text: "سبب العكس (اختياري)" }),
+          el("label", { className: "form-label" }, [
+            "سبب العكس",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
           reasonInput,
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "حالة الحركة العكسية" }),
+          reversalStatusSelect,
         ]),
       ]
     );
@@ -2225,6 +2262,13 @@ export function createDailyTransactionsPage(container) {
             label: "تعديل المسودة",
             icon: "edit",
             onSelect: () => openTransactionFormModal(rec),
+          },
+          {
+            id: "cancelDoc",
+            label: "إلغاء موثق (مع سبب)",
+            icon: "close",
+            danger: true,
+            onSelect: () => openDocumentedCancelModal(rec),
           }
         );
       }
@@ -2245,13 +2289,6 @@ export function createDailyTransactionsPage(container) {
             onSelect: () => openReversalModal(rec),
           });
         }
-        actions.push({
-          id: "cancelDoc",
-          label: "إلغاء موثق (مع سبب)",
-          icon: "close",
-          danger: true,
-          onSelect: () => openDocumentedCancelModal(rec),
-        });
       }
 
       actions.push({
@@ -2448,6 +2485,7 @@ export function createDailyTransactionsPage(container) {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
+          records: state.records,
         }),
       onSave: async ({ selectedRows, patch }) => {
         const guard = getDailyTransactionsBulkEditGuard(selectedRows);
@@ -2477,6 +2515,8 @@ export function createDailyTransactionsPage(container) {
                 unit_price: rec.unit_price,
                 status: "status" in patch ? patch.status : rec.status,
                 notes: "notes" in patch ? patch.notes : rec.notes || "",
+                cancel_reason: rec.cancel_reason || "",
+                reversed_transaction: rec.reversed_transaction || "",
               },
               state.itemUnitsRelations
             );
@@ -2548,11 +2588,18 @@ export function createDailyTransactionsPage(container) {
         },
       ],
       validateRecord: (record, _list, editingId) =>
-        validateDailyTransactionPayload(record, state.itemUnitsRelations, editingId, null, {
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          operationTypes: state.operationTypes,
-        }),
+        validateDailyTransactionPayload(
+          record,
+          state.itemUnitsRelations,
+          editingId,
+          editingId ? state.records.find((r) => r.id === editingId) || null : null,
+          {
+            accounts: state.accounts,
+            accountSets: state.accountSets,
+            operationTypes: state.operationTypes,
+            records: state.records,
+          }
+        ),
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
       onUpdateRow: (id, record) => dailyTransactionsService.update(id, record, state.itemUnitsRelations),
       onImportComplete: () => loadData(),
@@ -2575,6 +2622,7 @@ export function createDailyTransactionsPage(container) {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
+          records: state.records,
         }),
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
       onComplete: () => loadData(),

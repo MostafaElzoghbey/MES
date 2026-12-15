@@ -1,6 +1,7 @@
 import { pbClient } from "../api/pbClient.js";
 import {
   formatDateDmy,
+  formatNumber,
   getTodayDmyDate,
   getTodayIsoDate,
   normalizeText,
@@ -717,7 +718,7 @@ export function validateDailyTransactionPayload(
   relations = [],
   editingId = null,
   existingRecord = null,
-  { accounts = [], accountSets = [], operationTypes = [] } = {}
+  { accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
 ) {
   if (editingId && existingRecord) {
     const origStatus = normalizeText(existingRecord.status);
@@ -725,7 +726,7 @@ export function validateDailyTransactionPayload(
       return "لا يمكن تعديل حركة ملغاة للحفاظ على مسار المراجعة (Audit Trail).";
     }
     if (origStatus === "معتمد") {
-      return "لا يمكن تعديل الحركة المعتمدة مباشرة؛ استخدم الإلغاء الموثق أو إنشاء حركة عكسية.";
+      return "لا يمكن تعديل الحركة المعتمدة أو إلغاؤها مباشرة؛ إنشاء حركة عكسية هو السبيل الوحيد لتصحيحها.";
     }
   }
 
@@ -745,8 +746,16 @@ export function validateDailyTransactionPayload(
     return "يرجى تحديد تاريخ حركة صالح (DD/MM/YYYY).";
   }
 
+  if (dateStr > getTodayIsoDate()) {
+    return "لا يمكن تسجيل حركة بتاريخ مستقبلي.";
+  }
+
   if (!status || !TRANSACTION_STATUSES.some((s) => s.value === status)) {
     return "يرجى اختيار حالة حركة صالحة (مسودة / معتمد / ملغى).";
+  }
+
+  if (!editingId && status === "ملغى") {
+    return "لا يمكن إنشاء حركة بحالة ملغاة مباشرة؛ أنشئها مسودة ثم ألغِها بسبب موثّق.";
   }
 
   if (status === "ملغى" && !cancelReason) {
@@ -791,13 +800,29 @@ export function validateDailyTransactionPayload(
       isReversal,
     });
 
-    if (fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
+    // An exact mirror of a posted target (including a reversal of a
+    // reversal, whose direction matches the type definition again) is
+    // exempt from the swapped-set test -- mirroring is re-validated
+    // against the target itself by the server.
+    const reversedId = normalizeText(payload.reversed_transaction);
+    const reversalTarget = reversedId
+      ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
+      : null;
+    const isExactMirror = Boolean(
+      reversalTarget &&
+      fromAccount === normalizeText(reversalTarget.to_account) &&
+      toAccount === normalizeText(reversalTarget.from_account) &&
+      item === normalizeText(reversalTarget.item) &&
+      unit === normalizeText(reversalTarget.unit) &&
+      parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
+    );
+    if (!isExactMirror && fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
       if (!allowedFromIds.includes(fromAccObj.account_set)) {
         const fromSet = getAccountSetName(fromAccObj, accountSets);
         return `حساب المصدر "${fromAccObj.name}" (${fromSet}) غير صالح لنوع العملية "${transactionType}".`;
       }
     }
-    if (toAccObj && Array.isArray(allowedToIds) && allowedToIds.length > 0) {
+    if (!isExactMirror && toAccObj && Array.isArray(allowedToIds) && allowedToIds.length > 0) {
       if (!allowedToIds.includes(toAccObj.account_set)) {
         const toSet = getAccountSetName(toAccObj, accountSets);
         return `حساب الوجهة "${toAccObj.name}" (${toSet}) غير صالح لنوع العملية "${transactionType}".`;
@@ -826,6 +851,34 @@ export function validateDailyTransactionPayload(
   const quantity = parseTransactionNumberValue(payload.quantity);
   if (Number.isNaN(quantity) || quantity <= 0) {
     return "يرجى إدخال كمية صالحة أكبر من 0.";
+  }
+
+  // Client-side mirror of the server stock-availability rule (the server
+  // replays the full chronological ledger and remains authoritative):
+  // an approved outflow from a stock-holding location must not exceed its
+  // current approved balance for the item.
+  const introducesStockEffect =
+    status === "معتمد" &&
+    (!editingId || normalizeText(existingRecord?.status) === "مسودة");
+  if (introducesStockEffect && Array.isArray(records) && records.length > 0 && accounts.length > 0) {
+    const fromAccObj = accounts.find((a) => a.id === fromAccount);
+    const fromSetName = getAccountSetName(fromAccObj, accountSets);
+    const stockHoldingSetNames = ["مخزن", "منفذ بيع", "سيارة"];
+    if (fromAccObj && stockHoldingSetNames.indexOf(fromSetName) !== -1) {
+      const outflowBase = roundMetric(quantity * factor);
+      let currentNetBase = 0;
+      for (const rec of records) {
+        if (!rec || rec.id === editingId) continue;
+        if (normalizeText(rec.status) !== "معتمد") continue;
+        if (normalizeText(rec.item) !== item) continue;
+        const recQty = Number(rec.total_quantity) || 0;
+        if (normalizeText(rec.to_account) === fromAccount) currentNetBase += recQty;
+        if (normalizeText(rec.from_account) === fromAccount) currentNetBase -= recQty;
+      }
+      if (roundMetric(currentNetBase - outflowBase) < 0) {
+        return `رصيد "${fromAccObj.name}" المتاح للصنف المحدد (${formatNumber(roundMetric(currentNetBase), 4)}) لا يكفي لهذا الصرف (${formatNumber(outflowBase, 4)} بالوحدة الأساسية). سجّل وارداً أولاً أو عدّل الكمية.`;
+      }
+    }
   }
 
   if (!priceList || !PRICE_LIST_OPTIONS.some((p) => p.value === priceList)) {
@@ -889,7 +942,7 @@ export function getDailyTransactionsBulkDeleteGuard(selectedRows = []) {
 export function validateDailyTransactionsBulkEdit(
   patch = {},
   selectedRows = [],
-  { relations = [], accounts = [], accountSets = [], operationTypes = [] } = {}
+  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
 ) {
   const guard = getDailyTransactionsBulkEditGuard(selectedRows);
   if (guard) return guard;
@@ -900,7 +953,7 @@ export function validateDailyTransactionsBulkEdit(
       relations,
       row.id,
       row,
-      { accounts, accountSets, operationTypes }
+      { accounts, accountSets, operationTypes, records }
     );
     if (err) return err;
   }
@@ -983,21 +1036,47 @@ export const dailyTransactionsService = {
     if (!reason) {
       throw new Error("يجب إدخال سبب الإلغاء الموثق.");
     }
+    const currentStatus = normalizeText(record?.status);
+    if (currentStatus === "معتمد") {
+      throw new Error("لا يمكن إلغاء حركة معتمدة؛ لتصحيحها أو إبطال أثرها أنشئ حركة عكسية موثّقة بدلاً من الإلغاء.");
+    }
+    if (currentStatus === "ملغى") {
+      throw new Error("الحركة ملغاة بالفعل ولا يمكن إلغاؤها مرة أخرى.");
+    }
     return pbClient.update("dailyTransactions", record.id, {
       status: "ملغى",
       cancel_reason: reason,
     });
   },
 
-  async createReversal(originalRecord, { relations = [], records = [], transactionDate = getTodayIsoDate(), reason = "" } = {}) {
+  async createReversal(
+    originalRecord,
+    { relations = [], records = [], transactionDate = getTodayIsoDate(), reason = "", status = "مسودة" } = {}
+  ) {
     if (!originalRecord || normalizeText(originalRecord.status) !== "معتمد") {
       throw new Error("يمكن إنشاء حركة عكسية للحركات المعتمدة فقط.");
     }
     const cleanReason = normalizeText(reason);
+    if (!cleanReason) {
+      throw new Error("سبب إنشاء الحركة العكسية مطلوب.");
+    }
+    const isoDate = toIsoDateString(transactionDate);
+    if (!isoDate) {
+      throw new Error("يرجى إدخال تاريخ صالح للحركة العكسية.");
+    }
+    const originalDate = toIsoDateString(originalRecord.transaction_date);
+    if (originalDate && isoDate < originalDate) {
+      throw new Error("لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.");
+    }
+    const hasActiveReversal = (Array.isArray(records) ? records : []).some(
+      (r) => normalizeText(r?.reversed_transaction) === normalizeText(originalRecord.id) && normalizeText(r?.status) !== "ملغى"
+    );
+    if (hasActiveReversal) {
+      throw new Error("تم إنشاء حركة عكسية لهذه الحركة مسبقاً.");
+    }
+    const targetStatus = normalizeText(status) === "معتمد" ? "معتمد" : "مسودة";
     const nextNumber = generateNextTransactionNumber(records, transactionDate);
-    const reversalNote = cleanReason
-      ? `حركة عكسية للحركة ${originalRecord.transaction_number} — ${cleanReason}`
-      : `حركة عكسية للحركة ${originalRecord.transaction_number}`;
+    const reversalNote = `حركة عكسية للحركة ${originalRecord.transaction_number} — ${cleanReason}`;
 
     return pbClient.create(
       "dailyTransactions",
@@ -1013,7 +1092,7 @@ export const dailyTransactionsService = {
           quantity: originalRecord.quantity,
           price_list: "يدوي",
           unit_price: originalRecord.unit_price,
-          status: "معتمد",
+          status: targetStatus,
           reversed_transaction: originalRecord.id,
           notes: reversalNote.slice(0, 500),
         },

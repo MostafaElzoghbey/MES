@@ -15,6 +15,7 @@ const TX_URL = `${BASE_URL}/api/collections/dailyTransactions/records`;
 const REORDER_URL = `${BASE_URL}/api/collections/reorderLevels/records`;
 const ACCOUNTS_URL = `${BASE_URL}/api/collections/accounts/records`;
 const ITEMS_URL = `${BASE_URL}/api/collections/items/records`;
+const IUR_URL = `${BASE_URL}/api/collections/itemUnitsRelations/records`;
 const UNITS_URL = `${BASE_URL}/api/collections/units/records`;
 
 test("PocketBase dailyTransactions API, audit trail, stock sync, and static frontend", async (t) => {
@@ -287,6 +288,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       unit_price: 1100,
       status: "معتمد",
       reversed_transaction: preDisableApprovedTx.id,
+      notes: "حركة عكسية بعد تعطيل الحساب",
     }),
   });
   assert.equal(revDisabledOriginalRes.status, 200);
@@ -519,7 +521,9 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "idx_dtrx_reversed_unique should exclude cancelled reversals from its predicate"
   );
 
-  // 8. Documented cancellation of revTx requires cancel_reason and restores stock to 140
+  // 8. Approved records can never be cancelled in place — neither the
+  // reversal itself nor (critically) its original while the reversal is
+  // active. The only correction path is a reversal entry.
   assert.equal(
     (
       await fetch(`${TX_URL}/${revTx.id}`, {
@@ -530,58 +534,57 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     ).status,
     400
   );
-  const cancelRes = await fetch(`${TX_URL}/${revTx.id}`, {
+  const cancelRevRes = await fetch(`${TX_URL}/${revTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء موثق" }),
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء حركة معتمدة" }),
   });
-  assert.equal(cancelRes.status, 200);
-  const rlAfterCancel = await (
+  assert.equal(cancelRevRes.status, 400);
+  assert.equal(
+    (await cancelRevRes.json()).message,
+    "لا يمكن إلغاء حركة معتمدة؛ لتصحيحها أو إبطال أثرها أنشئ حركة عكسية موثّقة."
+  );
+  const cancelOriginalRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء الأصل بعد عكسه" }),
+  });
+  assert.equal(cancelOriginalRes.status, 400);
+  const rlAfterCancelAttempts = await (
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
-  assert.equal(rlAfterCancel.items[0].current_stock, 140);
+  assert.equal(rlAfterCancelAttempts.items[0].current_stock, 120);
 
-  // 8b. A cancelled reversal frees the original: a replacement reversal for the
-  // same original succeeds and coexists with the cancelled one (140 - 20 = 120)
-  const replacementRevRes = await fetch(TX_URL, {
+  // 8b. Undoing the reversal is done by reversing the reversal (which
+  // restores the original effect: 120 + 20 = 140), never by cancelling it
+  const revOfRevRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       transaction_date: "2026-01-16",
       transaction_number: "AUTO",
       transaction_type: "شراء",
-      from_account: mainWarehouse.id,
-      to_account: supplierAcc.id,
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
       item: rawMilk.id,
       unit: qistUnit.id,
       quantity: 5,
       conversion_factor: 4,
-      price_list: "سعر شراء",
+      price_list: "يدوي",
+      unit_price: 1100,
       status: "معتمد",
-      reversed_transaction: draftTx.id,
-      notes: "حركة عكسية بديلة بعد إلغاء الأولى",
+      reversed_transaction: revTx.id,
+      notes: "حركة عكسية للحركة العكسية لاختبار الاستعادة",
     }),
   });
-  assert.equal(replacementRevRes.status, 200);
-  const replacementRevTx = await replacementRevRes.json();
-  assert.equal(replacementRevTx.reversed_transaction, draftTx.id);
-  assert.equal(replacementRevTx.status, "معتمد");
-  const rlAfterReplacement = await (
+  assert.equal(revOfRevRes.status, 200);
+  const revOfRevTx = await revOfRevRes.json();
+  assert.equal(revOfRevTx.reversed_transaction, revTx.id);
+  assert.equal(revOfRevTx.status, "معتمد");
+  const rlAfterRevOfRev = await (
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
-  assert.equal(rlAfterReplacement.items[0].current_stock, 120);
-
-  // Cancel the replacement so the stock is back to 140 for the next section
-  const cancelReplacementRes = await fetch(`${TX_URL}/${replacementRevTx.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء الحركة العكسية البديلة" }),
-  });
-  assert.equal(cancelReplacementRes.status, 200);
-  const rlAfterCancelReplacement = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
-  ).json();
-  assert.equal(rlAfterCancelReplacement.items[0].current_stock, 140);
+  assert.equal(rlAfterRevOfRev.items[0].current_stock, 140);
 
   // 8c. A transaction linked by an approved reversal cannot be deleted: the
   // database would otherwise clear the reversal's link without validation
@@ -624,6 +627,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       price_list: "سعر شراء",
       status: "معتمد",
       reversed_transaction: linkTargetTx.id,
+      notes: "حركة عكسية لاختبار حماية الحذف",
     }),
   });
   assert.equal(linkedRevRes.status, 200);
@@ -636,7 +640,8 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "لا يمكن حذف حركة مرتبطة بحركة عكسية؛ احتفظ بها للحفاظ على مسار المراجعة."
   );
 
-  // 9. Negative stock balance sync succeeds & stores negative number for error alert (140 - 160 = -20)
+  // 9. Over-issuing beyond the available balance (140 - 160) is rejected
+  // and leaves stock untouched at 140
   const overIssueRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -654,11 +659,56 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       status: "معتمد",
     }),
   });
-  assert.equal(overIssueRes.status, 200);
+  assert.equal(overIssueRes.status, 400);
+  assert.match((await overIssueRes.json()).message, /لا يكفي/);
   const rlAfterOverIssue = await (
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
-  assert.equal(rlAfterOverIssue.items[0].current_stock, -20);
+  assert.equal(rlAfterOverIssue.items[0].current_stock, 140);
+
+  // Future-dated movements are rejected
+  const futureRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2027-01-01",
+      transaction_number: "AUTO",
+      transaction_type: "بيع",
+      from_account: mainWarehouse.id,
+      to_account: customerAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر جملة",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(futureRes.status, 400);
+  assert.equal((await futureRes.json()).message, "لا يمكن تسجيل حركة بتاريخ مستقبلي.");
+
+  // A record cannot be born cancelled
+  const bornCancelledRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-17",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "ملغى",
+      cancel_reason: "اختبار الولادة ملغاة",
+    }),
+  });
+  assert.equal(bornCancelledRes.status, 400);
+  assert.equal(
+    (await bornCancelledRes.json()).message,
+    "لا يمكن إنشاء حركة بحالة ملغاة مباشرة؛ أنشئها مسودة ثم ألغِها بسبب موثّق."
+  );
 
   // 10. Deleting a draft succeeds cleanly
   const tempDraftRes = await fetch(TX_URL, {
@@ -680,12 +730,63 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(tempDraftRes.status, 200);
   const tempDraft = await tempDraftRes.json();
-  assert.equal((await fetch(`${TX_URL}/${tempDraft.id}`, { method: "DELETE" })).status, 204);
 
-  // 11. Legacy linked reversal: created while its accounts are enabled with
-  // accounts that do not match its target's swapped accounts. After one of
-  // its accounts is disabled, a status-only documented cancellation must
-  // still succeed because its own accounts did not change.
+  // Cancelling a draft requires a documented reason...
+  assert.equal(
+    (
+      await fetch(`${TX_URL}/${tempDraft.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "ملغى", cancel_reason: "" }),
+      })
+    ).status,
+    400
+  );
+  // ...and with a reason it succeeds, after which the record is frozen
+  const cancelDraftRes = await fetch(`${TX_URL}/${tempDraft.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء مسودة موثّق" }),
+  });
+  assert.equal(cancelDraftRes.status, 200);
+  assert.equal((await cancelDraftRes.json()).status, "ملغى");
+  assert.equal(
+    (
+      await fetch(`${TX_URL}/${tempDraft.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: "تعديل بعد الإلغاء" }),
+      })
+    ).status,
+    400
+  );
+  assert.equal((await fetch(`${TX_URL}/${tempDraft.id}`, { method: "DELETE" })).status, 400);
+
+  // Deleting a (still) draft succeeds cleanly
+  const deletableDraftRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-18",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      conversion_factor: 4,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(deletableDraftRes.status, 200);
+  const deletableDraft = await deletableDraftRes.json();
+  assert.equal((await fetch(`${TX_URL}/${deletableDraft.id}`, { method: "DELETE" })).status, 204);
+
+  // 11. A linked "reversal" whose accounts do not exactly swap its target's
+  // accounts is not a genuine reversal and must be rejected outright, even
+  // while every account involved is enabled.
   const reenableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -730,9 +831,11 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       reversed_transaction: legacyTargetTx.id,
     }),
   });
-  assert.equal(legacyRevRes.status, 200);
-  const legacyRevTx = await legacyRevRes.json();
-  assert.equal(legacyRevTx.reversed_transaction, legacyTargetTx.id);
+  assert.equal(legacyRevRes.status, 400);
+  assert.equal(
+    (await legacyRevRes.json()).message,
+    "الحركة العكسية يجب أن تعكس الحركة الأصلية بالكامل: نفس نوع العملية والصنف والوحدة والكمية، مع عكس حسابي المصدر والوجهة."
+  );
 
   const disableAccAgainRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
@@ -741,16 +844,9 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(disableAccAgainRes.status, 200);
 
-  const cancelLegacyRevRes = await fetch(`${TX_URL}/${legacyRevTx.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء حركة عكسية قديمة" }),
-  });
-  assert.equal(cancelLegacyRevRes.status, 200);
-
   // Fake reversal: disabled account + link to a transaction with no active
-  // reversal (the legacy one is now cancelled), but the accounts are not
-  // the swap of the target, so the disabled-account rule applies normally
+  // reversal, but the accounts are not the swap of the target, so the
+  // disabled-account rule applies normally (and fires before mirroring)
   const fakeRevRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -774,4 +870,141 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     fakeRevJson.message,
     `حساب المصدر "${disabledAccName}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
   );
+
+  // 12. Snapshot freeze: editing the unit relation afterwards must not
+  // reprice/re-factor already-entered drafts or approved records
+  const relationsJson = await (await fetch(`${IUR_URL}?perPage=200`)).json();
+  const milkQistRelation = relationsJson.items.find((r) => r.item === rawMilk.id && r.unit === qistUnit.id);
+  assert.ok(milkQistRelation, "Seeded milk/qist unit relation should exist");
+
+  const patchRelationRes = await fetch(`${IUR_URL}/${milkQistRelation.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ purchase_price: 9999, conversion_factor: 5 }),
+  });
+  assert.equal(patchRelationRes.status, 200);
+
+  // Approved record: a status-only no-op update keeps its frozen snapshot
+  const approvedFreezeRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "معتمد" }),
+  });
+  assert.equal(approvedFreezeRes.status, 200);
+  const approvedFreezeTx = await approvedFreezeRes.json();
+  assert.equal(approvedFreezeTx.unit_price, 1100);
+  assert.equal(approvedFreezeTx.conversion_factor, 4);
+  assert.equal(approvedFreezeTx.total_quantity, 20);
+  assert.equal(approvedFreezeTx.total_price, 5500);
+
+  // Draft entered at the new relation values keeps them when approved
+  // after the relation changes again
+  const freezeDraftRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-21",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+      notes: "مسودة اختبار تجميد القيم",
+    }),
+  });
+  assert.equal(freezeDraftRes.status, 200);
+  const freezeDraftTx = await freezeDraftRes.json();
+  assert.equal(freezeDraftTx.unit_price, 9999);
+  assert.equal(freezeDraftTx.conversion_factor, 5);
+
+  const patchRelation2Res = await fetch(`${IUR_URL}/${milkQistRelation.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ purchase_price: 1, conversion_factor: 2 }),
+  });
+  assert.equal(patchRelation2Res.status, 200);
+
+  const freezeApproveRes = await fetch(`${TX_URL}/${freezeDraftTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "معتمد" }),
+  });
+  assert.equal(freezeApproveRes.status, 200);
+  const freezeApprovedTx = await freezeApproveRes.json();
+  assert.equal(freezeApprovedTx.unit_price, 9999);
+  assert.equal(freezeApprovedTx.conversion_factor, 5);
+  assert.equal(freezeApprovedTx.total_quantity, 5);
+  assert.equal(freezeApprovedTx.total_price, 9999);
+
+  // 12c. Reversal dating/reason rules against legacyTargetTx (2026-01-20):
+  // dated before the original is rejected, a missing reason is rejected,
+  // and a draft reversal only affects stock once approved
+  const revDateBody = {
+    transaction_date: "2026-01-19",
+    transaction_number: "AUTO",
+    transaction_type: "شراء",
+    from_account: mainWarehouse.id,
+    to_account: supplierAcc.id,
+    item: rawMilk.id,
+    unit: qistUnit.id,
+    quantity: 1,
+    price_list: "يدوي",
+    unit_price: 1100,
+    status: "مسودة",
+    reversed_transaction: legacyTargetTx.id,
+    notes: "سبب كافٍ لاختبار التاريخ",
+  };
+  const revEarlyRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(revDateBody),
+  });
+  assert.equal(revEarlyRes.status, 400);
+  assert.equal(
+    (await revEarlyRes.json()).message,
+    "لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية."
+  );
+
+  const revNoReasonRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...revDateBody, transaction_date: "2026-01-20", notes: "" }),
+  });
+  assert.equal(revNoReasonRes.status, 400);
+  assert.equal(
+    (await revNoReasonRes.json()).message,
+    "سبب إنشاء الحركة العكسية مطلوب ويُدوَّن في ملاحظات الحركة."
+  );
+
+  const draftRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...revDateBody, transaction_date: "2026-01-20", notes: "عكسية مسودة لاختبار الاعتماد" }),
+  });
+  assert.equal(draftRevRes.status, 200);
+  const draftRevTx = await draftRevRes.json();
+  assert.equal(draftRevTx.status, "مسودة");
+  const rlBeforeDraftRevApprove = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.equal(rlBeforeDraftRevApprove.items[0].current_stock, 149);
+
+  const approveDraftRevRes = await fetch(`${TX_URL}/${draftRevTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "معتمد" }),
+  });
+  assert.equal(approveDraftRevRes.status, 200);
+  const approvedDraftRevTx = await approveDraftRevRes.json();
+  assert.equal(approvedDraftRevTx.status, "معتمد");
+  assert.equal(approvedDraftRevTx.unit_price, 1100);
+  assert.equal(approvedDraftRevTx.conversion_factor, 4);
+  const rlAfterDraftRevApprove = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.equal(rlAfterDraftRevApprove.items[0].current_stock, 145);
 });

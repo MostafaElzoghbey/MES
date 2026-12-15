@@ -274,16 +274,40 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     null
   );
 
-  // Cancelled without reason rejected
+  // Cancelling a draft without a documented reason is rejected
   assert.match(
     validateDailyTransactionPayload(
       { ...baseValid, status: "ملغى", cancel_reason: "" },
+      SAMPLE_RELATIONS,
+      "tx_4",
+      { status: "مسودة" },
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
+    /سبب الإلغاء/
+  );
+
+  // A record cannot be born cancelled
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...baseValid, status: "ملغى", cancel_reason: "سبب" },
       SAMPLE_RELATIONS,
       null,
       null,
       { operationTypes: SAMPLE_OPERATION_TYPES }
     ),
-    /سبب الإلغاء/
+    /ملغاة مباشرة/
+  );
+
+  // Future-dated movements are rejected
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...baseValid, transaction_date: "10/12/2099" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
+    /مستقبلي/
   );
 
   // Unlinked unit rejected
@@ -296,6 +320,73 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
       { operationTypes: SAMPLE_OPERATION_TYPES }
     ),
     /غير مرتبطة بهذا الصنف/
+  );
+
+  // Stock availability: an approved outflow exceeding the warehouse's
+  // approved balance for the item is rejected when records are supplied
+  const saleAccounts = [
+    { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
+    { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
+    { id: "acc_cust", name: "أسواق الخير", account_set: "s_cust", is_active: true },
+  ];
+  const approvedStockRecords = [
+    { id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 20 },
+  ];
+  const salePayload = {
+    ...baseValid,
+    transaction_type: "بيع",
+    from_account: "acc_wh",
+    to_account: "acc_cust",
+    unit: "unit_can",
+    quantity: 21,
+    price_list: "سعر جملة",
+  };
+  assert.match(
+    validateDailyTransactionPayload(salePayload, SAMPLE_RELATIONS, null, null, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: approvedStockRecords,
+    }),
+    /لا يكفي/
+  );
+  assert.equal(
+    validateDailyTransactionPayload({ ...salePayload, quantity: 20 }, SAMPLE_RELATIONS, null, null, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: approvedStockRecords,
+    }),
+    null
+  );
+
+  // A reversal of a reversal mirrors its (already swapped) target exactly,
+  // so the swapped account-set test must not reject its direction
+  const revOfRevRecords = [
+    { id: "t_rev", status: "معتمد", transaction_type: "شراء", from_account: "acc_wh", to_account: "acc_sup", item: "itm_milk", unit: "unit_qist", quantity: 5, total_quantity: 20 },
+  ];
+  assert.equal(
+    validateDailyTransactionPayload(
+      {
+        ...baseValid,
+        from_account: "acc_sup",
+        to_account: "acc_wh",
+        quantity: 5,
+        price_list: "يدوي",
+        unit_price: 1100,
+        reversed_transaction: "t_rev",
+      },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      {
+        accounts: saleAccounts,
+        accountSets: SAMPLE_SETS,
+        operationTypes: SAMPLE_OPERATION_TYPES,
+        records: revOfRevRecords,
+      }
+    ),
+    null
   );
 });
 
