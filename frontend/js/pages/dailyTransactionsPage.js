@@ -1,4 +1,5 @@
 import { el } from "../utils/dom.js";
+import { applyFieldLabels } from "../utils/formLabels.js";
 import { createIcon } from "../utils/icons.js";
 import { formatCurrency, formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
@@ -49,33 +50,6 @@ import { matchesShortcutEvent } from "../utils/shortcuts.js";
 /**
  * شاشة إدارة الحركات اليومية (Daily Transactions Ledger & Stock Balances Screen).
  */
-let fieldLabelSeq = 0;
-
-function applyFieldLabels(root) {
-  if (!root) return;
-  const prefix = `dtx-field-${++fieldLabelSeq}-`;
-  let i = 0;
-  for (const field of root.querySelectorAll(".form-field")) {
-    const label = field.querySelector("label.form-label, .form-label");
-    if (!label) continue;
-    const matched = [...field.querySelectorAll("input:not([type='hidden']), select, textarea, [role='combobox'], .searchable-select__trigger, .multi-select__trigger")];
-    const controls = matched.filter((c) => !matched.some((o) => o !== c && o.contains(c)));
-    if (controls.length === 0) continue;
-    i += 1;
-    if (!label.id) label.id = `${prefix}label-${i}`;
-    controls.forEach((control, idx) => {
-      if (!control.id) control.id = idx === 0 ? `${prefix}control-${i}` : `${prefix}control-${i}-${idx + 1}`;
-      if (idx === 0) label.htmlFor = control.id;
-      control.setAttribute("aria-labelledby", label.id);
-      const inner = control.querySelector && control.querySelector("input:not([type='hidden'])");
-      if (inner && !inner.getAttribute("aria-label") && !inner.getAttribute("aria-labelledby")) {
-        if (!inner.id) inner.id = `${control.id}-input`;
-        inner.setAttribute("aria-labelledby", label.id);
-      }
-    });
-  }
-}
-
 export function createDailyTransactionsPage(container) {
   const state = {
     activeTab: "ledger", // "ledger" | "balances"
@@ -545,7 +519,7 @@ export function createDailyTransactionsPage(container) {
       searchable: true,
       detailFullWidth: true,
     },
-    // Second-to-last visible column: نوع العملية
+    // Second-to-last column (hidden by default): نوع العملية
     {
       key: "transaction_type",
       label: "نوع العملية",
@@ -561,13 +535,12 @@ export function createDailyTransactionsPage(container) {
       searchable: true,
       renderCell: (rec) => renderTransactionTypeBadge(rec.transaction_type),
     },
-    // Last visible column: رقم العملية
+    // Last column (visible by default): رقم العملية
     {
       key: "transaction_number",
       label: "رقم العملية",
       type: "text",
       required: false,
-      hideByDefault: true,
       aliases: ["رقم العملية", "رقم الفاتورة", "رقم المستند", "transaction_number", "invoice_no"],
       sortable: true,
       filterable: true,
@@ -1583,7 +1556,7 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
-    applyFieldLabels(form);
+    applyFieldLabels(form, { prefix: "dtx-field" });
 
     saveBtn.addEventListener("click", () => {
       saveFollowUpMode = "close";
@@ -1736,7 +1709,7 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
-    applyFieldLabels(form);
+    applyFieldLabels(form, { prefix: "dtx-field" });
 
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
@@ -1832,7 +1805,7 @@ export function createDailyTransactionsPage(container) {
       ]
     );
 
-    applyFieldLabels(form);
+    applyFieldLabels(form, { prefix: "dtx-field" });
 
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({

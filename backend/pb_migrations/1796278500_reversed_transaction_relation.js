@@ -26,7 +26,9 @@ migrate((app) => {
   // 1. Preserve existing text values before dropping the field
   const previousValues = new Map();
   const statusByRecordId = new Map();
+  const existingRecordIds = new Set();
   for (const rec of app.findAllRecords(txCol)) {
+    existingRecordIds.add(rec.id);
     const value = String(rec.getString("reversed_transaction") || "").trim();
     if (value) {
       previousValues.set(rec.id, value);
@@ -34,11 +36,34 @@ migrate((app) => {
     }
   }
 
-  // Fail fast on values that would still collide under the unique index
-  // predicate (same reversed_transaction on two non-cancelled rows) instead
-  // of silently corrupting data when the index is created.
+  // Abort before touching the schema if any stored value does not resolve
+  // to an existing record: silently dropping it would lose an audit
+  // reference. The operator can fix the data and retry the migration.
+  const dangling = [];
+  for (const [recordId, reversedId] of previousValues) {
+    if (!existingRecordIds.has(reversedId)) {
+      dangling.push(`record ${recordId} -> "${reversedId}"`);
+      app.logger().warn(
+        `Dangling reversed_transaction "${reversedId}" on dailyTransactions record ${recordId}: target record no longer exists`
+      );
+    }
+  }
+  if (dangling.length > 0) {
+    throw new Error(
+      "Cannot convert reversed_transaction to a relation: " +
+        dangling.length +
+        " dangling reference(s) do not resolve to an existing dailyTransactions record (" +
+        dangling.join(", ") +
+        "). Fix the data and retry the migration."
+    );
+  }
+
+  // Fail fast on resolved values that would still collide under the unique
+  // index predicate (same reversed_transaction on two non-cancelled rows)
+  // instead of failing index creation with a raw SQLite error.
   const activeByReversed = new Map();
   for (const [recordId, reversedId] of previousValues) {
+    if (!existingRecordIds.has(reversedId)) continue;
     if (statusByRecordId.get(recordId) === "ملغى") continue;
     if (!activeByReversed.has(reversedId)) activeByReversed.set(reversedId, []);
     activeByReversed.get(reversedId).push(recordId);
@@ -77,41 +102,26 @@ migrate((app) => {
   );
   app.save(txCol);
 
-  // 3. Write the preserved values back, skipping dangling targets (logged)
+  // 3. Write the preserved values back. Every target was verified above, and
+  // a failed write aborts the whole migration (all-or-nothing) instead of
+  // succeeding with the relation permanently lost.
   const updatedCol = app.findCollectionByNameOrId("dailyTransactions");
-  let skippedCount = 0;
   for (const [recordId, reversedId] of previousValues) {
     try {
-      app.findRecordById("dailyTransactions", reversedId);
-    } catch (_) {
-      skippedCount += 1;
-      app.logger().warn(
-        `Skipping dangling reversed_transaction "${reversedId}" on dailyTransactions record ${recordId}: target record no longer exists`
-      );
-      continue;
-    }
-    let rec = null;
-    try {
-      rec = app.findRecordById("dailyTransactions", recordId);
-    } catch (_) {
-      continue;
-    }
-    try {
+      const rec = app.findRecordById("dailyTransactions", recordId);
       rec.set("reversed_transaction", reversedId);
       saveRecordSkippingHooks(app, rec);
     } catch (err) {
+      const message = (err && err.message) || String(err);
       app.logger().warn(
         `Failed to write reversed_transaction "${reversedId}" back to dailyTransactions record ${recordId}`,
         "error",
-        (err && err.message) || String(err)
+        message
       );
-      continue;
+      throw new Error(
+        `Failed to write reversed_transaction "${reversedId}" back to dailyTransactions record ${recordId}: ${message}`
+      );
     }
-  }
-  if (skippedCount > 0) {
-    app.logger().warn(
-      `Skipped ${skippedCount} dangling reversed_transaction value(s) during backfill`
-    );
   }
 }, (app) => {
   const txCol = app.findCollectionByNameOrId("dailyTransactions");

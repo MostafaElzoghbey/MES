@@ -182,16 +182,26 @@ onRecordValidate((e) => {
   // Reject disabled accounts: always on new records; on existing records only
   // when the account actually changed, so old transactions pointing at a
   // since-disabled account can still be edited without touching the accounts.
-  // A missing `is_active` value counts as enabled.
+  // Approving a draft (مسودة -> معتمد) also counts as introducing its
+  // accounts, even though they did not change. A missing `is_active` value
+  // counts as enabled.
   const isDisabledAccount = (accountRec) => {
     const rawIsActive = accountRec.get("is_active");
     return rawIsActive !== null && rawIsActive !== undefined && !accountRec.getBool("is_active");
   };
   const originalRecord = record.isNew() ? null : record.original();
+  const approvingDraft =
+    Boolean(originalRecord) &&
+    normalizeText(originalRecord.getString("status")) === "مسودة" &&
+    status === "معتمد";
   const fromAccountChanged =
-    !originalRecord || normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
+    !originalRecord ||
+    approvingDraft ||
+    normalizeText(originalRecord.getString("from_account")) !== fromAccountId;
   const toAccountChanged =
-    !originalRecord || normalizeText(originalRecord.getString("to_account")) !== toAccountId;
+    !originalRecord ||
+    approvingDraft ||
+    normalizeText(originalRecord.getString("to_account")) !== toAccountId;
   // Reversal exemption: only a candidate that actually undoes its target —
   // accounts exactly swapped, and same item, unit, quantity and unit_price —
   // may use an account from the target's pair even when that account has

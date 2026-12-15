@@ -1026,7 +1026,7 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
   background: transparent;
   color: var(--color-text-secondary);
   font-weight: 700;
-  font-size: 0.78rem;
+  font-size: 0.85rem;
   transition: background-color var(--transition), color var(--transition);
 }
 

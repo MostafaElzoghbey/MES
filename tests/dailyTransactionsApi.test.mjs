@@ -471,9 +471,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(reversedField.collectionId, colJson.id);
   assert.ok(
     (colJson.indexes || []).some(
-      (idx) => String(idx).includes("idx_dtrx_reversed_unique") && String(idx).includes("UNIQUE")
+      (idx) =>
+        String(idx).includes("idx_dtrx_reversed_unique") &&
+        String(idx).includes("UNIQUE") &&
+        String(idx).includes("reversed_transaction") &&
+        String(idx).includes("WHERE reversed_transaction != ''")
     ),
-    "dailyTransactions should have a UNIQUE index named idx_dtrx_reversed_unique"
+    "dailyTransactions should have a UNIQUE partial index named idx_dtrx_reversed_unique on reversed_transaction"
   );
   assert.ok(
     (colJson.indexes || []).some(

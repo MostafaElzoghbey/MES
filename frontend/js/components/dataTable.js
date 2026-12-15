@@ -1,6 +1,7 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
+import { applyFieldLabels } from "../utils/formLabels.js";
 import {
   buildQuickEntryDefaults,
   coerceQuickEntryValue,
@@ -123,33 +124,6 @@ function writeStoredHiddenColumns(tableId, hiddenKeys) {
     localStorage.setItem(`${COLUMNS_STORAGE_PREFIX}${tableId}`, JSON.stringify([...hiddenKeys]));
   } catch (_) {
     // ignore storage errors
-  }
-}
-
-let fieldLabelSeq = 0;
-
-function applyFieldLabels(root) {
-  if (!root) return;
-  const prefix = `dt-field-${++fieldLabelSeq}-`;
-  let i = 0;
-  for (const field of root.querySelectorAll(".form-field, .qe-inline-field")) {
-    const label = field.querySelector("label.form-label, .form-label");
-    const matched = [...field.querySelectorAll("input:not([type='hidden']), select, textarea, [role='combobox'], .searchable-select__trigger, .multi-select__trigger")];
-    const controls = matched.filter((c) => !matched.some((o) => o !== c && o.contains(c)));
-    if (controls.length === 0) continue;
-    i += 1;
-    if (label && !label.id) label.id = `${prefix}label-${i}`;
-    controls.forEach((control, idx) => {
-      if (!control.id) control.id = idx === 0 ? `${prefix}control-${i}` : `${prefix}control-${i}-${idx + 1}`;
-      if (!label) return;
-      if (idx === 0) label.htmlFor = control.id;
-      control.setAttribute("aria-labelledby", label.id);
-      const inner = control.querySelector && control.querySelector("input:not([type='hidden'])");
-      if (inner && !inner.getAttribute("aria-label") && !inner.getAttribute("aria-labelledby")) {
-        if (!inner.id) inner.id = `${control.id}-input`;
-        inner.setAttribute("aria-labelledby", label.id);
-      }
-    });
   }
 }
 
@@ -291,6 +265,7 @@ export function createDataTable(config) {
 
   function onExternalPopoverClose() {
     closeFilterPopover({ restoreFocus: false });
+    closeColumnsPopover({ restoreFocus: false });
   }
 
   if (typeof window !== "undefined") {
@@ -619,12 +594,23 @@ export function createDataTable(config) {
         left = rect.right - menuW;
       }
       left = Math.max(12, Math.min(left, window.innerWidth - menuW - 12));
-      let top = rect.bottom + 6;
-      if (top + menuH > window.innerHeight - 12 && rect.top - menuH - 6 >= 12) {
+      const spaceBelow = window.innerHeight - (rect.bottom + 6) - 12;
+      const spaceAbove = rect.top - 6 - 12;
+      let top;
+      if (menuH <= spaceBelow) {
+        top = rect.bottom + 6;
+        popover.style.maxHeight = `${Math.max(0, spaceBelow)}px`;
+      } else if (menuH <= spaceAbove) {
         top = rect.top - menuH - 6;
+        popover.style.maxHeight = `${Math.max(0, spaceAbove)}px`;
+      } else if (spaceBelow >= spaceAbove) {
+        top = rect.bottom + 6;
+        popover.style.maxHeight = `${Math.max(0, spaceBelow)}px`;
       } else {
-        top = Math.max(12, Math.min(top, window.innerHeight - menuH - 12));
+        popover.style.maxHeight = `${Math.max(0, spaceAbove)}px`;
+        top = rect.top - Math.min(menuH, Math.max(0, spaceAbove)) - 6;
       }
+      top = Math.max(12, Math.min(top, Math.max(12, window.innerHeight - 12)));
       popover.style.left = `${Math.round(left)}px`;
       popover.style.top = `${Math.round(top)}px`;
       popover.style.minWidth = `${Math.round(Math.min(Math.max(180, rect.width), Math.max(0, window.innerWidth - 24)))}px`;
@@ -920,7 +906,7 @@ export function createDataTable(config) {
       ...fieldInputs,
     ]);
 
-    applyFieldLabels(form);
+    applyFieldLabels(form, { prefix: "dt-field", fieldSelector: ".form-field, .qe-inline-field" });
 
     saveBtn.addEventListener("click", () => form.requestSubmit());
 
@@ -1951,7 +1937,7 @@ export function createDataTable(config) {
       errorEl,
     ]);
 
-    applyFieldLabels(bar);
+    applyFieldLabels(bar, { prefix: "dt-field", fieldSelector: ".form-field, .qe-inline-field" });
 
     quickEntrySlot.appendChild(bar);
 
@@ -2380,7 +2366,9 @@ export function createDataTable(config) {
       if (typeof col.help === "string" && col.help.trim()) {
         const headerLabelEl = sortTrigger.tagName === "SPAN" ? sortTrigger : sortTrigger.querySelector("span");
         if (headerLabelEl) {
-          setTooltip(headerLabelEl, col.help);
+          const tooltipTargetEl = sortTrigger.tagName === "BUTTON" ? sortTrigger : headerLabelEl;
+          setTooltip(tooltipTargetEl, col.help);
+          if (tooltipTargetEl.tagName !== "BUTTON") tooltipTargetEl.tabIndex = 0;
           const helpId = `dt-col-help-${id}-${col.key}`;
           helpEl = el("span", {
             id: helpId,
@@ -2388,7 +2376,6 @@ export function createDataTable(config) {
             text: col.help,
           });
           headerLabelEl.setAttribute("aria-describedby", helpId);
-          headerLabelEl.setAttribute("title", col.help);
         }
       }
 
