@@ -797,6 +797,36 @@ test("validateDailyTransactionPayload revalidates type, item, sets, and invoice 
     /معطّل/
   );
 
+  // Editing a draft (staying a draft) to a disabled account is rejected
+  // before save, mirroring the server's changed-account condition...
+  const whDisabledCtx = ctx({
+    accounts: [
+      { id: "acc_sup", account_set: "s_sup", is_active: true },
+      { id: "acc_wh", name: "مخزن معطل", account_set: "s_wh", is_active: false },
+    ],
+  });
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, status: "مسودة", to_account: "acc_wh" },
+      SAMPLE_RELATIONS,
+      "tx_draft",
+      { ...draftExisting, to_account: "acc_sup" },
+      whDisabledCtx
+    ),
+    /معطّل/
+  );
+  // ...while the same disabled account left unchanged on a draft edit passes
+  assert.equal(
+    validateDailyTransactionPayload(
+      { ...base, status: "مسودة", notes: "تعديل ملاحظة فقط" },
+      SAMPLE_RELATIONS,
+      "tx_draft",
+      draftExisting,
+      whDisabledCtx
+    ),
+    null
+  );
+
   // A new line must share the existing invoice header (date/type/accounts);
   // each variant below mismatches exactly one header field
   const canonicalFor = (over = {}) => ({

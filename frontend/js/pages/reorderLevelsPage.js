@@ -46,22 +46,16 @@ export function createReorderLevelsPage(container) {
   const unitFilterOptions = [];
   const unitSelectOptions = [];
 
-  function resolveWarehouseAccounts(accounts, accountSets, records = []) {
+  function resolveWarehouseAccounts(accounts, accountSets) {
     // Any stock-holding location (warehouse, sales outlet, vehicle) can
     // carry reorder levels — classified by the stable flag, not the name.
-    // Accounts already referenced as a rule's warehouse/source stay
-    // listed even if their set is currently unflagged, so editing an
-    // unrelated field never silently drops the saved funding location;
-    // the server likewise only revalidates eligibility on change.
-    const preservedIds = new Set();
-    for (const rec of records || []) {
-      if (rec?.warehouse) preservedIds.add(rec.warehouse);
-      if (rec?.source_warehouse) preservedIds.add(rec.source_warehouse);
-    }
+    // (Accounts referenced by existing rules but currently unflagged are
+    // preserved only inside that rule's edit form — see
+    // openReorderFormModal — never offered as new configurations.)
     const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
     return (accounts || []).filter((a) => {
       const accSet = setById.get(a.account_set) || a.expand?.account_set || null;
-      return isStockHoldingAccountSet(accSet) || preservedIds.has(a.id);
+      return isStockHoldingAccountSet(accSet);
     });
   }
 
@@ -170,7 +164,7 @@ export function createReorderLevelsPage(container) {
       state.records = records;
       state.allAccounts = accounts;
       state.accountSets = accountSets;
-      state.warehouseAccounts = resolveWarehouseAccounts(accounts, accountSets, records);
+      state.warehouseAccounts = resolveWarehouseAccounts(accounts, accountSets);
       state.items = items;
       state.units = units;
       state.itemUnitsRelations = relations;
@@ -408,13 +402,28 @@ export function createReorderLevelsPage(container) {
     const duplicateInfo = isDuplicate ? buildDuplicateDraft(duplicateFrom, reorderColumns) : null;
     const initialData = isEdit ? existingRecord : isDuplicate ? duplicateInfo.draft : null;
 
+    // Edit form only: keep this rule's saved warehouse/source selectable
+    // even if their set is currently unflagged, so an unrelated edit
+    // cannot silently drop them (the server only revalidates eligibility
+    // when those values change). New/duplicate forms offer flagged
+    // stock-holding locations only, matching the server rule.
+    const formWarehouseAccounts = [...state.warehouseAccounts];
+    if (isEdit) {
+      for (const savedId of [existingRecord.warehouse, existingRecord.source_warehouse]) {
+        if (savedId && !formWarehouseAccounts.some((w) => w.id === savedId)) {
+          const savedAcc = state.allAccounts.find((a) => a.id === savedId);
+          if (savedAcc) formWarehouseAccounts.push(savedAcc);
+        }
+      }
+    }
+
     let submitting = false;
     let keepOpenAfterSave = false;
     let unitTouchedManually = Boolean(initialData?.unit);
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
     const noWarehousesWarning =
-      state.warehouseAccounts.length === 0
+      formWarehouseAccounts.length === 0
         ? el("div", {
             className: "bulk-info-banner",
             text: "لا توجد حسابات مسجلة تحت فئة تحمل مخزوناً (مخزن/منفذ بيع/سيارة) في دليل الحسابات بعد. أضف حساباً مناسباً من شاشة دليل الحسابات أولاً.",
@@ -427,7 +436,7 @@ export function createReorderLevelsPage(container) {
         })
       : null;
 
-    const availableWarehouses = state.warehouseAccounts.filter(
+    const availableWarehouses = formWarehouseAccounts.filter(
       (w) => w.is_active !== false || w.id === initialData?.warehouse
     );
     const warehouseSelect = el(
@@ -548,7 +557,7 @@ export function createReorderLevelsPage(container) {
 
     function populateSourceWarehouses(selectedWarehouseId, selectedSourceId = "") {
       const currentVal = selectedSourceId || sourceWarehouseSelect.value;
-      const options = state.warehouseAccounts.filter(
+      const options = formWarehouseAccounts.filter(
         (w) =>
           w.id !== selectedWarehouseId &&
           (w.is_active !== false || w.id === currentVal)

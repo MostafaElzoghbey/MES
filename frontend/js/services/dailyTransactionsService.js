@@ -1076,13 +1076,22 @@ export function validateDailyTransactionPayload(
       return `نوع العملية "${transactionType}" غير مهيأ بعد: لم تُحدَّد فئات الحسابات المسموحة لجميع الجهات؛ أكمل إعداد النوع أولاً.`;
     }
 
-    // Disabled accounts block new postings and draft approvals (exact
-    // reversal mirrors exempt), mirroring the server rule.
-    if (introducesPosting && !isExactMirror) {
-      if (fromAccObj && fromAccObj.is_active === false) {
+    // Disabled accounts block when a posting is introduced (new record
+    // or draft approval) and when an existing draft's account is changed
+    // to a disabled one — the same changed-account condition the server
+    // uses — while an unchanged account on a draft stays editable. Exact
+    // reversal mirrors are exempt.
+    const fromAccountChanged =
+      introducesPosting ||
+      Boolean(editingId && existingRecord && normalizeText(existingRecord.from_account) !== fromAccount);
+    const toAccountChanged =
+      introducesPosting ||
+      Boolean(editingId && existingRecord && normalizeText(existingRecord.to_account) !== toAccount);
+    if (!isExactMirror) {
+      if (fromAccountChanged && fromAccObj && fromAccObj.is_active === false) {
         return `حساب المصدر "${fromAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
       }
-      if (toAccObj && toAccObj.is_active === false) {
+      if (toAccountChanged && toAccObj && toAccObj.is_active === false) {
         return `حساب الوجهة "${toAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
       }
     }

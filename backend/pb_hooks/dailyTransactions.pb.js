@@ -540,26 +540,31 @@ onRecordValidate((e) => {
   // exist; notes-only edits and all-draft groups stay editable, and a
   // uniform change goes through bulk edit. Cancelling is exempt.
   if (hasStatusField && status !== "ملغى") {
-    const allMembers = $app
-      .findRecordsByFilter(
-        "dailyTransactions",
-        "transaction_number = {:num}",
-        "created,id",
-        500,
-        0,
-        { num: transactionNumber }
-      )
-      .filter((r) => r.id !== record.id);
-    if (
-      record.isNew() &&
-      allMembers.length > 0 &&
-      allMembers.every((r) => normalizeText(r.getString("status")) === "ملغى")
-    ) {
+    // Separate existence queries (limit 1) for closure/approved-sibling
+    // checks and a live-only query for the canonical line: filtering
+    // cancelled rows out of one capped result set could hide every live
+    // sibling of a very large invoice and bypass these rules.
+    const anyMember = $app.findRecordsByFilter(
+      "dailyTransactions",
+      "transaction_number = {:num} && id != {:self}",
+      "",
+      1,
+      0,
+      { num: transactionNumber, self: record.id }
+    );
+    const groupMembers = $app.findRecordsByFilter(
+      "dailyTransactions",
+      "transaction_number = {:num} && status != 'ملغى' && id != {:self}",
+      "created,id",
+      500,
+      0,
+      { num: transactionNumber, self: record.id }
+    );
+    if (record.isNew() && anyMember.length > 0 && groupMembers.length === 0) {
       throw new BadRequestError(
         "لا يمكن إنشاء بند جديد برقم عملية يخص فاتورة ملغاة بالكامل ومغلقة؛ استخدم رقم عملية جديداً."
       );
     }
-    const groupMembers = allMembers.filter((r) => normalizeText(r.getString("status")) !== "ملغى");
     if (groupMembers.length > 0) {
       const createdKey = (created, id) =>
         `${normalizeText(created) || "9999-12-31T23:59:59.000Z"}|${normalizeText(id)}`;
@@ -581,10 +586,17 @@ onRecordValidate((e) => {
             normalizeText(origTx.getString("from_account")) !== fromAccountId ||
             normalizeText(origTx.getString("to_account")) !== toAccountId)
         );
-        if (
+        const hasApprovedSibling =
           headerChanged &&
-          groupMembers.some((r) => normalizeText(r.getString("status")) === "معتمد")
-        ) {
+          $app.findRecordsByFilter(
+            "dailyTransactions",
+            "transaction_number = {:num} && status = 'معتمد' && id != {:self}",
+            "",
+            1,
+            0,
+            { num: transactionNumber, self: record.id }
+          ).length > 0;
+        if (hasApprovedSibling) {
           throw new BadRequestError(
             "لا يمكن تغيير ترويسة الفاتورة من بندها الأقدم وحده بينما توجد بنود معتمدة في نفس الفاتورة؛ غيّر الترويسة عبر التعديل الجماعي لكل بنود الفاتورة."
           );

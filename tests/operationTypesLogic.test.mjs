@@ -136,10 +136,12 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
   );
 
   // An unchanged disabled default account does not trap unrelated edits
+  // (the notes change below is the unrelated edit being performed)
   assert.equal(
     validateOperationTypePayload(
       {
         name: "قديم",
+        notes: "ملاحظة معدّلة لا علاقة لها بالحساب الافتراضي",
         allowed_from_sets: ["set_wh"],
         allowed_to_sets: ["set_wh"],
         default_from_account: "acc_inactive",
