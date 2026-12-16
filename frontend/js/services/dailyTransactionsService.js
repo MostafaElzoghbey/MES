@@ -792,10 +792,13 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
 
 /**
  * مطابقة صف ورقة Excel بسجل موجود عند الاستيراد بوضع «تحديث الموجود»:
- * الورقة لا تحمل معرّف السجل، ورقم العملية وحده غير كافٍ لأنه يتكرر
- * عبر بنود الفاتورة الواحدة، لذا تُطابَق المفاتيح المركّبة معاً:
- * رقم العملية + التاريخ + النوع + الحسابان + الصنف + الوحدة + الكمية
- * (الحسابات والصنف والوحدة تصل كمعرّفات بعد تحويل أسمائها عند الربط).
+ * أولاً بالمعرّف الثابت للسجل إن حمله الصف (التصدير يتضمن عمود المعرف)،
+ * فتعديل الحقول القابلة للتغيير (الكمية/التاريخ/الملاحظات/السعر) لا يكسر
+ * المطابقة فيُبلَغ الصف كتعديل مرفوض على سجل مقفل بدل إنشائه مكرراً.
+ * للأوراق بلا معرف: مفتاح مركّب احتياطي يستثني الحقول القابلة للتغيير
+ * عمداً (الكمية والسعر والملاحظات والحالة) — رقم العملية + التاريخ +
+ * النوع + الحسابان + الصنف + الوحدة (الحسابات والصنف والوحدة تصل
+ * كمعرّفات بعد تحويل أسمائها عند الربط).
  * صفوف «قيد الإنشاء» في نفس الاستيراد (معرّفات __pending_) لا تُطابَق.
  * تُعاد كل المطابقات: أكثر من واحدة تعني صفاً غامضاً يجب ألا يُكتَب
  * (انظر فحص الغموض في صفحة الاستيراد).
@@ -803,16 +806,18 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
 export function findMatchingTransactionRecords(record, records = []) {
   if (!record || !Array.isArray(records)) return [];
 
+  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
+
+  const sheetId = normalizeText(record.id);
+  if (sheetId && !sheetId.startsWith("__pending_")) {
+    return records.filter((r) => r && normalizeText(r.id) === sheetId);
+  }
+
   const transactionNumber = normalizeText(toWesternDigits(record.transaction_number));
   if (!transactionNumber) return [];
 
   const recordDate = toIsoDateString(record.transaction_date);
   if (!recordDate) return [];
-
-  const quantity = parseTransactionNumberValue(record.quantity);
-  if (Number.isNaN(quantity)) return [];
-
-  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
 
   return records.filter(
     (r) =>
@@ -824,8 +829,7 @@ export function findMatchingTransactionRecords(record, records = []) {
       sameText(r.from_account, record.from_account) &&
       sameText(r.to_account, record.to_account) &&
       sameText(r.item, record.item) &&
-      sameText(r.unit, record.unit) &&
-      roundMetric(Number(r.quantity)) === roundMetric(quantity)
+      sameText(r.unit, record.unit)
   );
 }
 

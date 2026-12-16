@@ -522,6 +522,23 @@ export function createDailyTransactionsPage(container) {
       searchable: true,
       detailFullWidth: true,
     },
+    {
+      // Stable record identity for Excel round-trips: exported so update
+      // mode matches the intended row even when mutable fields were edited
+      key: "id",
+      label: "المعرّف",
+      type: "text",
+      required: false,
+      hideInTable: true,
+      hideInCard: true,
+      hideInQuickEntry: true,
+      hideByDefault: true,
+      detailVisible: false,
+      aliases: ["المعرّف", "معرف السجل", "id", "record_id"],
+      sortable: false,
+      filterable: false,
+      searchable: false,
+    },
     // Second-to-last column (hidden by default): نوع العملية
     {
       key: "transaction_type",

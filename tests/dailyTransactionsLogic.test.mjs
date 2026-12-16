@@ -398,6 +398,66 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     null
   );
 
+  // Client validation no longer hard-blocks on stock availability (the
+  // server replays the dated ledger with the frozen factor): a draft whose
+  // relation factor was edited after entry (4 frozen vs 5 current) passes
+  // client validation and the server makes the final decision at save
+  const draftSaleExisting = {
+    id: "tx_draft_sale",
+    status: "مسودة",
+    item: "itm_milk",
+    unit: "unit_qist",
+    conversion_factor: 4,
+    price_list: "سعر جملة",
+    unit_price: 1250,
+  };
+  const draftSalePayload = { ...salePayload, unit: "unit_qist", quantity: 10 };
+  const relationsFactorEdited = SAMPLE_RELATIONS.map((r) =>
+    r.unit === "unit_qist" ? { ...r, conversion_factor: 5 } : r
+  );
+  assert.equal(
+    validateDailyTransactionPayload(draftSalePayload, relationsFactorEdited, "tx_draft_sale", draftSaleExisting, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 45 }],
+    }),
+    null
+  );
+
+  // ...and keeps its frozen indicative price even after the relation price
+  // was cleared, as long as the price list itself is unchanged
+  const relationsPriceCleared = SAMPLE_RELATIONS.map((r) =>
+    r.unit === "unit_qist" ? { ...r, wholesale_price: 0 } : r
+  );
+  assert.equal(
+    validateDailyTransactionPayload(draftSalePayload, relationsPriceCleared, "tx_draft_sale", draftSaleExisting, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
+    }),
+    null
+  );
+  // Switching to another (missing) indicative list is not exempt
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...draftSalePayload, price_list: "سعر قطاعي" },
+      relationsPriceCleared,
+      "tx_draft_sale",
+      draftSaleExisting,
+      {
+        accounts: saleAccounts,
+        accountSets: SAMPLE_SETS,
+        operationTypes: SAMPLE_OPERATION_TYPES,
+        records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
+      }
+    ),
+    /غير متاح/
+  );
+});
+
+test("isUnchangedLockedTransactionRecord detects unchanged locked Excel rows", () => {
   // Excel round-trip: unchanged locked (approved/cancelled) rows are
   // detected so the importer can skip them instead of rejecting them
   const lockedExisting = {
@@ -462,86 +522,60 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     true
   );
 
-  // Excel update-mode matching: composite key (number + date + type +
-  // accounts + item + unit + quantity); number alone is not enough
-  const sheetRow = { ...lockedExisting, transaction_date: "10/12/2026", unit_price: "" };
-  assert.equal(findMatchingTransactionRecord(sheetRow, [lockedExisting]), lockedExisting);
-  assert.equal(findMatchingTransactionRecord({ ...sheetRow, quantity: 11 }, [lockedExisting]), null);
-  assert.equal(findMatchingTransactionRecord({ ...sheetRow, transaction_date: "11/12/2026" }, [lockedExisting]), null);
-  assert.equal(findMatchingTransactionRecord({ ...sheetRow, transaction_number: "" }, [lockedExisting]), null);
-  assert.equal(
-    findMatchingTransactionRecord(sheetRow, [{ ...lockedExisting, id: "__pending_3" }]),
-    null
-  );
-  // Ambiguous composite key: two stored records match, so the importer
-  // must report the row instead of writing to an arbitrary one of them
-  const ambiguousRecords = [lockedExisting, { ...lockedExisting, id: "t_locked_2" }];
-  assert.equal(findMatchingTransactionRecords(sheetRow, ambiguousRecords).length, 2);
-
   // Manual-price comparison requires finite parsed values: a saved price
   // of 0 is valid and matches 0, but blank/non-numeric sheet values do not
   const zeroManualExisting = { ...lockedExisting, price_list: "يدوي", unit_price: 0 };
   assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: 0 }, zeroManualExisting), true);
   assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: "" }, zeroManualExisting), false);
   assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: "abc" }, zeroManualExisting), false);
+});
 
-  // Client validation no longer hard-blocks on stock availability (the
-  // server replays the dated ledger with the frozen factor): a draft whose
-  // relation factor was edited after entry (4 frozen vs 5 current) passes
-  // client validation and the server makes the final decision at save
-  const draftSaleExisting = {
-    id: "tx_draft_sale",
-    status: "مسودة",
+test("findMatchingTransactionRecords matches Excel rows by stable id or composite key", () => {
+  const lockedExisting = {
+    id: "t_locked",
+    status: "معتمد",
+    transaction_date: "2026-12-10",
+    transaction_number: "OP-20261210-001",
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
     item: "itm_milk",
     unit: "unit_qist",
-    conversion_factor: 4,
-    price_list: "سعر جملة",
-    unit_price: 1250,
+    quantity: 10,
+    price_list: "سعر شراء",
+    unit_price: 1100,
+    notes: "ملاحظة محفوظة",
+    cancel_reason: "",
+    reversed_transaction: "",
   };
-  const draftSalePayload = { ...salePayload, unit: "unit_qist", quantity: 10 };
-  const relationsFactorEdited = SAMPLE_RELATIONS.map((r) =>
-    r.unit === "unit_qist" ? { ...r, conversion_factor: 5 } : r
-  );
-  assert.equal(
-    validateDailyTransactionPayload(draftSalePayload, relationsFactorEdited, "tx_draft_sale", draftSaleExisting, {
-      accounts: saleAccounts,
-      accountSets: SAMPLE_SETS,
-      operationTypes: SAMPLE_OPERATION_TYPES,
-      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 45 }],
-    }),
-    null
-  );
 
-  // ...and keeps its frozen indicative price even after the relation price
-  // was cleared, as long as the price list itself is unchanged
-  const relationsPriceCleared = SAMPLE_RELATIONS.map((r) =>
-    r.unit === "unit_qist" ? { ...r, wholesale_price: 0 } : r
-  );
+  // Excel update-mode matching: the stable record id wins when the sheet
+  // carries it, so edits to mutable fields (quantity/date) still match the
+  // intended row and are rejected as locked edits instead of duplicated
+  const sheetRow = { ...lockedExisting, transaction_date: "10/12/2026", unit_price: "" };
+  assert.equal(findMatchingTransactionRecord(sheetRow, [lockedExisting]), lockedExisting);
   assert.equal(
-    validateDailyTransactionPayload(draftSalePayload, relationsPriceCleared, "tx_draft_sale", draftSaleExisting, {
-      accounts: saleAccounts,
-      accountSets: SAMPLE_SETS,
-      operationTypes: SAMPLE_OPERATION_TYPES,
-      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
-    }),
+    findMatchingTransactionRecord({ ...sheetRow, quantity: 99, transaction_date: "11/12/2026" }, [lockedExisting]),
+    lockedExisting
+  );
+  assert.equal(findMatchingTransactionRecord({ ...sheetRow, id: "t_unknown" }, [lockedExisting]), null);
+
+  // Without an id, the fallback composite key excludes mutable fields
+  // (quantity/price/notes/status); number alone is still not enough
+  const sheetRowNoId = { ...sheetRow };
+  delete sheetRowNoId.id;
+  assert.equal(findMatchingTransactionRecord(sheetRowNoId, [lockedExisting]), lockedExisting);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRowNoId, quantity: 11 }, [lockedExisting]), lockedExisting);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRowNoId, transaction_date: "11/12/2026" }, [lockedExisting]), null);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRowNoId, transaction_number: "" }, [lockedExisting]), null);
+  assert.equal(
+    findMatchingTransactionRecord(sheetRowNoId, [{ ...lockedExisting, id: "__pending_3" }]),
     null
   );
-  // Switching to another (missing) indicative list is not exempt
-  assert.match(
-    validateDailyTransactionPayload(
-      { ...draftSalePayload, price_list: "سعر قطاعي" },
-      relationsPriceCleared,
-      "tx_draft_sale",
-      draftSaleExisting,
-      {
-        accounts: saleAccounts,
-        accountSets: SAMPLE_SETS,
-        operationTypes: SAMPLE_OPERATION_TYPES,
-        records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
-      }
-    ),
-    /غير متاح/
-  );
+  // Ambiguous composite key: two stored records match, so the importer
+  // must report the row instead of writing to an arbitrary one of them
+  const ambiguousRecords = [lockedExisting, { ...lockedExisting, id: "t_locked_2" }];
+  assert.equal(findMatchingTransactionRecords(sheetRowNoId, ambiguousRecords).length, 2);
 });
 
 test("createReversal rejects a future-dated reversal before any network call", async () => {
