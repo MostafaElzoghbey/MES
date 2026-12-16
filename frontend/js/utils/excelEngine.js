@@ -671,6 +671,8 @@ const TRUTHY_TOKENS = new Set([
 const FALSY_TOKENS = new Set([
   "0", "false", "no", "n", "off", "inactive", "disabled", "✗", "✘",
   "لا", "خطا", "خطأ", "غير نشط", "غير نشطه", "غير نشطة", "معطل", "معطله", "معطلة", "موقوف", "غير مفعل",
+  // Export label of accountsSets.is_stock_holding = false (normalized form)
+  "لا يحمل مخزونا",
 ]);
 
 export function coerceImportedValue(raw, col) {

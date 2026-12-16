@@ -159,22 +159,38 @@ onRecordValidate((e) => {
   // Authoritative automatic `current_stock` calculation from approved `dailyTransactions`
   // (manual edits to `current_stock` are never accepted once the ledger collection exists)
   let resolvedCurrentStock = currentStock;
+  // Only the collection lookup is tolerated to fail (the ledger collection
+  // may not exist yet during seed migrations); ledger query errors below
+  // must propagate instead of silently keeping the client-supplied stock.
+  let txCol = null;
   try {
-    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
-    if (txCol && txCol.fields.getByName("status")) {
-      const approvedTxs = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-        "",
-        5000,
-        0,
-        { wh: warehouseId, itm: itemId }
-      );
+    txCol = $app.findCollectionByNameOrId("dailyTransactions");
+  } catch (_) {
+    txCol = null;
+  }
+  if (txCol && txCol.fields.getByName("status")) {
+      // Page through the full approved ledger: a single capped fetch
+      // would silently drop movements beyond the cap and misstate stock.
       let baseNet = 0;
-      for (const tx of approvedTxs) {
-        const qty = Number(tx.get("total_quantity")) || 0;
-        if (tx.getString("to_account") === warehouseId) baseNet += qty;
-        if (tx.getString("from_account") === warehouseId) baseNet -= qty;
+      const pageSize = 1000;
+      let offset = 0;
+      while (true) {
+        const batch = $app.findRecordsByFilter(
+          "dailyTransactions",
+          "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+          "transaction_date,id",
+          pageSize,
+          offset,
+          { wh: warehouseId, itm: itemId }
+        );
+        if (!batch || batch.length === 0) break;
+        for (const tx of batch) {
+          const qty = Number(tx.get("total_quantity")) || 0;
+          if (tx.getString("to_account") === warehouseId) baseNet += qty;
+          if (tx.getString("from_account") === warehouseId) baseNet -= qty;
+        }
+        if (batch.length < pageSize) break;
+        offset += batch.length;
       }
       let factor = 1;
       const rels = $app.findRecordsByFilter(
@@ -189,9 +205,6 @@ onRecordValidate((e) => {
         factor = Number(rels[0].get("conversion_factor"));
       }
       resolvedCurrentStock = Math.round((baseNet / factor) * 1e6) / 1e6;
-    }
-  } catch (_) {
-    // ignore if dailyTransactions not yet created during initial seed migrations
   }
 
   record.set("warehouse", warehouseId);

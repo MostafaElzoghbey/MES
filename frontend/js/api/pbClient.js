@@ -183,10 +183,11 @@ export class PocketBaseClient {
     });
   }
 
-  async update(collection, id, body) {
+  async update(collection, id, body, options = {}) {
     return this.request(`/api/collections/${encodeURIComponent(collection)}/records/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
+      headers: options.headers,
     });
   }
 

@@ -105,6 +105,23 @@ export function createAccountsSetsPage(container) {
         { value: false, label: "المعطلة فقط" },
       ],
     },
+    {
+      key: "is_stock_holding",
+      label: "يحمل مخزوناً",
+      type: "boolean",
+      defaultValue: false,
+      aliases: ["يحمل مخزونًا", "يحمل مخزوناً", "مخزنية", "stock_holding", "is_stock_holding"],
+      hideInTable: true,
+      hideInCard: true,
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      exportLabels: ["يحمل مخزوناً", "لا يحمل مخزوناً"],
+      filterOptions: [
+        { value: true, label: "يحمل مخزوناً فقط" },
+        { value: false, label: "لا يحمل مخزوناً فقط" },
+      ],
+    },
   ];
 
   function openAccountSetFormModal(existingAccountSet = null, { duplicateFrom = null } = {}) {
@@ -151,6 +168,11 @@ export function createAccountsSetsPage(container) {
     });
     notesInput.value = initialData?.notes || "";
 
+    const stockHoldingInput = el("input", {
+      type: "checkbox",
+      checked: Boolean(initialData?.is_stock_holding),
+    });
+
     const submitLabel = isEdit
       ? "حفظ التعديلات"
       : isDuplicate
@@ -192,6 +214,7 @@ export function createAccountsSetsPage(container) {
         const payload = {
           name: nameInput.value,
           is_active: isEdit ? Boolean(existingAccountSet.is_active) : true,
+          is_stock_holding: Boolean(stockHoldingInput.checked),
           notes: notesInput.value,
         };
 
@@ -259,6 +282,12 @@ export function createAccountsSetsPage(container) {
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات" }),
         notesInput,
+      ]),
+      el("div", { className: "form-field form-field--full" }, [
+        el("label", { className: "op-sets-checklist__item" }, [
+          stockHoldingInput,
+          el("span", { text: "فئة تحمل مخزوناً (تخضع لفحص توافر الرصيد عند الصرف)" }),
+        ]),
       ]),
     ]);
 
@@ -463,6 +492,12 @@ export function createAccountsSetsPage(container) {
           type: "boolean",
           checkboxLabel: "الفئة نشطة ومتاحة للاستخدام في الحسابات والقيود",
         },
+        {
+          key: "is_stock_holding",
+          label: "يحمل مخزوناً",
+          type: "boolean",
+          checkboxLabel: "الفئة تحمل مخزوناً (تخضع لفحص توافر الرصيد عند الصرف)",
+        },
       ],
       validate: (patch, selectedRows) => {
         if (selectedRows.length === 1) {
@@ -482,6 +517,8 @@ export function createAccountsSetsPage(container) {
             await accountsSetsService.update(accountSet.id, {
               name: "name" in patch ? patch.name : accountSet.name,
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(accountSet.is_active),
+              is_stock_holding:
+                "is_stock_holding" in patch ? Boolean(patch.is_stock_holding) : Boolean(accountSet.is_stock_holding),
               notes: "notes" in patch ? patch.notes : (accountSet.notes || ""),
             });
             updated++;
@@ -542,6 +579,7 @@ export function createAccountsSetsPage(container) {
       fields: [
         { key: "name", label: "اسم فئة الحساب", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: الأصول" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
+        { key: "is_stock_holding", label: "يحمل مخزوناً", type: "boolean", defaultValue: false },
       ],
       validate: (record, allRows) => validateAccountSetPayload(record, allRows, null),
       onCreateRow: (record) => accountsSetsService.create(record),

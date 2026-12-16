@@ -712,12 +712,139 @@ export function computeWarehouseStockBalances({
   });
 }
 
+/**
+ * وصف "صف مقفل غير متغيّر" عند إعادة استيراد Excel: سجل معتمد أو ملغى
+ * جاءت قيم صفه في الورقة مطابقة لقيمه المحفوظة، فيُتجاوز (لا فحص ولا حفظ)
+ * بدل رفضه كمحاولة تعديل. الصفوف المتغيرة تبقى مرفوضة. سعر الوحدة لقوائم
+ * الأسعار الاسترشادية مشتق آلياً وقد يكون فارغاً في الورقة فيُسمح بفراغه،
+ * لكن أي سعر مُدخَل في الصف يُقارن بالمحفوظ؛ والسعر اليدوي وحقل سبب
+ * الإلغاء يُقارنان حرفياً. أما الارتباط العكسي
+ * فغير موجود كعمود في الورقة أصلاً: غياب الخاصية من سجل الورقة يعني
+ * «غير مُدخَل» فيُتجاهل، بينما وجودها (حتى فارغاً) يُقارن حرفياً.
+ */
+export function isUnchangedLockedTransactionRecord(record, existingRecord) {
+  if (!record || !existingRecord) return false;
+  const lockedStatus = normalizeText(existingRecord.status);
+  if (lockedStatus !== "معتمد" && lockedStatus !== "ملغى") return false;
+
+  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
+  const recordDate = toIsoDateString(record.transaction_date);
+  const existingDate = toIsoDateString(existingRecord.transaction_date);
+  if (!recordDate || recordDate !== existingDate) return false;
+
+  if (
+    !sameText(toWesternDigits(record.transaction_number), toWesternDigits(existingRecord.transaction_number)) ||
+    !sameText(record.transaction_type, existingRecord.transaction_type) ||
+    !sameText(record.from_account, existingRecord.from_account) ||
+    !sameText(record.to_account, existingRecord.to_account) ||
+    !sameText(record.item, existingRecord.item) ||
+    !sameText(record.unit, existingRecord.unit) ||
+    !sameText(record.price_list, existingRecord.price_list) ||
+    !sameText(record.status, existingRecord.status) ||
+    !sameText(record.notes, existingRecord.notes) ||
+    !sameText(record.cancel_reason, existingRecord.cancel_reason)
+  ) {
+    return false;
+  }
+
+  // The sheet has no reversed_transaction column: an absent property means
+  // "not provided" (ignore it — the skip path makes no API call, so nothing
+  // can be cleared), while a present-but-different value means the row changed.
+  if (
+    Object.prototype.hasOwnProperty.call(record, "reversed_transaction") &&
+    !sameText(record.reversed_transaction, existingRecord.reversed_transaction)
+  ) {
+    return false;
+  }
+
+  if (roundMetric(parseTransactionNumberValue(record.quantity)) !== roundMetric(parseTransactionNumberValue(existingRecord.quantity))) {
+    return false;
+  }
+
+  if (normalizeText(record.price_list || existingRecord.price_list) === "يدوي") {
+    // Both prices must parse to finite numbers before comparing: a blank or
+    // non-numeric sheet value is not the same as a saved price of 0
+    // (roundMetric alone would map NaN to 0 and falsely match).
+    const recordPrice = parseTransactionNumberValue(record.unit_price);
+    const existingPrice = parseTransactionNumberValue(existingRecord.unit_price);
+    if (!Number.isFinite(recordPrice) || !Number.isFinite(existingPrice)) {
+      return false;
+    }
+    if (roundMetric(recordPrice) !== roundMetric(existingPrice)) {
+      return false;
+    }
+  } else if (normalizeText(record.unit_price) !== "") {
+    // Indicative lists: the sheet may leave the derived price blank, but a
+    // supplied price is exported data — if it differs from the saved one
+    // the row changed and must be rejected, not silently skipped.
+    const recordPrice = parseTransactionNumberValue(record.unit_price);
+    const existingPrice = parseTransactionNumberValue(existingRecord.unit_price);
+    if (!Number.isFinite(recordPrice) || !Number.isFinite(existingPrice)) {
+      return false;
+    }
+    if (roundMetric(recordPrice) !== roundMetric(existingPrice)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * مطابقة صف ورقة Excel بسجل موجود عند الاستيراد بوضع «تحديث الموجود»:
+ * أولاً بالمعرّف الثابت للسجل إن حمله الصف (التصدير يتضمن عمود المعرف)،
+ * فتعديل الحقول القابلة للتغيير (الكمية/التاريخ/الملاحظات/السعر) لا يكسر
+ * المطابقة فيُبلَغ الصف كتعديل مرفوض على سجل مقفل بدل إنشائه مكرراً.
+ * المعرف المُدخَل حاسم: إن لم يطابق أي سجل فلا رجوع للمفتاح المركّب
+ * (قد يطابق سجلاً آخر خطأً) — ترفضه الصفحة في مسار الإنشاء.
+ * للأوراق بلا معرف: مفتاح مركّب احتياطي يستثني الحقول القابلة للتغيير
+ * عمداً (الكمية والسعر والملاحظات والحالة) — رقم العملية + التاريخ +
+ * النوع + الحسابان + الصنف + الوحدة (الحسابات والصنف والوحدة تصل
+ * كمعرّفات بعد تحويل أسمائها عند الربط).
+ * صفوف «قيد الإنشاء» في نفس الاستيراد (معرّفات __pending_) لا تُطابَق.
+ * تُعاد كل المطابقات: أكثر من واحدة تعني صفاً غامضاً يجب ألا يُكتَب
+ * (انظر فحص الغموض في صفحة الاستيراد).
+ */
+export function findMatchingTransactionRecords(record, records = []) {
+  if (!record || !Array.isArray(records)) return [];
+
+  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
+
+  const sheetId = normalizeText(record.id);
+  if (sheetId && !sheetId.startsWith("__pending_")) {
+    return records.filter((r) => r && normalizeText(r.id) === sheetId);
+  }
+
+  const transactionNumber = normalizeText(toWesternDigits(record.transaction_number));
+  if (!transactionNumber) return [];
+
+  const recordDate = toIsoDateString(record.transaction_date);
+  if (!recordDate) return [];
+
+  return records.filter(
+    (r) =>
+      r &&
+      !String(r.id || "").startsWith("__pending_") &&
+      normalizeText(toWesternDigits(r.transaction_number)) === transactionNumber &&
+      toIsoDateString(r.transaction_date) === recordDate &&
+      sameText(r.transaction_type, record.transaction_type) &&
+      sameText(r.from_account, record.from_account) &&
+      sameText(r.to_account, record.to_account) &&
+      sameText(r.item, record.item) &&
+      sameText(r.unit, record.unit)
+  );
+}
+
+export function findMatchingTransactionRecord(record, records = []) {
+  return findMatchingTransactionRecords(record, records)[0] || null;
+}
+
 export function validateDailyTransactionPayload(
   payload,
   relations = [],
   editingId = null,
   existingRecord = null,
-  { accounts = [], accountSets = [], operationTypes = [] } = {}
+  { accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
 ) {
   if (editingId && existingRecord) {
     const origStatus = normalizeText(existingRecord.status);
@@ -725,7 +852,7 @@ export function validateDailyTransactionPayload(
       return "لا يمكن تعديل حركة ملغاة للحفاظ على مسار المراجعة (Audit Trail).";
     }
     if (origStatus === "معتمد") {
-      return "لا يمكن تعديل الحركة المعتمدة مباشرة؛ استخدم الإلغاء الموثق أو إنشاء حركة عكسية.";
+      return "لا يمكن تعديل الحركة المعتمدة أو إلغاؤها مباشرة؛ إنشاء حركة عكسية هو السبيل الوحيد لتصحيحها.";
     }
   }
 
@@ -745,8 +872,16 @@ export function validateDailyTransactionPayload(
     return "يرجى تحديد تاريخ حركة صالح (DD/MM/YYYY).";
   }
 
+  if (dateStr > getTodayIsoDate()) {
+    return "لا يمكن تسجيل حركة بتاريخ مستقبلي.";
+  }
+
   if (!status || !TRANSACTION_STATUSES.some((s) => s.value === status)) {
     return "يرجى اختيار حالة حركة صالحة (مسودة / معتمد / ملغى).";
+  }
+
+  if (!editingId && status === "ملغى") {
+    return "لا يمكن إنشاء حركة بحالة ملغاة مباشرة؛ أنشئها مسودة ثم ألغِها بسبب موثّق.";
   }
 
   if (status === "ملغى" && !cancelReason) {
@@ -791,13 +926,29 @@ export function validateDailyTransactionPayload(
       isReversal,
     });
 
-    if (fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
+    // An exact mirror of a posted target (including a reversal of a
+    // reversal, whose direction matches the type definition again) is
+    // exempt from the swapped-set test -- mirroring is re-validated
+    // against the target itself by the server.
+    const reversedId = normalizeText(payload.reversed_transaction);
+    const reversalTarget = reversedId
+      ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
+      : null;
+    const isExactMirror = Boolean(
+      reversalTarget &&
+      fromAccount === normalizeText(reversalTarget.to_account) &&
+      toAccount === normalizeText(reversalTarget.from_account) &&
+      item === normalizeText(reversalTarget.item) &&
+      unit === normalizeText(reversalTarget.unit) &&
+      parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
+    );
+    if (!isExactMirror && fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
       if (!allowedFromIds.includes(fromAccObj.account_set)) {
         const fromSet = getAccountSetName(fromAccObj, accountSets);
         return `حساب المصدر "${fromAccObj.name}" (${fromSet}) غير صالح لنوع العملية "${transactionType}".`;
       }
     }
-    if (toAccObj && Array.isArray(allowedToIds) && allowedToIds.length > 0) {
+    if (!isExactMirror && toAccObj && Array.isArray(allowedToIds) && allowedToIds.length > 0) {
       if (!allowedToIds.includes(toAccObj.account_set)) {
         const toSet = getAccountSetName(toAccObj, accountSets);
         return `حساب الوجهة "${toAccObj.name}" (${toSet}) غير صالح لنوع العملية "${transactionType}".`;
@@ -818,15 +969,34 @@ export function validateDailyTransactionPayload(
     return "الوحدة المختارة غير مرتبطة بهذا الصنف في جدول علاقة الأصناف بالوحدات.";
   }
 
-  const factor = Number(relation.conversion_factor);
-  if (!Number.isFinite(factor) || factor <= 0) {
+  const relationFactor = Number(relation.conversion_factor);
+  if (!Number.isFinite(relationFactor) || relationFactor <= 0) {
     return "معامل التحويل المسجل لهذه الوحدة غير صالح.";
   }
 
+  // Snapshot precedence (mirrors the server hook): editing an existing
+  // record whose item/unit are unchanged keeps the economics saved on that
+  // record (see the indicative-price exemption below and the snapshot-aware
+  // request body), even if the relation was edited after entry. Only
+  // brand-new movements (or changed item/unit) use the current relation.
+  const sameItemUnitAsExisting = Boolean(
+    editingId &&
+    existingRecord &&
+    normalizeText(existingRecord.item) === item &&
+    normalizeText(existingRecord.unit) === unit
+  );
   const quantity = parseTransactionNumberValue(payload.quantity);
   if (Number.isNaN(quantity) || quantity <= 0) {
     return "يرجى إدخال كمية صالحة أكبر من 0.";
   }
+
+  // Stock availability is intentionally NOT hard-checked here: the server
+  // replays the full chronological ledger (with same-day netting and the
+  // pre-existing-negativity attribution) and is the only authority. A
+  // client mirror using the current balance diverged from that rule
+  // (backdated approvals, bulk receipt+issue batches, legacy negative
+  // days) and could block movements the server accepts. Save-time server
+  // errors surface through the existing error banners/reports.
 
   if (!priceList || !PRICE_LIST_OPTIONS.some((p) => p.value === priceList)) {
     return "يرجى اختيار قائمة الأسعار.";
@@ -838,9 +1008,18 @@ export function validateDailyTransactionPayload(
       return "عند اختيار السعر اليدوي، يرجى إدخال سعر وحدة صالح (أكبر من أو يساوي 0).";
     }
   } else {
-    const indicativePrice = resolvePriceFromRelation(relation, priceList);
-    if (indicativePrice === null) {
-      return `"${priceList}" غير متاح لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`;
+    // A draft whose price list is unchanged keeps the indicative price
+    // frozen on the record (server snapshot precedence), so a relation
+    // price cleared afterwards must not block editing/approving it.
+    const frozenIndicativePrice =
+      sameItemUnitAsExisting && normalizeText(existingRecord?.price_list) === priceList
+        ? Number(existingRecord?.unit_price)
+        : NaN;
+    if (!(Number.isFinite(frozenIndicativePrice) && frozenIndicativePrice > 0)) {
+      const indicativePrice = resolvePriceFromRelation(relation, priceList);
+      if (indicativePrice === null) {
+        return `"${priceList}" غير متاح لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`;
+      }
     }
   }
 
@@ -889,7 +1068,7 @@ export function getDailyTransactionsBulkDeleteGuard(selectedRows = []) {
 export function validateDailyTransactionsBulkEdit(
   patch = {},
   selectedRows = [],
-  { relations = [], accounts = [], accountSets = [], operationTypes = [] } = {}
+  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
 ) {
   const guard = getDailyTransactionsBulkEditGuard(selectedRows);
   if (guard) return guard;
@@ -900,21 +1079,33 @@ export function validateDailyTransactionsBulkEdit(
       relations,
       row.id,
       row,
-      { accounts, accountSets, operationTypes }
+      { accounts, accountSets, operationTypes, records }
     );
     if (err) return err;
   }
   return null;
 }
 
-function buildDailyTransactionBody(data, relations = []) {
+function buildDailyTransactionBody(data, relations = [], existingRecord = null) {
   const dateStr = toIsoDateString(data.transaction_date) || getTodayIsoDate();
   const item = normalizeText(data.item);
   const unit = normalizeText(data.unit);
   const relation = findItemUnitRelation(relations, item, unit);
-  const conversionFactor = relation
-    ? Number(relation.conversion_factor)
-    : parseTransactionNumberValue(data.conversion_factor);
+  // Snapshot precedence (mirrors the server hook): when updating a record
+  // whose item/unit are unchanged, send its saved factor/indicative price
+  // instead of the relation's current values. The server enforces the same
+  // precedence authoritatively; this keeps the submitted body consistent
+  // with what the user saw and approved in the form.
+  const sameItemUnitAsExisting = Boolean(
+    existingRecord && normalizeText(existingRecord.item) === item && normalizeText(existingRecord.unit) === unit
+  );
+  const frozenFactor = sameItemUnitAsExisting ? Number(existingRecord.conversion_factor) : NaN;
+  const conversionFactor =
+    Number.isFinite(frozenFactor) && frozenFactor > 0
+      ? frozenFactor
+      : relation
+        ? Number(relation.conversion_factor)
+        : parseTransactionNumberValue(data.conversion_factor);
   const quantity = parseTransactionNumberValue(data.quantity);
   const priceList = normalizeText(data.price_list);
 
@@ -923,8 +1114,16 @@ function buildDailyTransactionBody(data, relations = []) {
     const parsedManual = parseOptionalTransactionNumberValue(data.unit_price);
     unitPrice = parsedManual === null || Number.isNaN(parsedManual) ? 0 : parsedManual;
   } else {
-    const resolved = resolvePriceFromRelation(relation, priceList);
-    unitPrice = resolved !== null ? resolved : 0;
+    const frozenPrice =
+      sameItemUnitAsExisting && normalizeText(existingRecord?.price_list) === priceList
+        ? Number(existingRecord?.unit_price)
+        : NaN;
+    if (Number.isFinite(frozenPrice) && frozenPrice > 0) {
+      unitPrice = frozenPrice;
+    } else {
+      const resolved = resolvePriceFromRelation(relation, priceList);
+      unitPrice = resolved !== null ? resolved : 0;
+    }
   }
 
   const { total_quantity, total_price } = computeTransactionTotals({
@@ -968,14 +1167,27 @@ export const dailyTransactionsService = {
     return pbClient.create("dailyTransactions", buildDailyTransactionBody(data, relations));
   },
 
-  async update(id, data, relations = []) {
-    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations));
+  async update(id, data, relations = [], existingRecord = null) {
+    // When this update approves a draft, bind it to the version the caller
+    // saw (existingRecord.updated) via a header the server can verify —
+    // PocketBase sanitizes the autodate `updated` body field, so it
+    // cannot carry the token.
+    const approvesDraft =
+      normalizeText(existingRecord?.status) === "مسودة" && normalizeText(data?.status) === "معتمد";
+    const options =
+      approvesDraft && existingRecord?.updated
+        ? { headers: { "X-Expected-Updated": String(existingRecord.updated) } }
+        : {};
+    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations, existingRecord), options);
   },
 
   async approve(record) {
-    return pbClient.update("dailyTransactions", record.id, {
-      status: "معتمد",
-    });
+    return pbClient.update(
+      "dailyTransactions",
+      record.id,
+      { status: "معتمد" },
+      record?.updated ? { headers: { "X-Expected-Updated": String(record.updated) } } : {}
+    );
   },
 
   async cancelDocumented(record, cancelReason) {
@@ -983,21 +1195,50 @@ export const dailyTransactionsService = {
     if (!reason) {
       throw new Error("يجب إدخال سبب الإلغاء الموثق.");
     }
+    const currentStatus = normalizeText(record?.status);
+    if (currentStatus === "معتمد") {
+      throw new Error("لا يمكن إلغاء حركة معتمدة؛ لتصحيحها أو إبطال أثرها أنشئ حركة عكسية موثّقة بدلاً من الإلغاء.");
+    }
+    if (currentStatus === "ملغى") {
+      throw new Error("الحركة ملغاة بالفعل ولا يمكن إلغاؤها مرة أخرى.");
+    }
     return pbClient.update("dailyTransactions", record.id, {
       status: "ملغى",
       cancel_reason: reason,
     });
   },
 
-  async createReversal(originalRecord, { relations = [], records = [], transactionDate = getTodayIsoDate(), reason = "" } = {}) {
+  async createReversal(
+    originalRecord,
+    { relations = [], records = [], transactionDate = getTodayIsoDate(), reason = "", status = "مسودة" } = {}
+  ) {
     if (!originalRecord || normalizeText(originalRecord.status) !== "معتمد") {
       throw new Error("يمكن إنشاء حركة عكسية للحركات المعتمدة فقط.");
     }
     const cleanReason = normalizeText(reason);
+    if (!cleanReason) {
+      throw new Error("سبب إنشاء الحركة العكسية مطلوب.");
+    }
+    const isoDate = toIsoDateString(transactionDate);
+    if (!isoDate) {
+      throw new Error("يرجى إدخال تاريخ صالح للحركة العكسية.");
+    }
+    if (isoDate > getTodayIsoDate()) {
+      throw new Error("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
+    }
+    const originalDate = toIsoDateString(originalRecord.transaction_date);
+    if (originalDate && isoDate < originalDate) {
+      throw new Error("لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.");
+    }
+    const hasActiveReversal = (Array.isArray(records) ? records : []).some(
+      (r) => normalizeText(r?.reversed_transaction) === normalizeText(originalRecord.id) && normalizeText(r?.status) !== "ملغى"
+    );
+    if (hasActiveReversal) {
+      throw new Error("تم إنشاء حركة عكسية لهذه الحركة مسبقاً.");
+    }
+    const targetStatus = normalizeText(status) === "معتمد" ? "معتمد" : "مسودة";
     const nextNumber = generateNextTransactionNumber(records, transactionDate);
-    const reversalNote = cleanReason
-      ? `حركة عكسية للحركة ${originalRecord.transaction_number} — ${cleanReason}`
-      : `حركة عكسية للحركة ${originalRecord.transaction_number}`;
+    const reversalNote = `حركة عكسية للحركة ${originalRecord.transaction_number} — ${cleanReason}`;
 
     return pbClient.create(
       "dailyTransactions",
@@ -1013,7 +1254,7 @@ export const dailyTransactionsService = {
           quantity: originalRecord.quantity,
           price_list: "يدوي",
           unit_price: originalRecord.unit_price,
-          status: "معتمد",
+          status: targetStatus,
           reversed_transaction: originalRecord.id,
           notes: reversalNote.slice(0, 500),
         },

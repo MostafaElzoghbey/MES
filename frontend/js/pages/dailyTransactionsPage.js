@@ -18,6 +18,8 @@ import {
   dailyTransactionsService,
   filterAccountsForTransaction,
   findItemUnitRelation,
+  findMatchingTransactionRecord,
+  findMatchingTransactionRecords,
   findOperationTypeRecord,
   findReorderSourceWarehouse,
   generateNextTransactionNumber,
@@ -28,6 +30,7 @@ import {
   getRecentTransactionGroups,
   getTodayIsoDate,
   getTransactionTypeOptions,
+  isUnchangedLockedTransactionRecord,
   parseTransactionNumberValue,
   resolvePriceFromRelation,
   resolveSmartAccountDefaults,
@@ -519,6 +522,23 @@ export function createDailyTransactionsPage(container) {
       searchable: true,
       detailFullWidth: true,
     },
+    {
+      // Stable record identity for Excel round-trips: exported so update
+      // mode matches the intended row even when mutable fields were edited
+      key: "id",
+      label: "المعرّف",
+      type: "text",
+      required: false,
+      hideInTable: true,
+      hideInCard: true,
+      hideInQuickEntry: true,
+      hideByDefault: true,
+      detailVisible: false,
+      aliases: ["المعرّف", "معرف السجل", "id", "record_id"],
+      sortable: false,
+      filterable: false,
+      searchable: false,
+    },
     // Second-to-last column (hidden by default): نوع العملية
     {
       key: "transaction_type",
@@ -573,7 +593,7 @@ export function createDailyTransactionsPage(container) {
   ) {
     if (existingRecord && existingRecord.status !== "مسودة") {
       showToast(
-        "لا يمكن تعديل الحركة المعتمدة أو الملغاة مباشرة؛ استخدم الإلغاء الموثق أو الحركة العكسية.",
+        "لا يمكن تعديل الحركة المعتمدة أو الملغاة مباشرة؛ لتصحيح حركة معتمدة أنشئ حركة عكسية.",
         "warning"
       );
       return;
@@ -1071,9 +1091,36 @@ export function createDailyTransactionsPage(container) {
       return findItemUnitRelation(state.itemUnitsRelations, itemCombo.getValue(), unitSelect.value);
     }
 
+    // When editing a draft, the server freezes the economics captured at
+    // entry time as long as item/unit (and the price list, for the price)
+    // still match the saved record. Mirror that here so the form never
+    // displays repriced values that will not actually be saved.
+    function matchesInitialItemUnit() {
+      return Boolean(
+        isEdit &&
+        initialData?.item &&
+        initialData?.unit &&
+        normalizeText(itemCombo.getValue()) === normalizeText(initialData.item) &&
+        normalizeText(unitSelect.value) === normalizeText(initialData.unit)
+      );
+    }
+
+    function getSnapshotUnitPriceForSelectedList() {
+      if (!matchesInitialItemUnit()) return null;
+      if (normalizeText(priceListSelect.value) !== normalizeText(initialData?.price_list)) return null;
+      const snapshotPrice = Number(initialData?.unit_price);
+      return Number.isFinite(snapshotPrice) && snapshotPrice > 0 ? snapshotPrice : null;
+    }
+
     function recalculateTotalsUI() {
       const rel = getActiveRelation();
-      const factor = rel ? Number(rel.conversion_factor) : NaN;
+      const snapshotFactor = matchesInitialItemUnit() ? Number(initialData?.conversion_factor) : NaN;
+      const factor =
+        Number.isFinite(snapshotFactor) && snapshotFactor > 0
+          ? snapshotFactor
+          : rel
+            ? Number(rel.conversion_factor)
+            : NaN;
       const qty = parseTransactionNumberValue(quantityInput.value);
       const unitPrice = parseTransactionNumberValue(unitPriceInput.value);
 
@@ -1118,7 +1165,8 @@ export function createDailyTransactionsPage(container) {
         }
         unitPriceHelp.textContent = "أدخل سعر الوحدة يدوياً";
       } else {
-        const indicative = resolvePriceFromRelation(rel, selectedPriceList);
+        const snapshotPrice = getSnapshotUnitPriceForSelectedList();
+        const indicative = snapshotPrice !== null ? snapshotPrice : resolvePriceFromRelation(rel, selectedPriceList);
         unitPriceInput.readOnly = true;
         unitPriceInput.classList.add("input-readonly-auto");
         unitPriceInput.required = false;
@@ -1133,13 +1181,47 @@ export function createDailyTransactionsPage(container) {
       const rel = getActiveRelation();
       const availableOptions = getAvailablePriceOptionsForRelation(rel);
 
+      // A draft whose saved indicative list disappeared from the relation
+      // (price cleared to zero afterwards) must stay selectable: the
+      // server freezes the saved price while item/unit are unchanged.
+      // New movements and changed item/unit keep unavailable lists hidden.
+      const initialPriceListValue = normalizeText(initialData?.price_list);
+      const initialIndicativeOption = PRICE_LIST_OPTIONS.find(
+        (o) => !o.isManual && normalizeText(o.value) === initialPriceListValue
+      );
+      const initialUnitPrice = Number(initialData?.unit_price);
+      if (
+        initialIndicativeOption &&
+        matchesInitialItemUnit() &&
+        Number.isFinite(initialUnitPrice) &&
+        initialUnitPrice > 0 &&
+        !availableOptions.some((o) => o.value === initialIndicativeOption.value)
+      ) {
+        const manualIndex = availableOptions.findIndex((o) => o.isManual);
+        availableOptions.splice(manualIndex === -1 ? availableOptions.length : manualIndex, 0, {
+          value: initialIndicativeOption.value,
+          label: initialIndicativeOption.label,
+          fieldKey: initialIndicativeOption.fieldKey,
+          price: initialUnitPrice,
+          isManual: false,
+        });
+      }
+
       priceListSelect.replaceChildren(
-        ...availableOptions.map((opt) =>
-          el("option", {
+        ...availableOptions.map((opt) => {
+          const displayPrice =
+            !opt.isManual &&
+            matchesInitialItemUnit() &&
+            normalizeText(opt.value) === normalizeText(initialData?.price_list) &&
+            Number.isFinite(Number(initialData?.unit_price)) &&
+            Number(initialData.unit_price) > 0
+              ? Number(initialData.unit_price)
+              : opt.price;
+          return el("option", {
             value: opt.value,
-            text: opt.isManual ? opt.label : `${opt.label} (${formatNumber(opt.price, 2)})`,
-          })
-        )
+            text: opt.isManual ? opt.label : `${opt.label} (${formatNumber(displayPrice, 2)})`,
+          });
+        })
       );
 
       const hasPreferred = preferredPriceList && availableOptions.some((o) => o.value === preferredPriceList);
@@ -1334,6 +1416,9 @@ export function createDailyTransactionsPage(container) {
             unit_price: unitPriceInput.value,
             status: statusSelect.value,
             notes: notesInput.value,
+            // Preserve audit links when editing a draft (e.g. a draft reversal)
+            cancel_reason: existingRecord?.cancel_reason || "",
+            reversed_transaction: existingRecord?.reversed_transaction || "",
           };
 
           const validationError = validateDailyTransactionPayload(
@@ -1345,6 +1430,7 @@ export function createDailyTransactionsPage(container) {
               accounts: state.accounts,
               accountSets: state.accountSets,
               operationTypes: state.operationTypes,
+              records: state.records,
             }
           );
           if (validationError) {
@@ -1362,7 +1448,7 @@ export function createDailyTransactionsPage(container) {
 
           try {
             if (isEdit) {
-              await dailyTransactionsService.update(existingRecord.id, payload, state.itemUnitsRelations);
+              await dailyTransactionsService.update(existingRecord.id, payload, state.itemUnitsRelations, existingRecord);
               saveMruAccountsForType(payload.transaction_type, {
                 from_account: payload.from_account,
                 to_account: payload.to_account,
@@ -1679,7 +1765,7 @@ export function createDailyTransactionsPage(container) {
           confirmBtn.textContent = "جاري الإلغاء...";
           try {
             await dailyTransactionsService.cancelDocumented(rec, reason);
-            showToast("تم إلغاء الحركة وتحديث الأرصدة مع توثيق السبب.", "success");
+            showToast("تم إلغاء الحركة وتوثيق السبب بنجاح.", "success");
             close();
             await loadData();
           } catch (err) {
@@ -1732,13 +1818,22 @@ export function createDailyTransactionsPage(container) {
       className: "textarea",
       rows: 2,
       maxLength: 300,
+      required: true,
       placeholder: "سبب إنشاء الحركة العكسية (مثال: تصحيح صرف بالخطأ)...",
     });
+    const reversalStatusSelect = el(
+      "select",
+      { className: "select", required: true },
+      [
+        el("option", { value: "مسودة", text: "مسودة (للمراجعة قبل الاعتماد)", selected: true }),
+        el("option", { value: "معتمد", text: "معتمد (يؤثر فوراً في الأرصدة)" }),
+      ]
+    );
 
     const confirmBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
-      text: "إنشاء واعتماد الحركة العكسية",
+      text: "إنشاء الحركة العكسية",
     });
     const cancelBtn = el("button", {
       type: "button",
@@ -1760,18 +1855,37 @@ export function createDailyTransactionsPage(container) {
             errorBanner.hidden = false;
             return;
           }
+          if (!normalizeText(reasonInput.value)) {
+            errorBanner.textContent = "سبب إنشاء الحركة العكسية مطلوب.";
+            errorBanner.hidden = false;
+            return;
+          }
+          const originalIsoDate = toIsoDateString(rec.transaction_date);
+          if (originalIsoDate && isoDate < originalIsoDate) {
+            errorBanner.textContent = "لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.";
+            errorBanner.hidden = false;
+            return;
+          }
           errorBanner.hidden = true;
           submitting = true;
           confirmBtn.disabled = true;
           confirmBtn.textContent = "جاري التنفيذ...";
           try {
-            await dailyTransactionsService.createReversal(rec, {
+            const submittedStatus = reversalStatusSelect.value;
+            const createdReversal = await dailyTransactionsService.createReversal(rec, {
               relations: state.itemUnitsRelations,
               records: state.records,
               transactionDate: isoDate,
               reason: reasonInput.value,
+              status: submittedStatus,
             });
-            showToast("تم إنشاء واعتماد الحركة العكسية وعكس الأرصدة بنجاح.", "success");
+            const savedStatus = normalizeText(createdReversal?.status) || submittedStatus;
+            showToast(
+              savedStatus === "معتمد"
+                ? "تم إنشاء واعتماد الحركة العكسية وعكس الأرصدة بنجاح."
+                : "تم إنشاء الحركة العكسية كمسودة؛ اعتمدها لتطبيق أثرها على الأرصدة.",
+              "success"
+            );
             close();
             await loadData();
           } catch (err) {
@@ -1779,7 +1893,7 @@ export function createDailyTransactionsPage(container) {
             errorBanner.hidden = false;
             submitting = false;
             confirmBtn.disabled = false;
-            confirmBtn.textContent = "إنشاء واعتماد الحركة العكسية";
+            confirmBtn.textContent = "إنشاء الحركة العكسية";
           }
         },
       },
@@ -1787,7 +1901,7 @@ export function createDailyTransactionsPage(container) {
         el("div", { className: "form-field form-field--full" }, [
           el("div", {
             className: "bulk-info-banner",
-            text: `سيتم إنشاء حركة معتمدة جديدة تعكس الحسابين ("${getAccountName(rec.to_account, rec.expand?.to_account)}" ← "${getAccountName(rec.from_account, rec.expand?.from_account)}") بنفس الصنف والكمية (${formatNumber(rec.quantity, 4)} ${getUnitName(rec)}) لإبطال أثر الحركة ${rec.transaction_number} مع حفظ مسار المراجعة.`,
+            text: `سيتم إنشاء حركة عكسية جديدة تعكس الحسابين ("${getAccountName(rec.to_account, rec.expand?.to_account)}" ← "${getAccountName(rec.from_account, rec.expand?.from_account)}") بنفس النوع والصنف والكمية والقيمة المحفوظة (${formatNumber(rec.quantity, 4)} ${getUnitName(rec)}) لإبطال أثر الحركة ${rec.transaction_number} مع حفظ مسار المراجعة.`,
           }),
         ]),
         el("div", { className: "form-field form-field--full" }, [errorBanner]),
@@ -1799,8 +1913,15 @@ export function createDailyTransactionsPage(container) {
           dateControl.element,
         ]),
         el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label", text: "سبب العكس (اختياري)" }),
+          el("label", { className: "form-label" }, [
+            "سبب العكس",
+            el("span", { className: "form-required", text: "*" }),
+          ]),
           reasonInput,
+        ]),
+        el("div", { className: "form-field form-field--full" }, [
+          el("label", { className: "form-label", text: "حالة الحركة العكسية" }),
+          reversalStatusSelect,
         ]),
       ]
     );
@@ -1819,7 +1940,7 @@ export function createDailyTransactionsPage(container) {
   async function handleDeleteRecord(rec) {
     if (rec.status !== "مسودة") {
       showToast(
-        "لا يمكن حذف حركة معتمدة أو ملغاة؛ استخدم الإلغاء الموثق أو الحركة العكسية للحفاظ على مسار المراجعة.",
+        "لا يمكن حذف حركة معتمدة أو ملغاة؛ لتصحيح الحركة المعتمدة أنشئ حركة عكسية للحفاظ على مسار المراجعة.",
         "warning"
       );
       return;
@@ -2225,6 +2346,13 @@ export function createDailyTransactionsPage(container) {
             label: "تعديل المسودة",
             icon: "edit",
             onSelect: () => openTransactionFormModal(rec),
+          },
+          {
+            id: "cancelDoc",
+            label: "إلغاء موثق (مع سبب)",
+            icon: "close",
+            danger: true,
+            onSelect: () => openDocumentedCancelModal(rec),
           }
         );
       }
@@ -2245,13 +2373,6 @@ export function createDailyTransactionsPage(container) {
             onSelect: () => openReversalModal(rec),
           });
         }
-        actions.push({
-          id: "cancelDoc",
-          label: "إلغاء موثق (مع سبب)",
-          icon: "close",
-          danger: true,
-          onSelect: () => openDocumentedCancelModal(rec),
-        });
       }
 
       actions.push({
@@ -2448,6 +2569,7 @@ export function createDailyTransactionsPage(container) {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
+          records: state.records,
         }),
       onSave: async ({ selectedRows, patch }) => {
         const guard = getDailyTransactionsBulkEditGuard(selectedRows);
@@ -2456,7 +2578,12 @@ export function createDailyTransactionsPage(container) {
         }
         let updated = 0;
         let failed = 0;
-        for (const rec of selectedRows) {
+        // Apply in date order so a batch containing a receipt and a later
+        // issue from it validates against the server ledger correctly.
+        const orderedRows = [...selectedRows].sort((a, b) =>
+          (toIsoDateString(a.transaction_date) || "").localeCompare(toIsoDateString(b.transaction_date) || "")
+        );
+        for (const rec of orderedRows) {
           if (rec.status !== "مسودة") {
             failed++;
             continue;
@@ -2477,8 +2604,11 @@ export function createDailyTransactionsPage(container) {
                 unit_price: rec.unit_price,
                 status: "status" in patch ? patch.status : rec.status,
                 notes: "notes" in patch ? patch.notes : rec.notes || "",
+                cancel_reason: rec.cancel_reason || "",
+                reversed_transaction: rec.reversed_transaction || "",
               },
-              state.itemUnitsRelations
+              state.itemUnitsRelations,
+              rec
             );
             updated++;
           } catch (_) {
@@ -2547,14 +2677,77 @@ export function createDailyTransactionsPage(container) {
           transaction_number: "",
         },
       ],
-      validateRecord: (record, _list, editingId) =>
-        validateDailyTransactionPayload(record, state.itemUnitsRelations, editingId, null, {
+      // Matching order: the stable record id when the sheet carries it
+      // (exported sheets include the id column), otherwise the composite
+      // fallback key (number + date + type + accounts + item + unit,
+      // excluding mutable quantity) — this is what enables update mode.
+      findExisting: (record, list) => findMatchingTransactionRecord(record, list),
+      validateRecord: (record, _list, editingId, importContext) => {
+        const existing = editingId ? state.records.find((r) => r.id === editingId) || null : null;
+        // A sheet id is authoritative identity: if it matches no stored
+        // record the row refers to a deleted/foreign record, so reject it
+        // instead of creating a duplicate or matching a different record
+        // by composite fallback.
+        const sheetId = normalizeText(record?.id);
+        if (
+          !existing &&
+          sheetId &&
+          !sheetId.startsWith("__pending_") &&
+          !state.records.some((r) => r && normalizeText(r.id) === sheetId)
+        ) {
+          return "المعرّف في هذا الصف لا يطابق أي حركة موجودة (ربما حُذفت)؛ لم يتم إنشاء الصف كحركة جديدة.";
+        }
+        // Restore stored fields the sheet cannot carry:
+        // - reversed_transaction has no Excel column at all, so a row that
+        //   does not carry it keeps the stored link;
+        // - cancel_reason is restored only when its column was omitted
+        //   from the import mapping — a mapped column left blank in the
+        //   sheet stays blank (intentional), it is never overridden.
+        const effectiveRecord = existing ? { ...record } : record;
+        if (existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")) {
+          effectiveRecord.reversed_transaction = existing.reversed_transaction || "";
+        }
+        if (
+          existing &&
+          importContext?.mapping &&
+          importContext.mapping.cancel_reason === undefined
+        ) {
+          effectiveRecord.cancel_reason = existing.cancel_reason || "";
+        }
+        // Ambiguous composite key: several stored records match this row,
+        // so writing to any one of them could corrupt the wrong record.
+        if (existing && findMatchingTransactionRecords(effectiveRecord, state.records).length > 1) {
+          return "تعذر تحديد الحركة المقصودة من هذا الصف: توجد أكثر من حركة مطابقة لنفس رقم العملية والتاريخ والحسابات والصنف والوحدة، فلم يتم التحديث.";
+        }
+        // Unchanged locked (approved/cancelled) rows round-tripping through
+        // Excel are skipped instead of being rejected as edits
+        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return null;
+        return validateDailyTransactionPayload(effectiveRecord, state.itemUnitsRelations, editingId, existing, {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
-        }),
+          records: state.records,
+        });
+      },
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
-      onUpdateRow: (id, record) => dailyTransactionsService.update(id, record, state.itemUnitsRelations),
+      onUpdateRow: (id, record, importContext) => {
+        const existing = state.records.find((r) => r.id === id) || null;
+        const effectiveRecord = existing ? { ...record } : record;
+        if (existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")) {
+          effectiveRecord.reversed_transaction = existing.reversed_transaction || "";
+        }
+        if (
+          existing &&
+          importContext?.mapping &&
+          importContext.mapping.cancel_reason === undefined
+        ) {
+          effectiveRecord.cancel_reason = existing.cancel_reason || "";
+        }
+        // Returning null signals "no-op skip" to the importer (see
+        // excelModal): the row is reported as skipped, not updated.
+        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return null;
+        return dailyTransactionsService.update(id, effectiveRecord, state.itemUnitsRelations, existing);
+      },
       onImportComplete: () => loadData(),
     },
     quickEntry: {
@@ -2575,6 +2768,7 @@ export function createDailyTransactionsPage(container) {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
+          records: state.records,
         }),
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
       onComplete: () => loadData(),
