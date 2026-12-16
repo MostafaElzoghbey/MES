@@ -110,8 +110,29 @@ export function createReorderLevelsPage(container) {
     unitFilterOptions.length = 0;
     unitSelectOptions.length = 0;
 
-    for (const wh of state.warehouseAccounts) {
+    // Filter options (both warehouse and funding-source columns) also
+    // include locations referenced by existing rules, even when their set
+    // is currently unflagged — those rows remain visible/filterable.
+    // Select options for new configurations stay flagged-only.
+    const filterWarehouses = [...state.warehouseAccounts];
+    const filterSeen = new Set(filterWarehouses.map((w) => w.id));
+    for (const rec of state.records || []) {
+      for (const refId of [rec?.warehouse, rec?.source_warehouse]) {
+        if (refId && !filterSeen.has(refId)) {
+          const refAcc =
+            state.allAccounts.find((a) => a.id === refId) ||
+            (refId === rec.warehouse ? rec.expand?.warehouse : rec.expand?.source_warehouse);
+          if (refAcc?.id) {
+            filterWarehouses.push(refAcc);
+            filterSeen.add(refId);
+          }
+        }
+      }
+    }
+    for (const wh of filterWarehouses) {
       warehouseFilterOptions.push({ value: wh.id, label: wh.name });
+    }
+    for (const wh of state.warehouseAccounts) {
       if (wh.is_active !== false) {
         warehouseSelectOptions.push({ value: wh.id, label: wh.name });
       }

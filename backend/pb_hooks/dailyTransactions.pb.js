@@ -544,14 +544,18 @@ onRecordValidate((e) => {
     // checks and a live-only query for the canonical line: filtering
     // cancelled rows out of one capped result set could hide every live
     // sibling of a very large invoice and bypass these rules.
-    const anyMember = $app.findRecordsByFilter(
-      "dailyTransactions",
-      "transaction_number = {:num} && id != {:self}",
-      "",
-      1,
-      0,
-      { num: transactionNumber, self: record.id }
-    );
+    // Closure existence is only consulted for brand-new lines, so skip
+    // the lookup entirely on updates.
+    const anyMember = record.isNew()
+      ? $app.findRecordsByFilter(
+          "dailyTransactions",
+          "transaction_number = {:num} && id != {:self}",
+          "",
+          1,
+          0,
+          { num: transactionNumber, self: record.id }
+        )
+      : [];
     const groupMembers = $app.findRecordsByFilter(
       "dailyTransactions",
       "transaction_number = {:num} && status != 'ملغى' && id != {:self}",
