@@ -40,6 +40,14 @@ export function getTodayIsoDate(now = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
+export function getTomorrowIsoDate(now = new Date()) {
+  const tomorrow = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) + 86400000);
+  const y = tomorrow.getUTCFullYear();
+  const m = String(tomorrow.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(tomorrow.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 /**
  * يحوّل التاريخ من صيغ ISO (YYYY-MM-DD) أو (DD/MM/YYYY) أو (DD-MM-YYYY)
  * إلى صيغة ISO قياسية (YYYY-MM-DD)، مع دعم الأرقام العربية.

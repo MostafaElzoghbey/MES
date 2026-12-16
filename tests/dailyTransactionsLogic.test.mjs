@@ -16,6 +16,7 @@ import {
   getItemLinkedUnitRelations,
   getRecentTransactionGroups,
   getTodayIsoDate,
+  getTomorrowIsoDate,
   isUnchangedLockedTransactionRecord,
   resolvePriceFromRelation,
   suggestDefaultPriceList,
@@ -169,6 +170,7 @@ test("DD/MM/YYYY date formatting, parsing, totals, and transaction_number genera
   assert.equal(toIsoDateString("2026-02-31"), "");
   assert.equal(toIsoDateString("31/02/2026"), "");
   assert.match(getTodayIsoDate(new Date(2026, 11, 10)), /^2026-12-10$/);
+  assert.equal(getTomorrowIsoDate(new Date(2026, 11, 10)), "2026-12-11");
 
   const totals = computeTransactionTotals({
     quantity: "٥",
@@ -248,6 +250,16 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     validateDailyTransactionPayload(baseValid, SAMPLE_RELATIONS, null, null, {
       operationTypes: SAMPLE_OPERATION_TYPES,
     }),
+    null
+  );
+  assert.equal(
+    validateDailyTransactionPayload(
+      { ...baseValid, transaction_date: getTomorrowIsoDate() },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      { operationTypes: SAMPLE_OPERATION_TYPES }
+    ),
     null
   );
 

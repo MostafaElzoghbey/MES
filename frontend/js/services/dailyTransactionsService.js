@@ -4,6 +4,7 @@ import {
   formatDateDmy,
   getTodayDmyDate,
   getTodayIsoDate,
+  getTomorrowIsoDate,
   normalizeText,
   parseDateToIso,
   toWesternDigits,
@@ -13,7 +14,7 @@ import {
  * خدمة إدارة الحركات اليومية (Daily Transactions Ledger) وحساب الأرصدة المخزنية.
  */
 
-export { formatDateDmy, getTodayDmyDate, getTodayIsoDate };
+export { formatDateDmy, getTodayDmyDate, getTodayIsoDate, getTomorrowIsoDate };
 
 export function getAccountSetName(account, accountSets = []) {
   if (!account) return "";
@@ -979,7 +980,7 @@ export function validateDailyTransactionPayload(
     return "يرجى تحديد تاريخ حركة صالح (DD/MM/YYYY).";
   }
 
-  if (dateStr > getTodayIsoDate()) {
+  if (dateStr > getTomorrowIsoDate()) {
     return "لا يمكن تسجيل حركة بتاريخ مستقبلي.";
   }
 
@@ -1470,7 +1471,7 @@ export const dailyTransactionsService = {
     if (!isoDate) {
       throw new Error("يرجى إدخال تاريخ صالح للحركة العكسية.");
     }
-    if (isoDate > getTodayIsoDate()) {
+    if (isoDate > getTomorrowIsoDate()) {
       throw new Error("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
     }
     const originalDate = toIsoDateString(originalRecord.transaction_date);
