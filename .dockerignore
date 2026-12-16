@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+backend/pb_data
+backend/pb_data_test
+backend/pocketbase
+tests
+docs
+*.log
