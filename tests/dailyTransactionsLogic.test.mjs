@@ -662,9 +662,10 @@ test("computeDailyTransactionKpis nets reversals by operation-type tone instead 
   assert.deepEqual(kpis.saleTypeNames, ["بيع", "بيع جملة"]);
   assert.deepEqual(kpis.purchaseTypeNames, ["شراء"]);
 
-  // Literal-name fallback when no operation types are supplied
-  const legacy = computeDailyTransactionKpis({ records: [records[0], records[1]], operationTypes: [], today });
-  assert.equal(legacy.salesValue, 0);
+  // Literal-name fallback when no operation types are supplied: the
+  // original sale alone must count, so a broken fallback fails here
+  const legacy = computeDailyTransactionKpis({ records: [records[0]], operationTypes: [], today });
+  assert.equal(legacy.salesValue, 1000);
   assert.deepEqual(legacy.saleTypeNames, ["بيع"]);
 
   // Blank-tone types named بيع/شراء are counted AND listed for the filters
@@ -756,6 +757,82 @@ test("validateDailyTransactionPayload revalidates type, item, sets, and invoice 
       ctx({ items: [{ id: "itm_milk", name: "لبن جاموسي خام", is_active: false }] })
     ),
     /معطّل/
+  );
+
+  // Disabled item category blocks approval too (via itemSets context and
+  // via the expanded item_set on the item record)
+  assert.match(
+    validateDailyTransactionPayload(
+      base,
+      SAMPLE_RELATIONS,
+      "tx_draft",
+      draftExisting,
+      ctx({
+        items: [{ id: "itm_milk", name: "لبن", is_active: true, item_set: "iset1" }],
+        itemSets: [{ id: "iset1", name: "ألبان", is_active: false }],
+      })
+    ),
+    /فئة الصنف/
+  );
+  assert.match(
+    validateDailyTransactionPayload(
+      base,
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      ctx({
+        items: [
+          {
+            id: "itm_milk",
+            name: "لبن",
+            is_active: true,
+            item_set: "iset1",
+            expand: { item_set: { id: "iset1", name: "ألبان", is_active: false } },
+          },
+        ],
+      })
+    ),
+    /فئة الصنف/
+  );
+
+  // Only an exact mirror is exempt from the disabled-item rule: a record
+  // carrying a reversed_transaction link whose quantity differs from its
+  // target is blocked, while the exact mirror passes
+  const mirrorTarget = {
+    id: "tx_orig",
+    status: "معتمد",
+    transaction_number: "OP-OTHER-1",
+    transaction_date: base.transaction_date,
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_qist",
+    quantity: 10,
+  };
+  const itemDisabledCtx = ctx({
+    records: [mirrorTarget],
+    items: [{ id: "itm_milk", name: "لبن", is_active: false }],
+  });
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, from_account: "acc_wh", to_account: "acc_sup", quantity: 99, reversed_transaction: "tx_orig" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      itemDisabledCtx
+    ),
+    /معطّل/
+  );
+  assert.equal(
+    validateDailyTransactionPayload(
+      { ...base, from_account: "acc_wh", to_account: "acc_sup", quantity: 10, reversed_transaction: "tx_orig" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      itemDisabledCtx
+    ),
+    null
   );
 
   // A type with an empty allowed-set side cannot introduce a posting,

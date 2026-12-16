@@ -50,8 +50,9 @@ export function createReorderLevelsPage(container) {
     // Any stock-holding location (warehouse, sales outlet, vehicle) can
     // carry reorder levels — classified by the stable flag, not the name.
     // (Accounts referenced by existing rules but currently unflagged are
-    // preserved only inside that rule's edit form — see
-    // openReorderFormModal — never offered as new configurations.)
+    // preserved only inside that rule's edit form and in this page's
+    // warehouse/source filter options — see openReorderFormModal and
+    // syncOptions — never offered as new configurations.)
     const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
     return (accounts || []).filter((a) => {
       const accSet = setById.get(a.account_set) || a.expand?.account_set || null;

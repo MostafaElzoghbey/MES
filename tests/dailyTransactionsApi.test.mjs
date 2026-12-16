@@ -1427,6 +1427,19 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   ).json();
   const outletSet = allSetsJson.items.find((s) => s.name === "منفذ بيع");
   assert.ok(outletSet, "Seeded sales-outlet account set should exist");
+  assert.equal(outletSet.is_stock_holding, true);
+
+  // Rename the set (flag stays true) so eligibility provably keys on
+  // is_stock_holding, not on the legacy display name
+  const renameOutletSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "نقطة توزيع اختبارية" }),
+  });
+  assert.equal(renameOutletSetRes.status, 200);
+  const renamedOutletSet = await renameOutletSetRes.json();
+  assert.equal(renamedOutletSet.name, "نقطة توزيع اختبارية");
+  assert.equal(renamedOutletSet.is_stock_holding, true);
   const outletAccRes = await fetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1454,6 +1467,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     }),
   });
   assert.equal(outletReorderRes.status, 200);
+
+  const restoreOutletSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "منفذ بيع" }),
+  });
+  assert.equal(restoreOutletSetRes.status, 200);
 
   const customerReorderRes = await fetch(REORDER_URL, {
     method: "POST",

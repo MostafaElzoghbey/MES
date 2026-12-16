@@ -97,12 +97,14 @@ onRecordValidate((e) => {
   let setsChanged = record.isNew();
   if (!record.isNew()) {
     const orig = record.original();
+    // Membership comparison (order-insensitive): relation slice order is
+    // storage order, not a semantic change.
     const sameList = (a, b) => {
       const x = (a || []).filter(Boolean);
       const y = (b || []).filter(Boolean);
       if (x.length !== y.length) return false;
       for (let i = 0; i < x.length; i++) {
-        if (x[i] !== y[i]) return false;
+        if (y.indexOf(x[i]) === -1) return false;
       }
       return true;
     };

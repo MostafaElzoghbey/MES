@@ -951,7 +951,7 @@ export function validateDailyTransactionPayload(
   relations = [],
   editingId = null,
   existingRecord = null,
-  { accounts = [], accountSets = [], operationTypes = [], records = [], items = [] } = {}
+  { accounts = [], accountSets = [], operationTypes = [], records = [], items = [], itemSets = [] } = {}
 ) {
   if (editingId && existingRecord) {
     const origStatus = normalizeText(existingRecord.status);
@@ -1033,6 +1033,25 @@ export function validateDailyTransactionPayload(
     return "لا يمكن أن يكون حساب المصدر (من حساب) هو نفس حساب الوجهة (إلى حساب).";
   }
 
+  // An exact mirror of a posted target (including a reversal of a
+  // reversal, whose direction matches the type definition again) is
+  // exempt from the swapped-set, disabled-account, and disabled-item
+  // tests -- mirroring is re-validated against the target itself by the
+  // server. A record merely carrying a reversed_transaction link is NOT
+  // exempt unless it actually mirrors that target.
+  const reversedId = normalizeText(payload.reversed_transaction);
+  const reversalTarget = reversedId
+    ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
+    : null;
+  const isExactMirror = Boolean(
+    reversalTarget &&
+    fromAccount === normalizeText(reversalTarget.to_account) &&
+    toAccount === normalizeText(reversalTarget.from_account) &&
+    item === normalizeText(reversalTarget.item) &&
+    unit === normalizeText(reversalTarget.unit) &&
+    parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
+  );
+
   if (accounts.length > 0) {
     const isReversal = Boolean(normalizeText(payload.reversed_transaction));
     const fromAccObj = accounts.find((a) => a.id === fromAccount);
@@ -1047,22 +1066,8 @@ export function validateDailyTransactionPayload(
       isReversal,
     });
 
-    // An exact mirror of a posted target (including a reversal of a
-    // reversal, whose direction matches the type definition again) is
-    // exempt from the swapped-set test -- mirroring is re-validated
-    // against the target itself by the server.
-    const reversedId = normalizeText(payload.reversed_transaction);
-    const reversalTarget = reversedId
-      ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
-      : null;
-    const isExactMirror = Boolean(
-      reversalTarget &&
-      fromAccount === normalizeText(reversalTarget.to_account) &&
-      toAccount === normalizeText(reversalTarget.from_account) &&
-      item === normalizeText(reversalTarget.item) &&
-      unit === normalizeText(reversalTarget.unit) &&
-      parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
-    );
+    // (isExactMirror is computed above this block and shared with the
+    // disabled-account/item checks below.)
     // A type whose allowed sets were never configured must not silently
     // accept any account: block new postings/approvals until it is set up
     // (exact reversal mirrors are exempt — the server revalidates them
@@ -1113,13 +1118,24 @@ export function validateDailyTransactionPayload(
     return "يرجى اختيار الصنف.";
   }
 
-  // A disabled item cannot start a new posting or be approved into one
-  // (genuine reversals exempt, as on the server); skipped when the caller
-  // supplied no items context.
-  if (introducesPosting && !normalizeText(payload.reversed_transaction) && (items || []).length > 0) {
+  // A disabled item — or a disabled item category — cannot start a new
+  // posting or be approved into one (exact reversal mirrors exempt, as
+  // on the server); skipped when the caller supplied no items context.
+  // The category comes from the optional itemSets context or the item's
+  // expanded item_set (items are listed with expand=item_set).
+  if (introducesPosting && !isExactMirror && (items || []).length > 0) {
     const itemObj = items.find((i) => i && normalizeText(i.id) === item);
-    if (itemObj && itemObj.is_active === false) {
-      return `الصنف "${itemObj.name || item}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+    if (itemObj) {
+      if (itemObj.is_active === false) {
+        return `الصنف "${itemObj.name || item}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+      const itemSetObj =
+        (itemSets || []).find((s) => s && normalizeText(s.id) === normalizeText(itemObj.item_set)) ||
+        itemObj.expand?.item_set ||
+        null;
+      if (itemSetObj && itemSetObj.is_active === false) {
+        return `فئة الصنف "${itemSetObj.name || itemObj.item_set}" معطّلة حالياً؛ لا يمكن تسجيل حركة جديدة على أصنافها.`;
+      }
     }
   }
 
@@ -1291,7 +1307,7 @@ export function getDailyTransactionsBulkDeleteGuard(selectedRows = []) {
 export function validateDailyTransactionsBulkEdit(
   patch = {},
   selectedRows = [],
-  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [], items = [] } = {}
+  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [], items = [], itemSets = [] } = {}
 ) {
   const guard = getDailyTransactionsBulkEditGuard(selectedRows);
   if (guard) return guard;
@@ -1310,7 +1326,7 @@ export function validateDailyTransactionsBulkEdit(
       relations,
       row.id,
       row,
-      { accounts, accountSets, operationTypes, records: effectiveRecords, items }
+      { accounts, accountSets, operationTypes, records: effectiveRecords, items, itemSets }
     );
     if (err) return err;
   }
