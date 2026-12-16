@@ -70,6 +70,15 @@ test("multi-enum fields coerce labels/ids, paste, and carry over as independent 
     coerceQuickEntryValue({ key: "is_stock_holding", type: "boolean", defaultValue: false }, ""),
     false
   );
+  // Pasting the exported false label preserves the classification
+  assert.equal(
+    coerceQuickEntryValue({ key: "is_stock_holding", type: "boolean", defaultValue: false }, "لا يحمل مخزوناً"),
+    false
+  );
+  assert.equal(
+    coerceQuickEntryValue({ key: "is_stock_holding", type: "boolean", defaultValue: false }, "يحمل مخزوناً"),
+    true
+  );
 });
 
 test("deriveQuickEntryFields & buildQuickEntryDefaults handle carry-over vs unique fields", () => {

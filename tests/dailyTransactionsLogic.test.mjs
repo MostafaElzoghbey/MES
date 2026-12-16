@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeTransactionTotals,
   computeWarehouseStockBalances,
+  dailyTransactionsService,
   filterAccountsForTransaction,
   findMatchingTransactionRecord,
   findMatchingTransactionRecords,
@@ -433,7 +434,7 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
   );
   const cancelledExisting = { ...lockedExisting, status: "ملغى", cancel_reason: "سبب إلغاء موثّق" };
   assert.equal(isUnchangedLockedTransactionRecord({ ...cancelledExisting }, cancelledExisting), true);
-  // A reversal row whose link is absent from the sheet never counts as unchanged
+  // A present-but-blank link that differs from the stored link counts as changed
   assert.equal(
     isUnchangedLockedTransactionRecord(
       { ...lockedExisting, reversed_transaction: "" },
@@ -445,6 +446,11 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
   const manualExisting = { ...lockedExisting, price_list: "يدوي", unit_price: 1100 };
   assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting }, manualExisting), true);
   assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting, unit_price: 999 }, manualExisting), false);
+  // Indicative prices: a supplied sheet price must match the saved one,
+  // while a blank derived price is allowed to round-trip unchanged
+  assert.equal(isUnchangedLockedTransactionRecord({ ...lockedExisting, unit_price: 1100 }, lockedExisting), true);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...lockedExisting, unit_price: "" }, lockedExisting), true);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...lockedExisting, unit_price: 999 }, lockedExisting), false);
 
   // A sheet row carries no reversed_transaction column at all: the absent
   // property means "not provided", so an approved reversal exported and
@@ -535,6 +541,16 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
       }
     ),
     /غير متاح/
+  );
+});
+
+test("createReversal rejects a future-dated reversal before any network call", async () => {
+  await assert.rejects(
+    dailyTransactionsService.createReversal(
+      { id: "t_orig", status: "معتمد", transaction_number: "OP-1", transaction_date: "2026-01-01" },
+      { records: [], transactionDate: "2099-01-01", reason: "سبب العكس" }
+    ),
+    /مستقبلي/
   );
 });
 

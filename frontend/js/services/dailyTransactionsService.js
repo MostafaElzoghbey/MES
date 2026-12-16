@@ -716,8 +716,9 @@ export function computeWarehouseStockBalances({
  * وصف "صف مقفل غير متغيّر" عند إعادة استيراد Excel: سجل معتمد أو ملغى
  * جاءت قيم صفه في الورقة مطابقة لقيمه المحفوظة، فيُتجاوز (لا فحص ولا حفظ)
  * بدل رفضه كمحاولة تعديل. الصفوف المتغيرة تبقى مرفوضة. سعر الوحدة لقوائم
- * الأسعار الاسترشادية مشتق آلياً وقد يكون فارغاً في الورقة، فلا يُقارن؛
- * والسعر اليدوي وحقل سبب الإلغاء يُقارنان حرفياً. أما الارتباط العكسي
+ * الأسعار الاسترشادية مشتق آلياً وقد يكون فارغاً في الورقة فيُسمح بفراغه،
+ * لكن أي سعر مُدخَل في الصف يُقارن بالمحفوظ؛ والسعر اليدوي وحقل سبب
+ * الإلغاء يُقارنان حرفياً. أما الارتباط العكسي
  * فغير موجود كعمود في الورقة أصلاً: غياب الخاصية من سجل الورقة يعني
  * «غير مُدخَل» فيُتجاهل، بينما وجودها (حتى فارغاً) يُقارن حرفياً.
  */
@@ -764,6 +765,18 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
     // Both prices must parse to finite numbers before comparing: a blank or
     // non-numeric sheet value is not the same as a saved price of 0
     // (roundMetric alone would map NaN to 0 and falsely match).
+    const recordPrice = parseTransactionNumberValue(record.unit_price);
+    const existingPrice = parseTransactionNumberValue(existingRecord.unit_price);
+    if (!Number.isFinite(recordPrice) || !Number.isFinite(existingPrice)) {
+      return false;
+    }
+    if (roundMetric(recordPrice) !== roundMetric(existingPrice)) {
+      return false;
+    }
+  } else if (normalizeText(record.unit_price) !== "") {
+    // Indicative lists: the sheet may leave the derived price blank, but a
+    // supplied price is exported data — if it differs from the saved one
+    // the row changed and must be rejected, not silently skipped.
     const recordPrice = parseTransactionNumberValue(record.unit_price);
     const existingPrice = parseTransactionNumberValue(existingRecord.unit_price);
     if (!Number.isFinite(recordPrice) || !Number.isFinite(existingPrice)) {
@@ -1203,6 +1216,9 @@ export const dailyTransactionsService = {
     const isoDate = toIsoDateString(transactionDate);
     if (!isoDate) {
       throw new Error("يرجى إدخال تاريخ صالح للحركة العكسية.");
+    }
+    if (isoDate > getTodayIsoDate()) {
+      throw new Error("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
     }
     const originalDate = toIsoDateString(originalRecord.transaction_date);
     if (originalDate && isoDate < originalDate) {

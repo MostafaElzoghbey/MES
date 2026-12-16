@@ -131,7 +131,11 @@ export function coerceQuickEntryValue(field, rawValue, row = null) {
     if (typeof rawValue === "boolean") return rawValue;
     const norm = normalizeText(rawValue).toLowerCase();
     if (!norm) return field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
-    return !["0", "false", "no", "لا", "معطل", "معطلة", "غير نشط", "فرعي", "فرعية", "غير أساسي", "غير أساسية"].includes(norm);
+    return ![
+      "0", "false", "no", "لا", "معطل", "معطلة", "غير نشط", "فرعي", "فرعية", "غير أساسي", "غير أساسية",
+      // Export label of accountsSets.is_stock_holding = false (with/without tanween)
+      "لا يحمل مخزوناً", "لا يحمل مخزونا",
+    ].includes(norm);
   }
   if (field.type === "multi-enum") {
     if (Array.isArray(rawValue)) {
