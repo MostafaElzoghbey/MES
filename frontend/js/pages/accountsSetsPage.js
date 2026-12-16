@@ -579,7 +579,7 @@ export function createAccountsSetsPage(container) {
       fields: [
         { key: "name", label: "اسم فئة الحساب", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: الأصول" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
-        { key: "is_stock_holding", label: "يحمل مخزوناً", type: "boolean" },
+        { key: "is_stock_holding", label: "يحمل مخزوناً", type: "boolean", defaultValue: false },
       ],
       validate: (record, allRows) => validateAccountSetPayload(record, allRows, null),
       onCreateRow: (record) => accountsSetsService.create(record),

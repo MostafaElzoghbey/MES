@@ -59,6 +59,17 @@ test("multi-enum fields coerce labels/ids, paste, and carry over as independent 
   assert.deepEqual(rows[0].allowed_sets, []);
 
   assert.equal(isQuickEntryRowEmpty({ allowed_sets: ["set_a"] }, fields), false);
+
+  // An explicit false default overrides the engine's boolean-true default
+  // (accountsSets quick entry must not mark new categories stock-holding)
+  assert.deepEqual(
+    buildQuickEntryDefaults([{ key: "is_stock_holding", type: "boolean", defaultValue: false }]),
+    { is_stock_holding: false }
+  );
+  assert.equal(
+    coerceQuickEntryValue({ key: "is_stock_holding", type: "boolean", defaultValue: false }, ""),
+    false
+  );
 });
 
 test("deriveQuickEntryFields & buildQuickEntryDefaults handle carry-over vs unique fields", () => {
