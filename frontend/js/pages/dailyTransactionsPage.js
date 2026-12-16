@@ -19,6 +19,7 @@ import {
   filterAccountsForTransaction,
   findItemUnitRelation,
   findMatchingTransactionRecord,
+  findMatchingTransactionRecords,
   findOperationTypeRecord,
   findReorderSourceWarehouse,
   generateNextTransactionNumber,
@@ -1163,6 +1164,32 @@ export function createDailyTransactionsPage(container) {
       const rel = getActiveRelation();
       const availableOptions = getAvailablePriceOptionsForRelation(rel);
 
+      // A draft whose saved indicative list disappeared from the relation
+      // (price cleared to zero afterwards) must stay selectable: the
+      // server freezes the saved price while item/unit are unchanged.
+      // New movements and changed item/unit keep unavailable lists hidden.
+      const initialPriceListValue = normalizeText(initialData?.price_list);
+      const initialIndicativeOption = PRICE_LIST_OPTIONS.find(
+        (o) => !o.isManual && normalizeText(o.value) === initialPriceListValue
+      );
+      const initialUnitPrice = Number(initialData?.unit_price);
+      if (
+        initialIndicativeOption &&
+        matchesInitialItemUnit() &&
+        Number.isFinite(initialUnitPrice) &&
+        initialUnitPrice > 0 &&
+        !availableOptions.some((o) => o.value === initialIndicativeOption.value)
+      ) {
+        const manualIndex = availableOptions.findIndex((o) => o.isManual);
+        availableOptions.splice(manualIndex === -1 ? availableOptions.length : manualIndex, 0, {
+          value: initialIndicativeOption.value,
+          label: initialIndicativeOption.label,
+          fieldKey: initialIndicativeOption.fieldKey,
+          price: initialUnitPrice,
+          isManual: false,
+        });
+      }
+
       priceListSelect.replaceChildren(
         ...availableOptions.map((opt) => {
           const displayPrice =
@@ -1827,15 +1854,17 @@ export function createDailyTransactionsPage(container) {
           confirmBtn.disabled = true;
           confirmBtn.textContent = "جاري التنفيذ...";
           try {
-            await dailyTransactionsService.createReversal(rec, {
+            const submittedStatus = reversalStatusSelect.value;
+            const createdReversal = await dailyTransactionsService.createReversal(rec, {
               relations: state.itemUnitsRelations,
               records: state.records,
               transactionDate: isoDate,
               reason: reasonInput.value,
-              status: reversalStatusSelect.value,
+              status: submittedStatus,
             });
+            const savedStatus = normalizeText(createdReversal?.status) || submittedStatus;
             showToast(
-              reversalStatusSelect.value === "معتمد"
+              savedStatus === "معتمد"
                 ? "تم إنشاء واعتماد الحركة العكسية وعكس الأرصدة بنجاح."
                 : "تم إنشاء الحركة العكسية كمسودة؛ اعتمدها لتطبيق أثرها على الأرصدة.",
               "success"
@@ -2532,7 +2561,12 @@ export function createDailyTransactionsPage(container) {
         }
         let updated = 0;
         let failed = 0;
-        for (const rec of selectedRows) {
+        // Apply in date order so a batch containing a receipt and a later
+        // issue from it validates against the server ledger correctly.
+        const orderedRows = [...selectedRows].sort((a, b) =>
+          (toIsoDateString(a.transaction_date) || "").localeCompare(toIsoDateString(b.transaction_date) || "")
+        );
+        for (const rec of orderedRows) {
           if (rec.status !== "مسودة") {
             failed++;
             continue;
@@ -2630,15 +2664,30 @@ export function createDailyTransactionsPage(container) {
       // records by the composite key (number + date + type + accounts +
       // item + unit + quantity) — this is what enables update mode at all.
       findExisting: (record, list) => findMatchingTransactionRecord(record, list),
-      validateRecord: (record, _list, editingId) => {
+      validateRecord: (record, _list, editingId, importContext) => {
         const existing = editingId ? state.records.find((r) => r.id === editingId) || null : null;
-        // reversed_transaction has no Excel column: when the sheet row does
-        // not carry it, keep the stored link so validation (and any later
-        // save of a matched draft) never loses the reversal relationship.
-        const effectiveRecord =
-          existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")
-            ? { ...record, reversed_transaction: existing.reversed_transaction || "" }
-            : record;
+        // Restore stored fields the sheet cannot carry:
+        // - reversed_transaction has no Excel column at all, so a row that
+        //   does not carry it keeps the stored link;
+        // - cancel_reason is restored only when its column was omitted
+        //   from the import mapping — a mapped column left blank in the
+        //   sheet stays blank (intentional), it is never overridden.
+        const effectiveRecord = existing ? { ...record } : record;
+        if (existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")) {
+          effectiveRecord.reversed_transaction = existing.reversed_transaction || "";
+        }
+        if (
+          existing &&
+          importContext?.mapping &&
+          importContext.mapping.cancel_reason === undefined
+        ) {
+          effectiveRecord.cancel_reason = existing.cancel_reason || "";
+        }
+        // Ambiguous composite key: several stored records match this row,
+        // so writing to any one of them could corrupt the wrong record.
+        if (existing && findMatchingTransactionRecords(effectiveRecord, state.records).length > 1) {
+          return "تعذر تحديد الحركة المقصودة من هذا الصف: توجد أكثر من حركة مطابقة لنفس رقم العملية والتاريخ والحسابات والصنف والوحدة والكمية، فلم يتم التحديث.";
+        }
         // Unchanged locked (approved/cancelled) rows round-tripping through
         // Excel are skipped instead of being rejected as edits
         if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return null;
@@ -2650,13 +2699,22 @@ export function createDailyTransactionsPage(container) {
         });
       },
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
-      onUpdateRow: (id, record) => {
+      onUpdateRow: (id, record, importContext) => {
         const existing = state.records.find((r) => r.id === id) || null;
-        const effectiveRecord =
-          existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")
-            ? { ...record, reversed_transaction: existing.reversed_transaction || "" }
-            : record;
-        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return existing;
+        const effectiveRecord = existing ? { ...record } : record;
+        if (existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")) {
+          effectiveRecord.reversed_transaction = existing.reversed_transaction || "";
+        }
+        if (
+          existing &&
+          importContext?.mapping &&
+          importContext.mapping.cancel_reason === undefined
+        ) {
+          effectiveRecord.cancel_reason = existing.cancel_reason || "";
+        }
+        // Returning null signals "no-op skip" to the importer (see
+        // excelModal): the row is reported as skipped, not updated.
+        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return null;
         return dailyTransactionsService.update(id, effectiveRecord, state.itemUnitsRelations, existing);
       },
       onImportComplete: () => loadData(),

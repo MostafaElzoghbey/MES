@@ -117,6 +117,7 @@ onRecordValidate((e) => {
       if (origStatus === "مسودة" && status === "ملغى" && !cancelReason) {
         throw new BadRequestError("يجب إدخال سبب الإلغاء الموثق عند إلغاء مسودة.");
       }
+
     }
   }
 
@@ -148,8 +149,14 @@ onRecordValidate((e) => {
     throw new BadRequestError("تاريخ الحركة غير صالح تقويمياً.");
   }
   const nowForDate = new Date();
-  const todayIso = `${nowForDate.getFullYear()}-${String(nowForDate.getMonth() + 1).padStart(2, "0")}-${String(nowForDate.getDate()).padStart(2, "0")}`;
-  if (isoDate > todayIso) {
+  // One-day tolerance for server/client timezone skew: a server running in
+  // UTC would otherwise reject "today" for users ahead of UTC during their
+  // first hours of the day. Dates beyond tomorrow stay rejected.
+  const tomorrowDate = new Date(
+    Date.UTC(nowForDate.getFullYear(), nowForDate.getMonth(), nowForDate.getDate()) + 86400000
+  );
+  const tomorrowIso = `${tomorrowDate.getUTCFullYear()}-${String(tomorrowDate.getUTCMonth() + 1).padStart(2, "0")}-${String(tomorrowDate.getUTCDate()).padStart(2, "0")}`;
+  if (isoDate > tomorrowIso) {
     throw new BadRequestError("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
   }
 
@@ -533,7 +540,18 @@ onRecordValidate((e) => {
     if (isoDate < extractIsoDate(origTx.getString("transaction_date"))) {
       throw new BadRequestError("لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية.");
     }
-    if (!normalizeText(record.getString("notes"))) {
+    // Exception: cancelling a draft reversal (documented in cancel_reason,
+    // enforced in section 1) with the audit link intact must stay possible
+    // even for legacy drafts created before the notes requirement, since
+    // cancellation has no stock effect. Edits and approvals keep the full
+    // reason requirement.
+    const isDocumentedDraftCancel =
+      Boolean(originalRecord) &&
+      normalizeText(originalRecord.getString("status")) === "مسودة" &&
+      status === "ملغى" &&
+      Boolean(cancelReason) &&
+      getReversedTransactionId(originalRecord) === reversedTransaction;
+    if (!isDocumentedDraftCancel && !normalizeText(record.getString("notes"))) {
       throw new BadRequestError("سبب إنشاء الحركة العكسية مطلوب ويُدوَّن في ملاحظات الحركة.");
     }
   }
@@ -550,19 +568,31 @@ onRecordValidate((e) => {
   // Drafts are unchecked until
   // approval; already-approved records are not re-checked on no-op updates.
   // Skipped on legacy pre-status collections (seed migrations).
+  // Atomicity: PocketBase wraps API record writes in a DB transaction and
+  // this validation runs inside it, so a concurrent approval from the same
+  // source either observes the committed first approval or fails its
+  // snapshot write-upgrade instead of over-approving silently.
   const introducesStockEffect =
     hasStatusField && status === "معتمد" && (record.isNew() || approvingDraft);
   if (introducesStockEffect && totalQuantity > 0) {
-    let fromSetName = "";
+    // Classify by the stable is_stock_holding flag, not the editable
+    // display name: renaming a set must not silently disable this check
+    // (operation-type permissions already key on set IDs). Collections
+    // predating the flag fall back to the seeded display names.
+    let isStockHolding = false;
     try {
-      fromSetName = normalizeText(
-        $app.findRecordById("accountsSets", fromAccountRec.getString("account_set")).getString("name")
-      );
+      const fromSetRec = $app.findRecordById("accountsSets", fromAccountRec.getString("account_set"));
+      const fromSetCol = fromSetRec.collection();
+      if (fromSetCol && fromSetCol.fields.getByName("is_stock_holding")) {
+        isStockHolding = fromSetRec.getBool("is_stock_holding");
+      } else {
+        isStockHolding =
+          ["مخزن", "منفذ بيع", "سيارة"].indexOf(normalizeText(fromSetRec.getString("name"))) !== -1;
+      }
     } catch (_) {
-      fromSetName = "";
+      isStockHolding = false;
     }
-    const stockHoldingSetNames = ["مخزن", "منفذ بيع", "سيارة"];
-    if (stockHoldingSetNames.indexOf(fromSetName) !== -1) {
+    if (isStockHolding) {
       const netByDate = new Map();
       const addDelta = (dateIso, delta) => {
         if (!dateIso || !delta) return;
@@ -646,6 +676,56 @@ onRecordValidate((e) => {
   return e.next();
 }, "dailyTransactions");
 
+// Approval must bind to the exact draft version the approver reviewed.
+// Clients send that version (the record's `updated` value as seen) in the
+// X-Expected-Updated header — the body field itself is sanitized by
+// PocketBase before hooks run, so it cannot carry the token. If the draft
+// changed meanwhile (e.g. a draft reversal retargeted to another
+// transaction after review), the approval is rejected and must be
+// re-reviewed. Requests without the header keep working (legacy callers).
+onRecordUpdateRequest((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const requestInfo = typeof e.requestInfo === "function" ? e.requestInfo() : e.requestInfo;
+  const headers = (requestInfo && requestInfo.headers) || {};
+  let expectedUpdated = "";
+  for (const key of Object.keys(headers)) {
+    // PocketBase normalizes header names to lowercase snake_case.
+    if (String(key).toLowerCase().replace(/_/g, "-") === "x-expected-updated") {
+      expectedUpdated = String(headers[key] || "").trim();
+      break;
+    }
+  }
+  if (!expectedUpdated) return e.next();
+
+  const normalizeText = (val) => String(val || "").trim().replace(/\s+/g, " ");
+  // e.record is already filled with the submitted data at this stage;
+  // the stored version is available via original().
+  const storedRecord = record.original() || record;
+  if (normalizeText(storedRecord.getString("status")) !== "مسودة") return e.next();
+
+  const body = (requestInfo && requestInfo.body) || {};
+  const nextStatus =
+    body.status !== undefined ? normalizeText(body.status) : normalizeText(storedRecord.getString("status"));
+  if (nextStatus !== "معتمد") return e.next();
+
+  const storedUpdated = normalizeText(storedRecord.getString("updated"));
+  const expectedMs = Date.parse(expectedUpdated);
+  const storedMs = Date.parse(storedUpdated);
+  const mismatch =
+    Number.isFinite(expectedMs) && Number.isFinite(storedMs)
+      ? expectedMs !== storedMs
+      : expectedUpdated !== storedUpdated;
+  if (storedUpdated && mismatch) {
+    throw new BadRequestError(
+      "تغيرت هذه المسودة بعد مراجعتها (ربما تم تعديل هدف الحركة العكسية أو بياناتها)؛ أعد تحميلها ومراجعة النسخة الحالية قبل الاعتماد."
+    );
+  }
+
+  return e.next();
+}, "dailyTransactions");
+
 onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
@@ -709,19 +789,29 @@ onRecordAfterCreateSuccess((e) => {
     }
     if (!reorders || reorders.length === 0) return;
 
-    const approvedTxs = $app.findRecordsByFilter(
-      "dailyTransactions",
-      "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-      "",
-      5000,
-      0,
-      { wh: whId, itm: itemId }
-    );
+    // Page through the full approved ledger (no row cap) so the
+    // projection is never truncated. Inlined per handler because
+    // PocketBase compiles each hook handler in its own scope.
     let baseNet = 0;
-    for (const tx of approvedTxs) {
-      const qty = Number(tx.get("total_quantity")) || 0;
-      if (tx.getString("to_account") === whId) baseNet += qty;
-      if (tx.getString("from_account") === whId) baseNet -= qty;
+    const pageSize = 1000;
+    let offset = 0;
+    while (true) {
+      const batch = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+        "transaction_date,id",
+        pageSize,
+        offset,
+        { wh: whId, itm: itemId }
+      );
+      if (!batch || batch.length === 0) break;
+      for (const tx of batch) {
+        const qty = Number(tx.get("total_quantity")) || 0;
+        if (tx.getString("to_account") === whId) baseNet += qty;
+        if (tx.getString("from_account") === whId) baseNet -= qty;
+      }
+      if (batch.length < pageSize) break;
+      offset += batch.length;
     }
 
     for (const rl of reorders) {
@@ -783,19 +873,29 @@ onRecordAfterUpdateSuccess((e) => {
     }
     if (!reorders || reorders.length === 0) return;
 
-    const approvedTxs = $app.findRecordsByFilter(
-      "dailyTransactions",
-      "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-      "",
-      5000,
-      0,
-      { wh: whId, itm: itemId }
-    );
+    // Page through the full approved ledger (no row cap) so the
+    // projection is never truncated. Inlined per handler because
+    // PocketBase compiles each hook handler in its own scope.
     let baseNet = 0;
-    for (const tx of approvedTxs) {
-      const qty = Number(tx.get("total_quantity")) || 0;
-      if (tx.getString("to_account") === whId) baseNet += qty;
-      if (tx.getString("from_account") === whId) baseNet -= qty;
+    const pageSize = 1000;
+    let offset = 0;
+    while (true) {
+      const batch = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+        "transaction_date,id",
+        pageSize,
+        offset,
+        { wh: whId, itm: itemId }
+      );
+      if (!batch || batch.length === 0) break;
+      for (const tx of batch) {
+        const qty = Number(tx.get("total_quantity")) || 0;
+        if (tx.getString("to_account") === whId) baseNet += qty;
+        if (tx.getString("from_account") === whId) baseNet -= qty;
+      }
+      if (batch.length < pageSize) break;
+      offset += batch.length;
     }
 
     for (const rl of reorders) {
@@ -851,19 +951,29 @@ onRecordAfterDeleteSuccess((e) => {
     }
     if (!reorders || reorders.length === 0) return;
 
-    const approvedTxs = $app.findRecordsByFilter(
-      "dailyTransactions",
-      "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-      "",
-      5000,
-      0,
-      { wh: whId, itm: itemId }
-    );
+    // Page through the full approved ledger (no row cap) so the
+    // projection is never truncated. Inlined per handler because
+    // PocketBase compiles each hook handler in its own scope.
     let baseNet = 0;
-    for (const tx of approvedTxs) {
-      const qty = Number(tx.get("total_quantity")) || 0;
-      if (tx.getString("to_account") === whId) baseNet += qty;
-      if (tx.getString("from_account") === whId) baseNet -= qty;
+    const pageSize = 1000;
+    let offset = 0;
+    while (true) {
+      const batch = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+        "transaction_date,id",
+        pageSize,
+        offset,
+        { wh: whId, itm: itemId }
+      );
+      if (!batch || batch.length === 0) break;
+      for (const tx of batch) {
+        const qty = Number(tx.get("total_quantity")) || 0;
+        if (tx.getString("to_account") === whId) baseNet += qty;
+        if (tx.getString("from_account") === whId) baseNet -= qty;
+      }
+      if (batch.length < pageSize) break;
+      offset += batch.length;
     }
 
     for (const rl of reorders) {

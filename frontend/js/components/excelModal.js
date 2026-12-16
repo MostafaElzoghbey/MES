@@ -148,6 +148,12 @@ export function openExcelImportModal({
 
     const workingExisting = [...existingRows];
     const results = [];
+    // In update mode each existing record may be claimed by only one sheet
+    // row per evaluation: a second row matching the same record would
+    // silently overwrite the first row's write, so it is reported as an
+    // ambiguous error instead of being written.
+    const claimedExistingIds = new Set();
+    const importContext = { mapping: analysis?.mapping || null };
 
     for (const item of mapped) {
       const existing = typeof findExisting === "function"
@@ -156,8 +162,18 @@ export function openExcelImportModal({
 
       if (existing) {
         if (conflictMode === "update" && typeof onUpdateRow === "function") {
+          if (claimedExistingIds.has(existing.id)) {
+            results.push({
+              ...item,
+              status: "error",
+              reason: "صف مكرر أو غير محدد: يطابق هذا الصف سجلاً طابقه صف آخر في نفس الملف، فلم تتم كتابته.",
+              existing,
+            });
+            continue;
+          }
+          claimedExistingIds.add(existing.id);
           const err = typeof validateRecord === "function"
-            ? validateRecord(item.record, workingExisting, existing.id)
+            ? validateRecord(item.record, workingExisting, existing.id, importContext)
             : null;
           if (err) {
             results.push({ ...item, status: "error", reason: err, existing });
@@ -171,7 +187,7 @@ export function openExcelImportModal({
       }
 
       const err = typeof validateRecord === "function"
-        ? validateRecord(item.record, workingExisting, null)
+        ? validateRecord(item.record, workingExisting, null, importContext)
         : null;
 
       if (err) {
@@ -713,9 +729,17 @@ export function openExcelImportModal({
       const rowKey = item.excelRowNumber ?? item.rowNumber;
       try {
         if (item.status === "update" && typeof onUpdateRow === "function" && item.existing) {
-          await onUpdateRow(item.existing.id, item.record);
-          updated++;
-          outcomesByRow.set(rowKey, { status: "updated", reason: "تم التحديث بنجاح" });
+          // Handlers may return null to signal a deliberate no-op (e.g. an
+          // unchanged locked row): report it as skipped, not updated.
+          const updateResult = await onUpdateRow(item.existing.id, item.record, {
+            mapping: analysis?.mapping || null,
+          });
+          if (updateResult === null) {
+            outcomesByRow.set(rowKey, { status: "skipped", reason: "بدون تغيير (تم تخطيه)" });
+          } else {
+            updated++;
+            outcomesByRow.set(rowKey, { status: "updated", reason: "تم التحديث بنجاح" });
+          }
         } else if (item.status === "create" && typeof onCreateRow === "function") {
           await onCreateRow(item.record);
           created++;

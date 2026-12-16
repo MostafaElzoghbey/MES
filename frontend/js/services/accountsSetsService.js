@@ -30,6 +30,7 @@ export const accountsSetsService = {
     return pbClient.create("accountsSets", {
       name: normalizeText(data.name),
       is_active: data.is_active !== false,
+      is_stock_holding: Boolean(data.is_stock_holding),
       notes: normalizeText(data.notes),
     });
   },
@@ -38,6 +39,7 @@ export const accountsSetsService = {
     return pbClient.update("accountsSets", id, {
       name: normalizeText(data.name),
       is_active: Boolean(data.is_active),
+      is_stock_holding: Boolean(data.is_stock_holding),
       notes: normalizeText(data.notes),
     });
   },

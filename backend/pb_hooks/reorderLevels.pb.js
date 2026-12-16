@@ -162,19 +162,28 @@ onRecordValidate((e) => {
   try {
     const txCol = $app.findCollectionByNameOrId("dailyTransactions");
     if (txCol && txCol.fields.getByName("status")) {
-      const approvedTxs = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-        "",
-        5000,
-        0,
-        { wh: warehouseId, itm: itemId }
-      );
+      // Page through the full approved ledger: a single capped fetch
+      // would silently drop movements beyond the cap and misstate stock.
       let baseNet = 0;
-      for (const tx of approvedTxs) {
-        const qty = Number(tx.get("total_quantity")) || 0;
-        if (tx.getString("to_account") === warehouseId) baseNet += qty;
-        if (tx.getString("from_account") === warehouseId) baseNet -= qty;
+      const pageSize = 1000;
+      let offset = 0;
+      while (true) {
+        const batch = $app.findRecordsByFilter(
+          "dailyTransactions",
+          "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
+          "transaction_date,id",
+          pageSize,
+          offset,
+          { wh: warehouseId, itm: itemId }
+        );
+        if (!batch || batch.length === 0) break;
+        for (const tx of batch) {
+          const qty = Number(tx.get("total_quantity")) || 0;
+          if (tx.getString("to_account") === warehouseId) baseNet += qty;
+          if (tx.getString("from_account") === warehouseId) baseNet -= qty;
+        }
+        if (batch.length < pageSize) break;
+        offset += batch.length;
       }
       let factor = 1;
       const rels = $app.findRecordsByFilter(

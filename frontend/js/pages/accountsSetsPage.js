@@ -105,6 +105,22 @@ export function createAccountsSetsPage(container) {
         { value: false, label: "المعطلة فقط" },
       ],
     },
+    {
+      key: "is_stock_holding",
+      label: "يحمل مخزوناً",
+      type: "boolean",
+      aliases: ["يحمل مخزونًا", "يحمل مخزوناً", "مخزنية", "stock_holding", "is_stock_holding"],
+      hideInTable: true,
+      hideInCard: true,
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      exportLabels: ["يحمل مخزوناً", "لا يحمل مخزوناً"],
+      filterOptions: [
+        { value: true, label: "يحمل مخزوناً فقط" },
+        { value: false, label: "لا يحمل مخزوناً فقط" },
+      ],
+    },
   ];
 
   function openAccountSetFormModal(existingAccountSet = null, { duplicateFrom = null } = {}) {
@@ -151,6 +167,11 @@ export function createAccountsSetsPage(container) {
     });
     notesInput.value = initialData?.notes || "";
 
+    const stockHoldingInput = el("input", {
+      type: "checkbox",
+      checked: Boolean(initialData?.is_stock_holding),
+    });
+
     const submitLabel = isEdit
       ? "حفظ التعديلات"
       : isDuplicate
@@ -192,6 +213,7 @@ export function createAccountsSetsPage(container) {
         const payload = {
           name: nameInput.value,
           is_active: isEdit ? Boolean(existingAccountSet.is_active) : true,
+          is_stock_holding: Boolean(stockHoldingInput.checked),
           notes: notesInput.value,
         };
 
@@ -259,6 +281,12 @@ export function createAccountsSetsPage(container) {
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات" }),
         notesInput,
+      ]),
+      el("div", { className: "form-field form-field--full" }, [
+        el("label", { className: "op-sets-checklist__item" }, [
+          stockHoldingInput,
+          el("span", { text: "فئة تحمل مخزوناً (تخضع لفحص توافر الرصيد عند الصرف)" }),
+        ]),
       ]),
     ]);
 

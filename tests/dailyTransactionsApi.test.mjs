@@ -79,7 +79,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // find existing records and every row is created as a duplicate
   const pageSource = await (await fetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
   assert.ok(
-    pageSource.includes("findExisting: (record, list) => findMatchingTransactionRecord(record, list)"),
+    pageSource.includes("findExisting:") && pageSource.includes("findMatchingTransactionRecord("),
     "Daily transactions Excel config must define findExisting"
   );
 
@@ -677,12 +677,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   ).json();
   assert.equal(rlAfterOverIssue.items[0].current_stock, 140);
 
-  // Future-dated movements are rejected
+  // Future-dated movements are rejected (derived +30 days so the case
+  // stays in the future on any run date)
+  const futureDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
   const futureRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      transaction_date: "2027-01-01",
+      transaction_date: futureDate,
       transaction_number: "AUTO",
       transaction_type: "بيع",
       from_account: mainWarehouse.id,
@@ -1005,9 +1007,19 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   ).json();
   assert.equal(rlBeforeDraftRevApprove.items[0].current_stock, 149);
 
+  // Approving with a stale version token (the draft changed after review)
+  // is rejected; approving with the reviewed version succeeds
+  const staleApproveRes = await fetch(`${TX_URL}/${draftRevTx.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "X-Expected-Updated": "2000-01-01 00:00:00.000Z" },
+    body: JSON.stringify({ status: "معتمد" }),
+  });
+  assert.equal(staleApproveRes.status, 400);
+  assert.match((await staleApproveRes.json()).message, /تغيرت هذه المسودة/);
+
   const approveDraftRevRes = await fetch(`${TX_URL}/${draftRevTx.id}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Expected-Updated": draftRevTx.updated },
     body: JSON.stringify({ status: "معتمد" }),
   });
   assert.equal(approveDraftRevRes.status, 200);
@@ -1019,4 +1031,106 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterDraftRevApprove.items[0].current_stock, 145);
+
+  // 13. Legacy draft reversal with empty notes: clearing notes on a normal
+  // edit stays rejected, but the documented draft-to-cancelled transition
+  // with the audit link intact is allowed despite the empty notes
+  const legacyCancelTargetRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-21",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(legacyCancelTargetRes.status, 200);
+  const legacyCancelTarget = await legacyCancelTargetRes.json();
+
+  const legacyDraftRevRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-21",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: mainWarehouse.id,
+      to_account: supplierAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "يدوي",
+      unit_price: legacyCancelTarget.unit_price,
+      status: "مسودة",
+      reversed_transaction: legacyCancelTarget.id,
+      notes: "عكسية مسودة قديمة",
+    }),
+  });
+  assert.equal(legacyDraftRevRes.status, 200);
+  const legacyDraftRev = await legacyDraftRevRes.json();
+
+  const clearNotesRes = await fetch(`${TX_URL}/${legacyDraftRev.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes: "" }),
+  });
+  assert.equal(clearNotesRes.status, 400);
+  assert.match((await clearNotesRes.json()).message, /سبب إنشاء الحركة العكسية مطلوب/);
+
+  const legacyCancelRes = await fetch(`${TX_URL}/${legacyDraftRev.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء مسودة عكسية موثّق", notes: "" }),
+  });
+  assert.equal(legacyCancelRes.status, 200);
+  assert.equal((await legacyCancelRes.json()).status, "ملغى");
+
+  // 14. Stock classification keys on the is_stock_holding flag, not the
+  // display name: renaming the warehouse set keeps the overdraw guard on
+  const setsRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=50`);
+  assert.equal(setsRes.status, 200);
+  const warehouseSet = (await setsRes.json()).items.find((s) => s.name === "مخزن");
+  assert.ok(warehouseSet, "Seeded warehouse account set should exist");
+  assert.equal(warehouseSet.is_stock_holding, true);
+
+  const renameSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "مخزن رئيسي" }),
+  });
+  assert.equal(renameSetRes.status, 200);
+  assert.equal((await renameSetRes.json()).is_stock_holding, true);
+
+  const renamedOverIssueRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-21",
+      transaction_number: "AUTO",
+      transaction_type: "بيع",
+      from_account: mainWarehouse.id,
+      to_account: customerAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 99999,
+      price_list: "سعر جملة",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(renamedOverIssueRes.status, 400);
+  assert.match((await renamedOverIssueRes.json()).message, /لا يكفي/);
+
+  const restoreSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "مخزن" }),
+  });
+  assert.equal(restoreSetRes.status, 200);
 });

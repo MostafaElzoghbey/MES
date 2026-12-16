@@ -1,7 +1,6 @@
 import { pbClient } from "../api/pbClient.js";
 import {
   formatDateDmy,
-  formatNumber,
   getTodayDmyDate,
   getTodayIsoDate,
   normalizeText,
@@ -762,10 +761,15 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
   }
 
   if (normalizeText(record.price_list || existingRecord.price_list) === "يدوي") {
-    if (
-      roundMetric(parseTransactionNumberValue(record.unit_price)) !==
-      roundMetric(parseTransactionNumberValue(existingRecord.unit_price))
-    ) {
+    // Both prices must parse to finite numbers before comparing: a blank or
+    // non-numeric sheet value is not the same as a saved price of 0
+    // (roundMetric alone would map NaN to 0 and falsely match).
+    const recordPrice = parseTransactionNumberValue(record.unit_price);
+    const existingPrice = parseTransactionNumberValue(existingRecord.unit_price);
+    if (!Number.isFinite(recordPrice) || !Number.isFinite(existingPrice)) {
+      return false;
+    }
+    if (roundMetric(recordPrice) !== roundMetric(existingPrice)) {
       return false;
     }
   }
@@ -780,37 +784,40 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
  * رقم العملية + التاريخ + النوع + الحسابان + الصنف + الوحدة + الكمية
  * (الحسابات والصنف والوحدة تصل كمعرّفات بعد تحويل أسمائها عند الربط).
  * صفوف «قيد الإنشاء» في نفس الاستيراد (معرّفات __pending_) لا تُطابَق.
- * عند وجود سطور متطابقة تماماً يُعاد أول سجل مطابق.
+ * تُعاد كل المطابقات: أكثر من واحدة تعني صفاً غامضاً يجب ألا يُكتَب
+ * (انظر فحص الغموض في صفحة الاستيراد).
  */
-export function findMatchingTransactionRecord(record, records = []) {
-  if (!record || !Array.isArray(records)) return null;
+export function findMatchingTransactionRecords(record, records = []) {
+  if (!record || !Array.isArray(records)) return [];
 
   const transactionNumber = normalizeText(toWesternDigits(record.transaction_number));
-  if (!transactionNumber) return null;
+  if (!transactionNumber) return [];
 
   const recordDate = toIsoDateString(record.transaction_date);
-  if (!recordDate) return null;
+  if (!recordDate) return [];
 
   const quantity = parseTransactionNumberValue(record.quantity);
-  if (Number.isNaN(quantity)) return null;
+  if (Number.isNaN(quantity)) return [];
 
   const sameText = (a, b) => normalizeText(a) === normalizeText(b);
 
-  return (
-    records.find(
-      (r) =>
-        r &&
-        !String(r.id || "").startsWith("__pending_") &&
-        normalizeText(toWesternDigits(r.transaction_number)) === transactionNumber &&
-        toIsoDateString(r.transaction_date) === recordDate &&
-        sameText(r.transaction_type, record.transaction_type) &&
-        sameText(r.from_account, record.from_account) &&
-        sameText(r.to_account, record.to_account) &&
-        sameText(r.item, record.item) &&
-        sameText(r.unit, record.unit) &&
-        roundMetric(Number(r.quantity)) === roundMetric(quantity)
-    ) || null
+  return records.filter(
+    (r) =>
+      r &&
+      !String(r.id || "").startsWith("__pending_") &&
+      normalizeText(toWesternDigits(r.transaction_number)) === transactionNumber &&
+      toIsoDateString(r.transaction_date) === recordDate &&
+      sameText(r.transaction_type, record.transaction_type) &&
+      sameText(r.from_account, record.from_account) &&
+      sameText(r.to_account, record.to_account) &&
+      sameText(r.item, record.item) &&
+      sameText(r.unit, record.unit) &&
+      roundMetric(Number(r.quantity)) === roundMetric(quantity)
   );
+}
+
+export function findMatchingTransactionRecord(record, records = []) {
+  return findMatchingTransactionRecords(record, records)[0] || null;
 }
 
 export function validateDailyTransactionPayload(
@@ -949,8 +956,9 @@ export function validateDailyTransactionPayload(
   }
 
   // Snapshot precedence (mirrors the server hook): editing an existing
-  // record whose item/unit are unchanged keeps the conversion factor saved
-  // on that record, even if the relation was edited after entry. Only
+  // record whose item/unit are unchanged keeps the economics saved on that
+  // record (see the indicative-price exemption below and the snapshot-aware
+  // request body), even if the relation was edited after entry. Only
   // brand-new movements (or changed item/unit) use the current relation.
   const sameItemUnitAsExisting = Boolean(
     editingId &&
@@ -958,41 +966,18 @@ export function validateDailyTransactionPayload(
     normalizeText(existingRecord.item) === item &&
     normalizeText(existingRecord.unit) === unit
   );
-  const frozenFactor = sameItemUnitAsExisting ? Number(existingRecord.conversion_factor) : NaN;
-  const factor = Number.isFinite(frozenFactor) && frozenFactor > 0 ? frozenFactor : relationFactor;
-
   const quantity = parseTransactionNumberValue(payload.quantity);
   if (Number.isNaN(quantity) || quantity <= 0) {
     return "يرجى إدخال كمية صالحة أكبر من 0.";
   }
 
-  // Client-side mirror of the server stock-availability rule (the server
-  // replays the full chronological ledger and remains authoritative):
-  // an approved outflow from a stock-holding location must not exceed its
-  // current approved balance for the item.
-  const introducesStockEffect =
-    status === "معتمد" &&
-    (!editingId || normalizeText(existingRecord?.status) === "مسودة");
-  if (introducesStockEffect && Array.isArray(records) && records.length > 0 && accounts.length > 0) {
-    const fromAccObj = accounts.find((a) => a.id === fromAccount);
-    const fromSetName = getAccountSetName(fromAccObj, accountSets);
-    const stockHoldingSetNames = ["مخزن", "منفذ بيع", "سيارة"];
-    if (fromAccObj && stockHoldingSetNames.indexOf(fromSetName) !== -1) {
-      const outflowBase = roundMetric(quantity * factor);
-      let currentNetBase = 0;
-      for (const rec of records) {
-        if (!rec || rec.id === editingId) continue;
-        if (normalizeText(rec.status) !== "معتمد") continue;
-        if (normalizeText(rec.item) !== item) continue;
-        const recQty = Number(rec.total_quantity) || 0;
-        if (normalizeText(rec.to_account) === fromAccount) currentNetBase += recQty;
-        if (normalizeText(rec.from_account) === fromAccount) currentNetBase -= recQty;
-      }
-      if (roundMetric(currentNetBase - outflowBase) < 0) {
-        return `رصيد "${fromAccObj.name}" المتاح للصنف المحدد (${formatNumber(roundMetric(currentNetBase), 4)}) لا يكفي لهذا الصرف (${formatNumber(outflowBase, 4)} بالوحدة الأساسية). سجّل وارداً أولاً أو عدّل الكمية.`;
-      }
-    }
-  }
+  // Stock availability is intentionally NOT hard-checked here: the server
+  // replays the full chronological ledger (with same-day netting and the
+  // pre-existing-negativity attribution) and is the only authority. A
+  // client mirror using the current balance diverged from that rule
+  // (backdated approvals, bulk receipt+issue batches, legacy negative
+  // days) and could block movements the server accepts. Save-time server
+  // errors surface through the existing error banners/reports.
 
   if (!priceList || !PRICE_LIST_OPTIONS.some((p) => p.value === priceList)) {
     return "يرجى اختيار قائمة الأسعار.";
@@ -1164,13 +1149,26 @@ export const dailyTransactionsService = {
   },
 
   async update(id, data, relations = [], existingRecord = null) {
-    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations, existingRecord));
+    // When this update approves a draft, bind it to the version the caller
+    // saw (existingRecord.updated) via a header the server can verify —
+    // PocketBase sanitizes the autodate `updated` body field, so it
+    // cannot carry the token.
+    const approvesDraft =
+      normalizeText(existingRecord?.status) === "مسودة" && normalizeText(data?.status) === "معتمد";
+    const options =
+      approvesDraft && existingRecord?.updated
+        ? { headers: { "X-Expected-Updated": String(existingRecord.updated) } }
+        : {};
+    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations, existingRecord), options);
   },
 
   async approve(record) {
-    return pbClient.update("dailyTransactions", record.id, {
-      status: "معتمد",
-    });
+    return pbClient.update(
+      "dailyTransactions",
+      record.id,
+      { status: "معتمد" },
+      record?.updated ? { headers: { "X-Expected-Updated": String(record.updated) } } : {}
+    );
   },
 
   async cancelDocumented(record, cancelReason) {

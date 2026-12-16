@@ -5,6 +5,7 @@ import {
   computeWarehouseStockBalances,
   filterAccountsForTransaction,
   findMatchingTransactionRecord,
+  findMatchingTransactionRecords,
   formatDateDmy,
   generateNextTransactionNumber,
   getAvailablePriceOptionsForRelation,
@@ -225,7 +226,10 @@ test("syncQuickEntryTransactionRow keeps quick entry synced with form logic", ()
 
 test("validateDailyTransactionPayload enforces status, audit immutability, and field rules", () => {
   const baseValid = {
-    transaction_date: "10/12/2026",
+    // Derived from the running clock so fixtures that must pass date
+    // validation stay in the past on any run date (only the dedicated
+    // future-date case below uses an explicit far-future date)
+    transaction_date: getTodayIsoDate(),
     transaction_number: "OP-20261210-001",
     transaction_type: "شراء",
     from_account: "acc_sup",
@@ -324,8 +328,10 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     /غير مرتبطة بهذا الصنف/
   );
 
-  // Stock availability: an approved outflow exceeding the warehouse's
-  // approved balance for the item is rejected when records are supplied
+  // Stock availability is NOT hard-checked client-side: the server replays
+  // the chronological ledger authoritatively (a current-balance mirror
+  // diverged for backdated/batch/legacy-negative cases), so an overdraw
+  // passes client validation and is rejected at save time by the server
   const saleAccounts = [
     { id: "acc_sup", name: "مزارع النيل", account_set: "s_sup", is_active: true },
     { id: "acc_wh", name: "المخزن الرئيسي", account_set: "s_wh", is_active: true },
@@ -343,14 +349,14 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     quantity: 21,
     price_list: "سعر جملة",
   };
-  assert.match(
+  assert.equal(
     validateDailyTransactionPayload(salePayload, SAMPLE_RELATIONS, null, null, {
       accounts: saleAccounts,
       accountSets: SAMPLE_SETS,
       operationTypes: SAMPLE_OPERATION_TYPES,
       records: approvedStockRecords,
     }),
-    /لا يكفي/
+    null
   );
   assert.equal(
     validateDailyTransactionPayload({ ...salePayload, quantity: 20 }, SAMPLE_RELATIONS, null, null, {
@@ -461,10 +467,22 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
     findMatchingTransactionRecord(sheetRow, [{ ...lockedExisting, id: "__pending_3" }]),
     null
   );
+  // Ambiguous composite key: two stored records match, so the importer
+  // must report the row instead of writing to an arbitrary one of them
+  const ambiguousRecords = [lockedExisting, { ...lockedExisting, id: "t_locked_2" }];
+  assert.equal(findMatchingTransactionRecords(sheetRow, ambiguousRecords).length, 2);
 
-  // Snapshot precedence in client validation: a draft whose item/unit are
-  // unchanged keeps its saved conversion factor for the availability check
-  // even after the relation factor was edited (4 frozen vs 5 current)
+  // Manual-price comparison requires finite parsed values: a saved price
+  // of 0 is valid and matches 0, but blank/non-numeric sheet values do not
+  const zeroManualExisting = { ...lockedExisting, price_list: "يدوي", unit_price: 0 };
+  assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: 0 }, zeroManualExisting), true);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: "" }, zeroManualExisting), false);
+  assert.equal(isUnchangedLockedTransactionRecord({ ...zeroManualExisting, unit_price: "abc" }, zeroManualExisting), false);
+
+  // Client validation no longer hard-blocks on stock availability (the
+  // server replays the dated ledger with the frozen factor): a draft whose
+  // relation factor was edited after entry (4 frozen vs 5 current) passes
+  // client validation and the server makes the final decision at save
   const draftSaleExisting = {
     id: "tx_draft_sale",
     status: "مسودة",
