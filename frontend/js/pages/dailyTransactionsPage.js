@@ -2677,12 +2677,26 @@ export function createDailyTransactionsPage(container) {
           transaction_number: "",
         },
       ],
-      // The sheet carries no record id, so rows are matched to existing
-      // records by the composite key (number + date + type + accounts +
-      // item + unit + quantity) — this is what enables update mode at all.
+      // Matching order: the stable record id when the sheet carries it
+      // (exported sheets include the id column), otherwise the composite
+      // fallback key (number + date + type + accounts + item + unit,
+      // excluding mutable quantity) — this is what enables update mode.
       findExisting: (record, list) => findMatchingTransactionRecord(record, list),
       validateRecord: (record, _list, editingId, importContext) => {
         const existing = editingId ? state.records.find((r) => r.id === editingId) || null : null;
+        // A sheet id is authoritative identity: if it matches no stored
+        // record the row refers to a deleted/foreign record, so reject it
+        // instead of creating a duplicate or matching a different record
+        // by composite fallback.
+        const sheetId = normalizeText(record?.id);
+        if (
+          !existing &&
+          sheetId &&
+          !sheetId.startsWith("__pending_") &&
+          !state.records.some((r) => r && normalizeText(r.id) === sheetId)
+        ) {
+          return "المعرّف في هذا الصف لا يطابق أي حركة موجودة (ربما حُذفت)؛ لم يتم إنشاء الصف كحركة جديدة.";
+        }
         // Restore stored fields the sheet cannot carry:
         // - reversed_transaction has no Excel column at all, so a row that
         //   does not carry it keeps the stored link;
@@ -2703,7 +2717,7 @@ export function createDailyTransactionsPage(container) {
         // Ambiguous composite key: several stored records match this row,
         // so writing to any one of them could corrupt the wrong record.
         if (existing && findMatchingTransactionRecords(effectiveRecord, state.records).length > 1) {
-          return "تعذر تحديد الحركة المقصودة من هذا الصف: توجد أكثر من حركة مطابقة لنفس رقم العملية والتاريخ والحسابات والصنف والوحدة والكمية، فلم يتم التحديث.";
+          return "تعذر تحديد الحركة المقصودة من هذا الصف: توجد أكثر من حركة مطابقة لنفس رقم العملية والتاريخ والحسابات والصنف والوحدة، فلم يتم التحديث.";
         }
         // Unchanged locked (approved/cancelled) rows round-tripping through
         // Excel are skipped instead of being rejected as edits
