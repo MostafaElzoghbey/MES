@@ -4,7 +4,7 @@ import { createIcon } from "../utils/icons.js";
 import { formatCurrency, formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
-import { accountsSetsService } from "../services/accountsSetsService.js";
+import { accountsSetsService, isStockHoldingAccountSet } from "../services/accountsSetsService.js";
 import { itemsService } from "../services/itemsService.js";
 import { unitsService } from "../services/unitsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
@@ -13,6 +13,7 @@ import { reorderLevelsService } from "../services/reorderLevelsService.js";
 import {
   PRICE_LIST_OPTIONS,
   TRANSACTION_STATUSES,
+  computeDailyTransactionKpis,
   computeTransactionTotals,
   computeWarehouseStockBalances,
   dailyTransactionsService,
@@ -179,17 +180,14 @@ export function createDailyTransactionsPage(container) {
     unitFilterOptions.length = 0;
     warehouseFilterOptions.length = 0;
 
-    const warehouseSet = state.accountSets.find((s) => normalizeText(s.name) === "مخزن");
-
     for (const acc of state.accounts) {
       accountFilterOptions.push({ value: acc.id, label: acc.name });
       if (acc.is_active !== false) {
         accountSelectOptions.push({ value: acc.id, label: acc.name });
       }
-      if (
-        (warehouseSet && acc.account_set === warehouseSet.id) ||
-        normalizeText(acc.expand?.account_set?.name) === "مخزن"
-      ) {
+      const accSet =
+        state.accountSets.find((s) => s.id === acc.account_set) || acc.expand?.account_set || null;
+      if (isStockHoldingAccountSet(accSet)) {
         warehouseFilterOptions.push({ value: acc.id, label: acc.name });
       }
     }
@@ -594,6 +592,16 @@ export function createDailyTransactionsPage(container) {
     if (existingRecord && existingRecord.status !== "مسودة") {
       showToast(
         "لا يمكن تعديل الحركة المعتمدة أو الملغاة مباشرة؛ لتصحيح حركة معتمدة أنشئ حركة عكسية.",
+        "warning"
+      );
+      return;
+    }
+
+    // A cancelled invoice is closed: adding a (possibly approved) line
+    // under its number would resurrect a discarded document.
+    if (sameInvoiceFrom && normalizeText(sameInvoiceFrom.status) === "ملغى") {
+      showToast(
+        "لا يمكن إضافة بند جديد إلى فاتورة ملغاة؛ أنشئ حركة جديدة مستقلة أو انسخ البند كمسودة جديدة.",
         "warning"
       );
       return;
@@ -1431,6 +1439,7 @@ export function createDailyTransactionsPage(container) {
               accountSets: state.accountSets,
               operationTypes: state.operationTypes,
               records: state.records,
+              items: state.items,
             }
           );
           if (validationError) {
@@ -1706,6 +1715,28 @@ export function createDailyTransactionsPage(container) {
   }
 
   async function handleApproveDraft(rec) {
+    // Full client revalidation before approving (the server revalidates
+    // authoritatively as well): a draft whose operation type, item or
+    // accounts were deactivated or reconfigured after entry must not
+    // slip through on status alone.
+    const approvalError = validateDailyTransactionPayload(
+      { ...rec, status: "معتمد" },
+      state.itemUnitsRelations,
+      rec.id,
+      rec,
+      {
+        accounts: state.accounts,
+        accountSets: state.accountSets,
+        operationTypes: state.operationTypes,
+        records: state.records,
+        items: state.items,
+      }
+    );
+    if (approvalError) {
+      showToast(approvalError, "error");
+      return;
+    }
+
     const confirmed = await confirmDialog({
       title: "اعتماد الحركة اليومية",
       message: `هل تريد اعتماد الحركة "${rec.transaction_number}" للصنف "${getItemName(rec)}"؟ بعد الاعتماد ستؤثر في الأرصدة ولا يمكن تعديلها مباشرة.`,
@@ -1974,28 +2005,22 @@ export function createDailyTransactionsPage(container) {
       approvedRecords.map((r) => normalizeText(r.transaction_number)).filter(Boolean)
     ).size;
 
-    let todayCount = 0;
-    let todayValue = 0;
-    let salesCount = 0;
-    let salesValue = 0;
-    let purchasesCount = 0;
-    let purchasesValue = 0;
-
-    for (const r of approvedRecords) {
-      const iso = toIsoDateString(r.transaction_date);
-      const val = Number(r.total_price) || 0;
-      if (iso === today) {
-        todayCount += 1;
-        todayValue += val;
-      }
-      if (r.transaction_type === "بيع") {
-        salesCount += 1;
-        salesValue += val;
-      } else if (r.transaction_type === "شراء") {
-        purchasesCount += 1;
-        purchasesValue += val;
-      }
-    }
+    // Buckets follow the dynamic operation types (tone sale/purchase) and
+    // reversals subtract from their bucket instead of adding to it.
+    const {
+      todayCount,
+      todayValue,
+      salesCount,
+      salesValue,
+      purchasesCount,
+      purchasesValue,
+      saleTypeNames,
+      purchaseTypeNames,
+    } = computeDailyTransactionKpis({
+      records: state.records,
+      operationTypes: state.operationTypes,
+      today,
+    });
 
     const negativeCount = state.stockBalances.filter((b) => b.is_negative).length;
 
@@ -2041,7 +2066,7 @@ export function createDailyTransactionsPage(container) {
             state.activeTab = "ledger";
             dataTable.setColumnFilter("transaction_type", {
               operator: "in",
-              values: ["بيع"],
+              values: saleTypeNames,
             });
             render();
           },
@@ -2063,7 +2088,7 @@ export function createDailyTransactionsPage(container) {
               render();
             } else {
               state.activeTab = "ledger";
-              dataTable.setColumnFilter("transaction_type", { operator: "in", values: ["شراء"] });
+              dataTable.setColumnFilter("transaction_type", { operator: "in", values: purchaseTypeNames });
               render();
             }
           },
@@ -2357,12 +2382,14 @@ export function createDailyTransactionsPage(container) {
         );
       }
 
-      actions.push({
-        id: "addSameInvoice",
-        label: "إضافة صنف لنفس الفاتورة",
-        icon: "plus",
-        onSelect: () => openTransactionFormModal(null, { sameInvoiceFrom: rec }),
-      });
+      if (rec.status !== "ملغى") {
+        actions.push({
+          id: "addSameInvoice",
+          label: "إضافة صنف لنفس الفاتورة",
+          icon: "plus",
+          onSelect: () => openTransactionFormModal(null, { sameInvoiceFrom: rec }),
+        });
+      }
 
       if (rec.status === "معتمد") {
         if (!hasActiveReversal(rec.id)) {
@@ -2570,6 +2597,7 @@ export function createDailyTransactionsPage(container) {
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
           records: state.records,
+          items: state.items,
         }),
       onSave: async ({ selectedRows, patch }) => {
         const guard = getDailyTransactionsBulkEditGuard(selectedRows);
@@ -2580,8 +2608,13 @@ export function createDailyTransactionsPage(container) {
         let failed = 0;
         // Apply in date order so a batch containing a receipt and a later
         // issue from it validates against the server ledger correctly.
-        const orderedRows = [...selectedRows].sort((a, b) =>
-          (toIsoDateString(a.transaction_date) || "").localeCompare(toIsoDateString(b.transaction_date) || "")
+        // Within one date, apply the earliest-created line first so a
+        // uniform invoice-header change (date/type/accounts) moves the
+        // group's canonical line before its siblings are checked against it.
+        const orderedRows = [...selectedRows].sort(
+          (a, b) =>
+            (toIsoDateString(a.transaction_date) || "").localeCompare(toIsoDateString(b.transaction_date) || "") ||
+            String(a.created || "").localeCompare(String(b.created || ""))
         );
         for (const rec of orderedRows) {
           if (rec.status !== "مسودة") {
@@ -2727,6 +2760,7 @@ export function createDailyTransactionsPage(container) {
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
           records: state.records,
+          items: state.items,
         });
       },
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
@@ -2769,6 +2803,7 @@ export function createDailyTransactionsPage(container) {
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
           records: state.records,
+          items: state.items,
         }),
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
       onComplete: () => loadData(),

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  computeDailyTransactionKpis,
   computeTransactionTotals,
   computeWarehouseStockBalances,
   dailyTransactionsService,
@@ -635,6 +636,158 @@ test("computeWarehouseStockBalances counts approved transactions only and flags 
   // Excel imported dates coerce DD/MM/YYYY, Date objects, and serial numbers cleanly
   assert.equal(coerceImportedValue("10/12/2026", { type: "date" }), "2026-12-10");
   assert.equal(coerceImportedValue(new Date(Date.UTC(2026, 11, 10)), { type: "date" }), "2026-12-10");
+});
+
+test("computeDailyTransactionKpis nets reversals by operation-type tone instead of adding them", () => {
+  const opTypes = [
+    { name: "شراء", tone: "purchase" },
+    { name: "بيع", tone: "sale" },
+    { name: "بيع جملة", tone: "sale" },
+  ];
+  const today = getTodayIsoDate();
+  const records = [
+    { id: "s1", status: "معتمد", transaction_type: "بيع", transaction_date: today, total_price: 1000 },
+    { id: "s2", status: "معتمد", transaction_type: "بيع", transaction_date: today, total_price: 1000, reversed_transaction: "s1" },
+    { id: "s3", status: "معتمد", transaction_type: "بيع جملة", transaction_date: "2020-01-01", total_price: 250 },
+    { id: "p1", status: "معتمد", transaction_type: "شراء", transaction_date: today, total_price: 500 },
+    { id: "p2", status: "معتمد", transaction_type: "شراء", transaction_date: today, total_price: 500, reversed_transaction: "p1" },
+    { id: "p3", status: "معتمد", transaction_type: "شراء", transaction_date: today, total_price: 500, reversed_transaction: "p2" },
+    { id: "d1", status: "مسودة", transaction_type: "بيع", transaction_date: today, total_price: 9999 },
+  ];
+  const kpis = computeDailyTransactionKpis({ records, operationTypes: opTypes, today });
+  assert.equal(kpis.salesValue, 250); // 1000 - 1000 (reversal) + 250 (custom sale type)
+  assert.equal(kpis.salesCount, 3);
+  assert.equal(kpis.purchasesValue, 500); // +500 -500 +500 (reversal of reversal)
+  assert.equal(kpis.todayValue, 500);
+  assert.deepEqual(kpis.saleTypeNames, ["بيع", "بيع جملة"]);
+  assert.deepEqual(kpis.purchaseTypeNames, ["شراء"]);
+
+  // Literal-name fallback when no operation types are supplied
+  const legacy = computeDailyTransactionKpis({ records: [records[0], records[1]], operationTypes: [], today });
+  assert.equal(legacy.salesValue, 0);
+  assert.deepEqual(legacy.saleTypeNames, ["بيع"]);
+});
+
+test("computeWarehouseStockBalances classifies stock locations by the is_stock_holding flag", () => {
+  const balances = computeWarehouseStockBalances({
+    accounts: [
+      { id: "out1", name: "منفذ وسط البلد", account_set: "s_out" },
+      { id: "wh1", name: "مستودع باسم قديم", account_set: "s_wh2" },
+      { id: "sup", name: "مورد", account_set: "s_sup" },
+    ],
+    accountSets: [
+      { id: "s_out", name: "نقطة توزيع", is_stock_holding: true },
+      { id: "s_wh2", name: "مخزن", is_stock_holding: false },
+      { id: "s_sup", name: "مورد", is_stock_holding: false },
+    ],
+    items: [{ id: "itm_milk", name: "لبن" }],
+    units: [{ id: "unit_can", name: "جركن" }],
+    relations: SAMPLE_RELATIONS,
+    reorderLevels: [],
+    records: [
+      { id: "t1", status: "معتمد", from_account: "sup", to_account: "out1", item: "itm_milk", total_quantity: 12 },
+      { id: "t2", status: "معتمد", from_account: "sup", to_account: "wh1", item: "itm_milk", total_quantity: 99 },
+    ],
+  });
+  // The outlet (flagged, arbitrarily renamed) counts; the set merely named
+  // "مخزن" but flagged non-stock-holding does not.
+  assert.equal(balances.length, 1);
+  assert.equal(balances[0].warehouse, "out1");
+  assert.equal(balances[0].net_balance_base, 12);
+});
+
+test("validateDailyTransactionPayload revalidates type, item, sets, and invoice header on approval", () => {
+  const base = {
+    transaction_date: getTodayIsoDate(),
+    transaction_number: "OP-TEST-900",
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    item: "itm_milk",
+    unit: "unit_qist",
+    quantity: 10,
+    price_list: "سعر شراء",
+    unit_price: 1100,
+    status: "معتمد",
+  };
+  const ctx = (over = {}) => ({
+    operationTypes: SAMPLE_OPERATION_TYPES,
+    accounts: [
+      { id: "acc_sup", account_set: "s_sup", is_active: true },
+      { id: "acc_wh", account_set: "s_wh", is_active: true },
+    ],
+    accountSets: SAMPLE_SETS,
+    records: [],
+    ...over,
+  });
+  const draftExisting = { ...base, id: "tx_draft", status: "مسودة" };
+
+  // Approving a healthy draft passes
+  assert.equal(validateDailyTransactionPayload(base, SAMPLE_RELATIONS, "tx_draft", draftExisting, ctx()), null);
+
+  // Type deactivated after the draft was entered blocks its approval
+  const disabledOps = SAMPLE_OPERATION_TYPES.map((o) => (o.name === "شراء" ? { ...o, is_active: false } : o));
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, "tx_draft", draftExisting, ctx({ operationTypes: disabledOps })),
+    /معطّل/
+  );
+
+  // Disabled item blocks approval when item context is supplied
+  assert.match(
+    validateDailyTransactionPayload(
+      base,
+      SAMPLE_RELATIONS,
+      "tx_draft",
+      draftExisting,
+      ctx({ items: [{ id: "itm_milk", name: "لبن جاموسي خام", is_active: false }] })
+    ),
+    /معطّل/
+  );
+
+  // A type with an empty allowed-set side cannot introduce a posting
+  const emptyOps = SAMPLE_OPERATION_TYPES.map((o) => (o.name === "شراء" ? { ...o, allowed_to_sets: [] } : o));
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, null, null, ctx({ operationTypes: emptyOps })),
+    /غير مهيأ/
+  );
+
+  // A new line must share the existing invoice header (date/type/accounts)
+  assert.match(
+    validateDailyTransactionPayload(
+      base,
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      ctx({
+        records: [
+          {
+            id: "tx_other",
+            status: "معتمد",
+            transaction_number: "OP-TEST-900",
+            transaction_date: "2020-01-01",
+            transaction_type: "شراء",
+            from_account: "acc_sup",
+            to_account: "acc_wh",
+            created: "2020-01-01T00:00:00.000Z",
+          },
+        ],
+      })
+    ),
+    /ترويسة/
+  );
+});
+
+test("getRecentTransactionGroups excludes cancelled lines and takes the header from the earliest line", () => {
+  const groups = getRecentTransactionGroups([
+    { id: "g2", status: "معتمد", transaction_number: "INV-1", transaction_date: "2026-01-02", transaction_type: "شراء", from_account: "a2", to_account: "b2", total_price: 5, created: "2026-01-02T00:00:00.000Z" },
+    { id: "g1", status: "معتمد", transaction_number: "INV-1", transaction_date: "2026-01-01", transaction_type: "شراء", from_account: "a1", to_account: "b1", total_price: 7, created: "2026-01-01T00:00:00.000Z" },
+    { id: "g3", status: "ملغى", transaction_number: "INV-2", transaction_date: "2026-01-03", transaction_type: "بيع", from_account: "a", to_account: "b", total_price: 9, created: "2026-01-03T00:00:00.000Z" },
+  ]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].transaction_number, "INV-1");
+  assert.equal(groups[0].count, 2);
+  assert.equal(groups[0].from_account, "a1");
+  assert.equal(groups[0].sampleRecord.id, "g1");
 });
 
 test("filterAccountsForTransaction and syncQuickEntryTransactionRow restrict from/to accounts per operationTypes", () => {

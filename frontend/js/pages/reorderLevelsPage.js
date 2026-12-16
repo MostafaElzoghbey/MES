@@ -3,7 +3,7 @@ import { createIcon } from "../utils/icons.js";
 import { formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
-import { accountsSetsService } from "../services/accountsSetsService.js";
+import { accountsSetsService, isStockHoldingAccountSet } from "../services/accountsSetsService.js";
 import { itemsService } from "../services/itemsService.js";
 import { unitsService } from "../services/unitsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
@@ -47,11 +47,13 @@ export function createReorderLevelsPage(container) {
   const unitSelectOptions = [];
 
   function resolveWarehouseAccounts(accounts, accountSets) {
-    const warehouseSet = accountSets.find((s) => normalizeText(s.name) === "مخزن");
-    if (!warehouseSet) return accounts;
-    return accounts.filter(
-      (a) => a.account_set === warehouseSet.id || normalizeText(a.expand?.account_set?.name) === "مخزن"
-    );
+    // Any stock-holding location (warehouse, sales outlet, vehicle) can
+    // carry reorder levels — classified by the stable flag, not the name.
+    const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
+    return (accounts || []).filter((a) => {
+      const accSet = setById.get(a.account_set) || a.expand?.account_set || null;
+      return isStockHoldingAccountSet(accSet);
+    });
   }
 
   function getAccountName(accountId, expandedAccount = null) {
@@ -406,7 +408,7 @@ export function createReorderLevelsPage(container) {
       state.warehouseAccounts.length === 0
         ? el("div", {
             className: "bulk-info-banner",
-            text: "لا توجد حسابات مسجلة تحت فئة \"مخزن\" في دليل الحسابات بعد. أضف حساب مخزن من شاشة دليل الحسابات أولاً.",
+            text: "لا توجد حسابات مسجلة تحت فئة تحمل مخزوناً (مخزن/منفذ بيع/سيارة) في دليل الحسابات بعد. أضف حساباً مناسباً من شاشة دليل الحسابات أولاً.",
           })
         : null;
     const duplicateBanner = isDuplicate

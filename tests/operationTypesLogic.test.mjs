@@ -57,6 +57,8 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
     validateOperationTypePayload(
       {
         name: "عملية خاصة",
+        allowed_from_sets: ["set_wh"],
+        allowed_to_sets: ["set_wh"],
         default_from_account: "acc_wh_main",
         default_to_account: "acc_wh_main",
       },
@@ -71,12 +73,42 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
       {
         name: "عملية خاصة",
         allowed_from_sets: ["set_sup"],
+        allowed_to_sets: ["set_wh"],
         default_from_account: "acc_wh_main",
       },
       existing,
       ACCOUNTS
     ),
     /لا ينتمي إلى فئات/
+  );
+
+  // Empty allowed sets on create are rejected instead of meaning "any account"
+  assert.match(
+    validateOperationTypePayload({ name: "عملية بلا فئات" }, existing, ACCOUNTS),
+    /لحسابات المصدر المسموحة/
+  );
+  assert.match(
+    validateOperationTypePayload(
+      { name: "عملية بلا فئات وجهة", allowed_from_sets: ["set_sup"], allowed_to_sets: [] },
+      existing,
+      ACCOUNTS
+    ),
+    /حسابات الوجهة المسموحة/
+  );
+
+  // A disabled default account cannot be saved as the type's default
+  assert.match(
+    validateOperationTypePayload(
+      {
+        name: "عملية افتراضي معطل",
+        allowed_from_sets: ["set_wh"],
+        allowed_to_sets: ["set_wh"],
+        default_from_account: "acc_inactive",
+      },
+      existing,
+      ACCOUNTS
+    ),
+    /معطّل/
   );
 
   assert.equal(
@@ -114,10 +146,14 @@ test("filterAccountsByAllowedSetIds and dynamic operationTypes account filtering
     ["acc_sup1", "acc_sup2"]
   );
 
-  // Empty allowed set IDs permits all active accounts
-  const openAll = filterAccountsByAllowedSetIds(ACCOUNTS, []);
-  assert.equal(openAll.some((a) => a.id === "acc_inactive"), false);
-  assert.equal(openAll.length, 6);
+  // Empty allowed set IDs means "not configured yet", not "all accounts":
+  // only an explicitly retained account stays available
+  const unconfigured = filterAccountsByAllowedSetIds(ACCOUNTS, []);
+  assert.deepEqual(unconfigured, []);
+  assert.deepEqual(
+    filterAccountsByAllowedSetIds(ACCOUNTS, [], "acc_sup1").map((a) => a.id),
+    ["acc_sup1"]
+  );
 
   const opTypes = [
     {
