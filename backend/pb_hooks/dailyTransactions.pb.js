@@ -74,6 +74,15 @@ onRecordValidate((e) => {
     throw new BadRequestError("سبب الإلغاء يجب ألا يتجاوز 500 حرف.");
   }
 
+  // Defined once, up front: several sections below revalidate differently
+  // when this save introduces a posting (a brand-new record or the
+  // approval of an existing draft).
+  const originalRecord = record.isNew() ? null : record.original();
+  const approvingDraft =
+    Boolean(originalRecord) &&
+    normalizeText(originalRecord.getString("status")) === "مسودة" &&
+    status === "معتمد";
+
   if (hasStatusField && !record.isNew()) {
     const orig = record.original();
     if (orig) {
@@ -191,7 +200,10 @@ onRecordValidate((e) => {
         reversalCandidateIdForType = "";
       }
     }
-    if (record.isNew() && !reversalCandidateIdForType && !opTypeRecord.getBool("is_active")) {
+    // Revalidated at approval as well as creation: deactivating the type
+    // after a draft was entered must block its approval (genuine
+    // reversals exempt — they only undo an already-posted movement).
+    if ((record.isNew() || approvingDraft) && !reversalCandidateIdForType && !opTypeRecord.getBool("is_active")) {
       throw new BadRequestError(`نوع العملية "${transactionType}" معطّل حالياً.`);
     }
   }
@@ -232,8 +244,9 @@ onRecordValidate((e) => {
     throw new BadRequestError("الوحدة مطلوبة.");
   }
 
+  let itemRecord = null;
   try {
-    $app.findRecordById("items", itemId);
+    itemRecord = $app.findRecordById("items", itemId);
   } catch (_) {
     throw new BadRequestError("الصنف المحدد غير موجود.");
   }
@@ -386,11 +399,6 @@ onRecordValidate((e) => {
     if (!accountsCol || !accountsCol.fields.getByName("is_active")) return false;
     return !accountRec.getBool("is_active");
   };
-  const originalRecord = record.isNew() ? null : record.original();
-  const approvingDraft =
-    Boolean(originalRecord) &&
-    normalizeText(originalRecord.getString("status")) === "مسودة" &&
-    status === "معتمد";
   const fromAccountChanged =
     !originalRecord ||
     approvingDraft ||
@@ -408,6 +416,35 @@ onRecordValidate((e) => {
   // the rule would otherwise reject a newly introduced account (above).
   // `isGenuineReversal` was computed in sections 6-7 from the snapshot
   // values this hook is about to save (see above).
+  // Disabled item / item category: checked when a posting is introduced
+  // (new record or draft approval) with the same genuine-reversal
+  // exemption as disabled accounts. Plain draft edits stay possible.
+  if ((record.isNew() || approvingDraft) && !isGenuineReversal) {
+    const itemCol = itemRecord.collection();
+    if (itemCol && itemCol.fields.getByName("is_active") && !itemRecord.getBool("is_active")) {
+      throw new BadRequestError(
+        `الصنف "${normalizeText(itemRecord.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
+      );
+    }
+    const itemSetId = normalizeText(itemRecord.getString("item_set"));
+    if (itemSetId) {
+      let itemSetRecord = null;
+      try {
+        itemSetRecord = $app.findRecordById("itemsSets", itemSetId);
+      } catch (_) {
+        itemSetRecord = null;
+      }
+      if (itemSetRecord) {
+        const itemSetCol = itemSetRecord.collection();
+        if (itemSetCol && itemSetCol.fields.getByName("is_active") && !itemSetRecord.getBool("is_active")) {
+          throw new BadRequestError(
+            `فئة الصنف "${normalizeText(itemSetRecord.getString("name"))}" معطّلة حالياً؛ لا يمكن تسجيل حركة جديدة على أصنافها.`
+          );
+        }
+      }
+    }
+  }
+
   if (fromAccountChanged && !isGenuineReversal && isDisabledAccount(fromAccountRec)) {
     throw new BadRequestError(
       `حساب المصدر "${normalizeText(fromAccountRec.getString("name"))}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`
@@ -444,6 +481,13 @@ onRecordValidate((e) => {
     // exempt from the swapped-set test: section 9 enforces the full
     // mirroring against the target's actual accounts.
     if (!isReversalMirrorCandidate) {
+      // An unconfigured type (empty allowed sets on either side) must not
+      // silently accept any account when a posting is introduced.
+      if ((record.isNew() || approvingDraft) && (allowedFromSetIds.length === 0 || allowedToSetIds.length === 0)) {
+        throw new BadRequestError(
+          `نوع العملية "${transactionType}" غير مهيأ بعد: لم تُحدَّد فئات الحسابات المسموحة لجميع الجهات؛ أكمل إعداد النوع أولاً.`
+        );
+      }
       if (allowedFromSetIds.length > 0 && allowedFromSetIds.indexOf(fromSetId) === -1) {
         throw new BadRequestError(`فئة حساب المصدر ("${getSetNameById(fromSetId)}") غير صالحة لنوع العملية "${transactionType}".`);
       }
@@ -482,6 +526,99 @@ onRecordValidate((e) => {
   }
   if (transactionNumber.length > 60) {
     throw new BadRequestError("رقم العملية يجب ألا يتجاوز 60 حرفاً.");
+  }
+
+  // 8b. Invoice closure + header consistency: lines sharing one
+  // transaction number form a single invoice. A number whose lines are
+  // ALL cancelled is a closed invoice — no new line may be created under
+  // it, whatever the writer (manual/quick entry, Excel, raw API); this
+  // mirrors the browser, which refuses cancelled sources and omits them
+  // from invoice suggestions. Live lines must agree on date, type and
+  // both accounts with the group's canonical (earliest-created, then id)
+  // line. The canonical line defines the header, but it may not change
+  // that header alone while approved siblings (whose header is frozen)
+  // exist; notes-only edits and all-draft groups stay editable, and a
+  // uniform change goes through bulk edit. Cancelling is exempt.
+  if (hasStatusField && status !== "ملغى") {
+    // Separate existence queries (limit 1) for closure/approved-sibling
+    // checks and a live-only query for the canonical line: filtering
+    // cancelled rows out of one capped result set could hide every live
+    // sibling of a very large invoice and bypass these rules.
+    // Closure existence is only consulted for brand-new lines, so skip
+    // the lookup entirely on updates.
+    const anyMember = record.isNew()
+      ? $app.findRecordsByFilter(
+          "dailyTransactions",
+          "transaction_number = {:num} && id != {:self}",
+          "",
+          1,
+          0,
+          { num: transactionNumber, self: record.id }
+        )
+      : [];
+    const groupMembers = $app.findRecordsByFilter(
+      "dailyTransactions",
+      "transaction_number = {:num} && status != 'ملغى' && id != {:self}",
+      "created,id",
+      500,
+      0,
+      { num: transactionNumber, self: record.id }
+    );
+    if (record.isNew() && anyMember.length > 0 && groupMembers.length === 0) {
+      throw new BadRequestError(
+        "لا يمكن إنشاء بند جديد برقم عملية يخص فاتورة ملغاة بالكامل ومغلقة؛ استخدم رقم عملية جديداً."
+      );
+    }
+    if (groupMembers.length > 0) {
+      const createdKey = (created, id) =>
+        `${normalizeText(created) || "9999-12-31T23:59:59.000Z"}|${normalizeText(id)}`;
+      const candidates = groupMembers
+        .map((r) => ({ id: r.id, createdKey: createdKey(r.getString("created"), r.id) }))
+        .concat(
+          record.isNew()
+            ? []
+            : [{ id: record.id, createdKey: createdKey(record.getString("created"), record.id) }]
+        )
+        .sort((a, b) => (a.createdKey < b.createdKey ? -1 : a.createdKey > b.createdKey ? 1 : 0));
+      const canonicalIsSelf = !record.isNew() && candidates.length > 0 && candidates[0].id === record.id;
+      if (canonicalIsSelf) {
+        const origTx = originalRecord;
+        const headerChanged = Boolean(
+          origTx &&
+          (extractIsoDate(origTx.getString("transaction_date")) !== isoDate ||
+            normalizeText(origTx.getString("transaction_type")) !== transactionType ||
+            normalizeText(origTx.getString("from_account")) !== fromAccountId ||
+            normalizeText(origTx.getString("to_account")) !== toAccountId)
+        );
+        const hasApprovedSibling =
+          headerChanged &&
+          $app.findRecordsByFilter(
+            "dailyTransactions",
+            "transaction_number = {:num} && status = 'معتمد' && id != {:self}",
+            "",
+            1,
+            0,
+            { num: transactionNumber, self: record.id }
+          ).length > 0;
+        if (hasApprovedSibling) {
+          throw new BadRequestError(
+            "لا يمكن تغيير ترويسة الفاتورة من بندها الأقدم وحده بينما توجد بنود معتمدة في نفس الفاتورة؛ غيّر الترويسة عبر التعديل الجماعي لكل بنود الفاتورة."
+          );
+        }
+      } else {
+        const canonical = groupMembers[0];
+        const headerMismatch =
+          extractIsoDate(canonical.getString("transaction_date")) !== isoDate ||
+          normalizeText(canonical.getString("transaction_type")) !== transactionType ||
+          normalizeText(canonical.getString("from_account")) !== fromAccountId ||
+          normalizeText(canonical.getString("to_account")) !== toAccountId;
+        if (headerMismatch) {
+          throw new BadRequestError(
+            "بنود نفس رقم العملية يجب أن تتفق في التاريخ ونوع العملية وحسابي المصدر والوجهة مع ترويسة الفاتورة القائمة."
+          );
+        }
+      }
+    }
   }
 
   // 9. Validate reversed_transaction if present

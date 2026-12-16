@@ -125,6 +125,49 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   });
   assert.equal(badDefaultRes.status, 400);
 
+  // Empty allowed_to_sets on create is rejected (empty no longer means unrestricted)
+  const emptyToSetsRes = await fetch(OPTYPES_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "اختبار وجهة فارغة",
+      tone: "adjustment",
+      allowed_from_sets: [whSet.id],
+      allowed_to_sets: [],
+      is_active: true,
+    }),
+  });
+  assert.equal(emptyToSetsRes.status, 400);
+  assert.match((await emptyToSetsRes.json()).message, /فئة واحدة على الأقل/);
+
+  // A disabled default_from_account on create is rejected
+  const disabledAccRes = await fetch(ACCOUNTS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "حساب معطل اختبار",
+      account_set: whSet.id,
+      is_active: false,
+    }),
+  });
+  assert.equal(disabledAccRes.status, 200);
+  const disabledAcc = await disabledAccRes.json();
+
+  const disabledDefaultRes = await fetch(OPTYPES_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "اختبار افتراضي معطل",
+      tone: "adjustment",
+      allowed_from_sets: [whSet.id],
+      allowed_to_sets: [cusSet.id],
+      default_from_account: disabledAcc.id,
+      is_active: true,
+    }),
+  });
+  assert.equal(disabledDefaultRes.status, 400);
+  assert.match((await disabledDefaultRes.json()).message, /معطّل/);
+
   // 4. Create custom dynamic operation type & verify dailyTransactions accepts/rejects dynamically
   const createOpRes = await fetch(OPTYPES_URL, {
     method: "POST",

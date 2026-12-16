@@ -3,7 +3,7 @@ import { createIcon } from "../utils/icons.js";
 import { formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
-import { accountsSetsService } from "../services/accountsSetsService.js";
+import { accountsSetsService, isStockHoldingAccountSet } from "../services/accountsSetsService.js";
 import { itemsService } from "../services/itemsService.js";
 import { unitsService } from "../services/unitsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
@@ -47,11 +47,17 @@ export function createReorderLevelsPage(container) {
   const unitSelectOptions = [];
 
   function resolveWarehouseAccounts(accounts, accountSets) {
-    const warehouseSet = accountSets.find((s) => normalizeText(s.name) === "مخزن");
-    if (!warehouseSet) return accounts;
-    return accounts.filter(
-      (a) => a.account_set === warehouseSet.id || normalizeText(a.expand?.account_set?.name) === "مخزن"
-    );
+    // Any stock-holding location (warehouse, sales outlet, vehicle) can
+    // carry reorder levels — classified by the stable flag, not the name.
+    // (Accounts referenced by existing rules but currently unflagged are
+    // preserved only inside that rule's edit form and in this page's
+    // warehouse/source filter options — see openReorderFormModal and
+    // syncOptions — never offered as new configurations.)
+    const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
+    return (accounts || []).filter((a) => {
+      const accSet = setById.get(a.account_set) || a.expand?.account_set || null;
+      return isStockHoldingAccountSet(accSet);
+    });
   }
 
   function getAccountName(accountId, expandedAccount = null) {
@@ -105,8 +111,29 @@ export function createReorderLevelsPage(container) {
     unitFilterOptions.length = 0;
     unitSelectOptions.length = 0;
 
-    for (const wh of state.warehouseAccounts) {
+    // Filter options (both warehouse and funding-source columns) also
+    // include locations referenced by existing rules, even when their set
+    // is currently unflagged — those rows remain visible/filterable.
+    // Select options for new configurations stay flagged-only.
+    const filterWarehouses = [...state.warehouseAccounts];
+    const filterSeen = new Set(filterWarehouses.map((w) => w.id));
+    for (const rec of state.records || []) {
+      for (const refId of [rec?.warehouse, rec?.source_warehouse]) {
+        if (refId && !filterSeen.has(refId)) {
+          const refAcc =
+            state.allAccounts.find((a) => a.id === refId) ||
+            (refId === rec.warehouse ? rec.expand?.warehouse : rec.expand?.source_warehouse);
+          if (refAcc?.id) {
+            filterWarehouses.push(refAcc);
+            filterSeen.add(refId);
+          }
+        }
+      }
+    }
+    for (const wh of filterWarehouses) {
       warehouseFilterOptions.push({ value: wh.id, label: wh.name });
+    }
+    for (const wh of state.warehouseAccounts) {
       if (wh.is_active !== false) {
         warehouseSelectOptions.push({ value: wh.id, label: wh.name });
       }
@@ -397,16 +424,31 @@ export function createReorderLevelsPage(container) {
     const duplicateInfo = isDuplicate ? buildDuplicateDraft(duplicateFrom, reorderColumns) : null;
     const initialData = isEdit ? existingRecord : isDuplicate ? duplicateInfo.draft : null;
 
+    // Edit form only: keep this rule's saved warehouse/source selectable
+    // even if their set is currently unflagged, so an unrelated edit
+    // cannot silently drop them (the server only revalidates eligibility
+    // when those values change). New/duplicate forms offer flagged
+    // stock-holding locations only, matching the server rule.
+    const formWarehouseAccounts = [...state.warehouseAccounts];
+    if (isEdit) {
+      for (const savedId of [existingRecord.warehouse, existingRecord.source_warehouse]) {
+        if (savedId && !formWarehouseAccounts.some((w) => w.id === savedId)) {
+          const savedAcc = state.allAccounts.find((a) => a.id === savedId);
+          if (savedAcc) formWarehouseAccounts.push(savedAcc);
+        }
+      }
+    }
+
     let submitting = false;
     let keepOpenAfterSave = false;
     let unitTouchedManually = Boolean(initialData?.unit);
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
     const noWarehousesWarning =
-      state.warehouseAccounts.length === 0
+      formWarehouseAccounts.length === 0
         ? el("div", {
             className: "bulk-info-banner",
-            text: "لا توجد حسابات مسجلة تحت فئة \"مخزن\" في دليل الحسابات بعد. أضف حساب مخزن من شاشة دليل الحسابات أولاً.",
+            text: "لا توجد حسابات مسجلة تحت فئة تحمل مخزوناً (مخزن/منفذ بيع/سيارة) في دليل الحسابات بعد. أضف حساباً مناسباً من شاشة دليل الحسابات أولاً.",
           })
         : null;
     const duplicateBanner = isDuplicate
@@ -416,7 +458,7 @@ export function createReorderLevelsPage(container) {
         })
       : null;
 
-    const availableWarehouses = state.warehouseAccounts.filter(
+    const availableWarehouses = formWarehouseAccounts.filter(
       (w) => w.is_active !== false || w.id === initialData?.warehouse
     );
     const warehouseSelect = el(
@@ -537,7 +579,7 @@ export function createReorderLevelsPage(container) {
 
     function populateSourceWarehouses(selectedWarehouseId, selectedSourceId = "") {
       const currentVal = selectedSourceId || sourceWarehouseSelect.value;
-      const options = state.warehouseAccounts.filter(
+      const options = formWarehouseAccounts.filter(
         (w) =>
           w.id !== selectedWarehouseId &&
           (w.is_active !== false || w.id === currentVal)

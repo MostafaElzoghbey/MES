@@ -1,8 +1,10 @@
 import { pbClient } from "../api/pbClient.js";
+import { isStockHoldingAccountSet } from "./accountsSetsService.js";
 import {
   formatDateDmy,
   getTodayDmyDate,
   getTodayIsoDate,
+  getTomorrowIsoDate,
   normalizeText,
   parseDateToIso,
   toWesternDigits,
@@ -12,7 +14,7 @@ import {
  * خدمة إدارة الحركات اليومية (Daily Transactions Ledger) وحساب الأرصدة المخزنية.
  */
 
-export { formatDateDmy, getTodayDmyDate, getTodayIsoDate };
+export { formatDateDmy, getTodayDmyDate, getTodayIsoDate, getTomorrowIsoDate };
 
 export function getAccountSetName(account, accountSets = []) {
   if (!account) return "";
@@ -95,7 +97,10 @@ export function filterAccountsForTransaction(
   return accounts.filter((acc) => {
     const isKeep = keepId && acc.id === keepId;
     if (acc.is_active === false && !isKeep) return false;
-    if (allowedSetIds.length === 0) return true;
+    // An operation type with no allowed sets on this side is not configured
+    // yet: it must not silently accept every account. Only an account
+    // already stored on the record being edited stays selectable.
+    if (allowedSetIds.length === 0) return Boolean(isKeep);
     return allowedSetIds.includes(acc.account_set) || isKeep;
   });
 }
@@ -525,15 +530,21 @@ export function generateNextTransactionNumber(records = [], dateValue = getToday
 
 /**
  * تجميع العمليات السابقة حسب رقم العملية لتسهيل ربط بنود فاتورة واحدة.
+ * تُستبعد البنود الملغاة: فاتورة ملغاة بالكامل لا يجوز إلحاق بنود جديدة بها،
+ * وترويسة المجموعة (التاريخ/النوع/الحسابات) تُؤخذ من أقدم بند غير ملغى
+ * لأنه هو مرجع الاتساق عند إضافة بنود جديدة.
  */
 export function getRecentTransactionGroups(records = []) {
   const groups = new Map();
+  const earliestCreatedByNumber = new Map();
 
   for (const rec of records) {
     const txNo = normalizeText(rec?.transaction_number);
     if (!txNo) continue;
-    const existing = groups.get(txNo);
+    if (normalizeText(rec?.status) === "ملغى") continue;
     const totalPrice = Number(rec?.total_price) || 0;
+    const createdTs = rec.created || "";
+    const existing = groups.get(txNo);
     if (!existing) {
       groups.set(txNo, {
         transaction_number: txNo,
@@ -547,12 +558,23 @@ export function getRecentTransactionGroups(records = []) {
         latest_updated: rec.updated || rec.created || "",
         sampleRecord: rec,
       });
+      earliestCreatedByNumber.set(txNo, createdTs);
     } else {
       existing.count += 1;
       existing.total_amount = roundMetric(existing.total_amount + totalPrice);
       const ts = rec.updated || rec.created || "";
       if (ts > existing.latest_updated) {
         existing.latest_updated = ts;
+      }
+      const earliestCreated = earliestCreatedByNumber.get(txNo) || "";
+      if (createdTs && (!earliestCreated || createdTs < earliestCreated)) {
+        earliestCreatedByNumber.set(txNo, createdTs);
+        existing.transaction_date = toIsoDateString(rec.transaction_date);
+        existing.transaction_type = rec.transaction_type || "";
+        existing.from_account = rec.from_account || "";
+        existing.to_account = rec.to_account || "";
+        existing.status = rec.status || "معتمد";
+        existing.sampleRecord = rec;
       }
     }
   }
@@ -581,13 +603,15 @@ export function computeWarehouseStockBalances({
   relations = [],
   reorderLevels = [],
 } = {}) {
-  const warehouseSet = accountSets.find((s) => normalizeText(s.name) === "مخزن");
+  // Stock-holding locations are classified by the stable `is_stock_holding`
+  // flag on their account set (warehouse / sales outlet / vehicle), not by
+  // the editable display name — a renamed warehouse set still holds stock,
+  // and a renamed non-stock set must not suddenly count as a warehouse.
+  const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
   const warehouseAccountIds = new Set();
   for (const acc of accounts) {
-    if (
-      (warehouseSet && acc.account_set === warehouseSet.id) ||
-      normalizeText(acc.expand?.account_set?.name) === "مخزن"
-    ) {
+    const accSet = setById.get(acc.account_set) || acc.expand?.account_set || null;
+    if (isStockHoldingAccountSet(accSet)) {
       warehouseAccountIds.add(acc.id);
     }
   }
@@ -710,6 +734,90 @@ export function computeWarehouseStockBalances({
     if (diff !== 0) return diff;
     return a.warehouse_name.localeCompare(b.warehouse_name, "ar");
   });
+}
+
+/**
+ * مؤشرات لوحة الحركات اليومية من الحركات المعتمدة فقط.
+ * التصنيف بنوع العملية الديناميكي عبر `tone` (sale/purchase) لا بالاسمين
+ * الحرفيين، مع رجوع للأسماء «بيع/شراء» عند غياب سجل النوع. الحركة العكسية
+ * تحمل نوع أصلها نفسه فتُحسب بعلامة سالبة (وعكس العكسية بموجبة ثانية)
+ * بحسب عمق سلسلة العكس، فتنقص المبيعات/المشتريات بدل أن تزيدها، وتُطبَّق
+ * العلامة نفسها على قيمة «حركات اليوم». الأعداد إجمالية (شامل العكسيات).
+ */
+export function computeDailyTransactionKpis({
+  records = [],
+  operationTypes = [],
+  today = getTodayIsoDate(),
+} = {}) {
+  const recordsById = new Map(
+    (records || []).filter((r) => r?.id).map((r) => [normalizeText(r.id), r])
+  );
+  const toneByTypeName = new Map();
+  const saleTypeNames = [];
+  const purchaseTypeNames = [];
+  for (const op of operationTypes || []) {
+    const opName = normalizeText(op?.name);
+    if (!opName) continue;
+    const tone = normalizeText(op?.tone).toLowerCase();
+    toneByTypeName.set(opName, tone);
+    // Same predicate as the aggregation below: a blank-tone type named
+    // بيع/شراء is counted, so it must also appear in the card filters.
+    if (tone === "sale" || (!tone && opName === "بيع")) saleTypeNames.push(opName);
+    if (tone === "purchase" || (!tone && opName === "شراء")) purchaseTypeNames.push(opName);
+  }
+
+  const reversalSign = (record) => {
+    let depth = 0;
+    const seen = new Set();
+    let current = record;
+    while (current) {
+      const link = normalizeText(current.reversed_transaction);
+      if (!link || seen.has(link)) break;
+      seen.add(link);
+      depth += 1;
+      current = recordsById.get(link) || null;
+    }
+    return depth % 2 === 0 ? 1 : -1;
+  };
+
+  let approvedCount = 0;
+  let todayCount = 0;
+  let todayValue = 0;
+  let salesCount = 0;
+  let salesValue = 0;
+  let purchasesCount = 0;
+  let purchasesValue = 0;
+
+  for (const rec of records || []) {
+    if (!rec || normalizeText(rec.status) !== "معتمد") continue;
+    approvedCount += 1;
+    const signedValue = reversalSign(rec) * (Number(rec.total_price) || 0);
+    if (toIsoDateString(rec.transaction_date) === today) {
+      todayCount += 1;
+      todayValue = roundMetric(todayValue + signedValue);
+    }
+    const typeName = normalizeText(rec.transaction_type);
+    const tone = toneByTypeName.get(typeName) || "";
+    if (tone === "sale" || (!tone && typeName === "بيع")) {
+      salesCount += 1;
+      salesValue = roundMetric(salesValue + signedValue);
+    } else if (tone === "purchase" || (!tone && typeName === "شراء")) {
+      purchasesCount += 1;
+      purchasesValue = roundMetric(purchasesValue + signedValue);
+    }
+  }
+
+  return {
+    approvedCount,
+    todayCount,
+    todayValue,
+    salesCount,
+    salesValue,
+    purchasesCount,
+    purchasesValue,
+    saleTypeNames: saleTypeNames.length > 0 ? saleTypeNames : ["بيع"],
+    purchaseTypeNames: purchaseTypeNames.length > 0 ? purchaseTypeNames : ["شراء"],
+  };
 }
 
 /**
@@ -844,7 +952,7 @@ export function validateDailyTransactionPayload(
   relations = [],
   editingId = null,
   existingRecord = null,
-  { accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
+  { accounts = [], accountSets = [], operationTypes = [], records = [], items = [], itemSets = [] } = {}
 ) {
   if (editingId && existingRecord) {
     const origStatus = normalizeText(existingRecord.status);
@@ -872,7 +980,7 @@ export function validateDailyTransactionPayload(
     return "يرجى تحديد تاريخ حركة صالح (DD/MM/YYYY).";
   }
 
-  if (dateStr > getTodayIsoDate()) {
+  if (dateStr > getTomorrowIsoDate()) {
     return "لا يمكن تسجيل حركة بتاريخ مستقبلي.";
   }
 
@@ -896,7 +1004,21 @@ export function validateDailyTransactionPayload(
   if (!matchedOp) {
     return "نوع العملية المختار غير معرّف في جدول أنواع العمليات.";
   }
-  if (!editingId && matchedOp.is_active === false) {
+  // Revalidate on approval too: a draft created while the type was active
+  // must not be approvable after the type was deactivated (genuine
+  // reversals are exempt — they only undo an already-posted movement).
+  const isApprovingDraft = Boolean(
+    editingId &&
+    existingRecord &&
+    normalizeText(existingRecord.status) === "مسودة" &&
+    status === "معتمد"
+  );
+  const introducesPosting = !editingId || isApprovingDraft;
+  if (
+    introducesPosting &&
+    !normalizeText(payload.reversed_transaction) &&
+    matchedOp.is_active === false
+  ) {
     return "نوع العملية المختار معطّل حالياً.";
   }
 
@@ -912,6 +1034,25 @@ export function validateDailyTransactionPayload(
     return "لا يمكن أن يكون حساب المصدر (من حساب) هو نفس حساب الوجهة (إلى حساب).";
   }
 
+  // An exact mirror of a posted target (including a reversal of a
+  // reversal, whose direction matches the type definition again) is
+  // exempt from the swapped-set, disabled-account, and disabled-item
+  // tests -- mirroring is re-validated against the target itself by the
+  // server. A record merely carrying a reversed_transaction link is NOT
+  // exempt unless it actually mirrors that target.
+  const reversedId = normalizeText(payload.reversed_transaction);
+  const reversalTarget = reversedId
+    ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
+    : null;
+  const isExactMirror = Boolean(
+    reversalTarget &&
+    fromAccount === normalizeText(reversalTarget.to_account) &&
+    toAccount === normalizeText(reversalTarget.from_account) &&
+    item === normalizeText(reversalTarget.item) &&
+    unit === normalizeText(reversalTarget.unit) &&
+    parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
+  );
+
   if (accounts.length > 0) {
     const isReversal = Boolean(normalizeText(payload.reversed_transaction));
     const fromAccObj = accounts.find((a) => a.id === fromAccount);
@@ -926,22 +1067,40 @@ export function validateDailyTransactionPayload(
       isReversal,
     });
 
-    // An exact mirror of a posted target (including a reversal of a
-    // reversal, whose direction matches the type definition again) is
-    // exempt from the swapped-set test -- mirroring is re-validated
-    // against the target itself by the server.
-    const reversedId = normalizeText(payload.reversed_transaction);
-    const reversalTarget = reversedId
-      ? (Array.isArray(records) ? records : []).find((r) => r && normalizeText(r.id) === reversedId)
-      : null;
-    const isExactMirror = Boolean(
-      reversalTarget &&
-      fromAccount === normalizeText(reversalTarget.to_account) &&
-      toAccount === normalizeText(reversalTarget.from_account) &&
-      item === normalizeText(reversalTarget.item) &&
-      unit === normalizeText(reversalTarget.unit) &&
-      parseTransactionNumberValue(payload.quantity) === Number(reversalTarget.quantity)
-    );
+    // (isExactMirror is computed above this block and shared with the
+    // disabled-account/item checks below.)
+    // A type whose allowed sets were never configured must not silently
+    // accept any account: block new postings/approvals until it is set up
+    // (exact reversal mirrors are exempt — the server revalidates them
+    // against their target).
+    if (
+      introducesPosting &&
+      !isExactMirror &&
+      ((Array.isArray(allowedFromIds) && allowedFromIds.length === 0) ||
+        (Array.isArray(allowedToIds) && allowedToIds.length === 0))
+    ) {
+      return `نوع العملية "${transactionType}" غير مهيأ بعد: لم تُحدَّد فئات الحسابات المسموحة لجميع الجهات؛ أكمل إعداد النوع أولاً.`;
+    }
+
+    // Disabled accounts block when a posting is introduced (new record
+    // or draft approval) and when an existing draft's account is changed
+    // to a disabled one — the same changed-account condition the server
+    // uses — while an unchanged account on a draft stays editable. Exact
+    // reversal mirrors are exempt.
+    const fromAccountChanged =
+      introducesPosting ||
+      Boolean(editingId && existingRecord && normalizeText(existingRecord.from_account) !== fromAccount);
+    const toAccountChanged =
+      introducesPosting ||
+      Boolean(editingId && existingRecord && normalizeText(existingRecord.to_account) !== toAccount);
+    if (!isExactMirror) {
+      if (fromAccountChanged && fromAccObj && fromAccObj.is_active === false) {
+        return `حساب المصدر "${fromAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+      if (toAccountChanged && toAccObj && toAccObj.is_active === false) {
+        return `حساب الوجهة "${toAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+    }
     if (!isExactMirror && fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
       if (!allowedFromIds.includes(fromAccObj.account_set)) {
         const fromSet = getAccountSetName(fromAccObj, accountSets);
@@ -958,6 +1117,27 @@ export function validateDailyTransactionPayload(
 
   if (!item) {
     return "يرجى اختيار الصنف.";
+  }
+
+  // A disabled item — or a disabled item category — cannot start a new
+  // posting or be approved into one (exact reversal mirrors exempt, as
+  // on the server); skipped when the caller supplied no items context.
+  // The category comes from the optional itemSets context or the item's
+  // expanded item_set (items are listed with expand=item_set).
+  if (introducesPosting && !isExactMirror && (items || []).length > 0) {
+    const itemObj = items.find((i) => i && normalizeText(i.id) === item);
+    if (itemObj) {
+      if (itemObj.is_active === false) {
+        return `الصنف "${itemObj.name || item}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+      const itemSetObj =
+        (itemSets || []).find((s) => s && normalizeText(s.id) === normalizeText(itemObj.item_set)) ||
+        itemObj.expand?.item_set ||
+        null;
+      if (itemSetObj && itemSetObj.is_active === false) {
+        return `فئة الصنف "${itemSetObj.name || itemObj.item_set}" معطّلة حالياً؛ لا يمكن تسجيل حركة جديدة على أصنافها.`;
+      }
+    }
   }
 
   if (!unit) {
@@ -1023,6 +1203,66 @@ export function validateDailyTransactionPayload(
     }
   }
 
+  // Invoice header consistency: lines sharing one transaction number must
+  // agree on date, type and both accounts with the group's canonical
+  // (earliest-created, then id) line. The canonical line may not change
+  // that header alone while approved siblings exist (their header is
+  // frozen); notes-only edits and all-draft groups stay editable, and a
+  // uniform change goes through bulk edit. Cancelled lines and
+  // cancellations are exempt. The server enforces the same rules
+  // authoritatively, including closure of fully-cancelled numbers.
+  if (transactionNumber && status !== "ملغى" && Array.isArray(records) && records.length > 0) {
+    const createdKey = (r) => normalizeText(r?.created) || "9999-12-31T23:59:59.000Z";
+    const selfEntry = {
+      id: editingId || "__new__",
+      created: existingRecord?.created || "",
+      transaction_date: dateStr,
+      transaction_type: transactionType,
+      from_account: fromAccount,
+      to_account: toAccount,
+    };
+    const group = [
+      selfEntry,
+      ...records.filter(
+        (r) =>
+          r &&
+          normalizeText(r.id) !== normalizeText(selfEntry.id) &&
+          normalizeText(r.transaction_number) === transactionNumber &&
+          normalizeText(r.status) !== "ملغى"
+      ),
+    ].sort((a, b) => {
+      if (createdKey(a) !== createdKey(b)) return createdKey(a) < createdKey(b) ? -1 : 1;
+      const idA = normalizeText(a.id);
+      const idB = normalizeText(b.id);
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
+    const canonical = group[0];
+    if (canonical && normalizeText(canonical.id) === normalizeText(selfEntry.id)) {
+      const headerChangedVsExisting = Boolean(
+        existingRecord &&
+        (dateStr !== toIsoDateString(existingRecord.transaction_date) ||
+          transactionType !== normalizeText(existingRecord.transaction_type) ||
+          fromAccount !== normalizeText(existingRecord.from_account) ||
+          toAccount !== normalizeText(existingRecord.to_account))
+      );
+      const hasApprovedSibling = group.some(
+        (r) => normalizeText(r.id) !== normalizeText(selfEntry.id) && normalizeText(r.status) === "معتمد"
+      );
+      if (headerChangedVsExisting && hasApprovedSibling) {
+        return "لا يمكن تغيير ترويسة الفاتورة من بندها الأقدم وحده بينما توجد بنود معتمدة في نفس الفاتورة؛ غيّر الترويسة عبر التعديل الجماعي لكل بنود الفاتورة.";
+      }
+    } else if (canonical) {
+      const headerMismatch =
+        toIsoDateString(canonical.transaction_date) !== dateStr ||
+        normalizeText(canonical.transaction_type) !== transactionType ||
+        normalizeText(canonical.from_account) !== fromAccount ||
+        normalizeText(canonical.to_account) !== toAccount;
+      if (headerMismatch) {
+        return "بنود نفس رقم العملية يجب أن تتفق في التاريخ ونوع العملية وحسابي المصدر والوجهة مع ترويسة الفاتورة القائمة.";
+      }
+    }
+  }
+
   if (transactionNumber.length > 60) {
     return "رقم العملية يجب ألا يتجاوز 60 حرفاً.";
   }
@@ -1068,10 +1308,18 @@ export function getDailyTransactionsBulkDeleteGuard(selectedRows = []) {
 export function validateDailyTransactionsBulkEdit(
   patch = {},
   selectedRows = [],
-  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [] } = {}
+  { relations = [], accounts = [], accountSets = [], operationTypes = [], records = [], items = [], itemSets = [] } = {}
 ) {
   const guard = getDailyTransactionsBulkEditGuard(selectedRows);
   if (guard) return guard;
+
+  // Validate each row against the patched headers of the other selected
+  // rows, so a uniform header change (date/type/accounts) for a whole
+  // invoice is checked against the post-patch group, not the stale one.
+  const selectedIds = new Set((selectedRows || []).map((r) => normalizeText(r?.id)));
+  const effectiveRecords = (records || []).map((r) =>
+    r && selectedIds.has(normalizeText(r.id)) ? { ...r, ...patch } : r
+  );
 
   for (const row of selectedRows) {
     const err = validateDailyTransactionPayload(
@@ -1079,7 +1327,7 @@ export function validateDailyTransactionsBulkEdit(
       relations,
       row.id,
       row,
-      { accounts, accountSets, operationTypes, records }
+      { accounts, accountSets, operationTypes, records: effectiveRecords, items, itemSets }
     );
     if (err) return err;
   }
@@ -1223,7 +1471,7 @@ export const dailyTransactionsService = {
     if (!isoDate) {
       throw new Error("يرجى إدخال تاريخ صالح للحركة العكسية.");
     }
-    if (isoDate > getTodayIsoDate()) {
+    if (isoDate > getTomorrowIsoDate()) {
       throw new Error("لا يمكن تسجيل حركة بتاريخ مستقبلي.");
     }
     const originalDate = toIsoDateString(originalRecord.transaction_date);

@@ -57,14 +57,36 @@ onRecordValidate((e) => {
     throw new BadRequestError("المخزن المحدد غير موجود في دليل الحسابات.");
   }
 
-  // Ensure the selected account belongs to the "مخزن" category when that set exists
-  try {
-    const warehouseSet = $app.findFirstRecordByData("accountsSets", "name", "مخزن");
-    if (warehouseSet && warehouseAccount.getString("account_set") !== warehouseSet.id) {
-      throw new BadRequestError("الحساب المحدد يجب أن ينتمي إلى فئة \"مخزن\".");
+  // Any stock-holding location (warehouse / sales outlet / vehicle) can
+  // carry reorder levels. Classification keys on the stable
+  // `is_stock_holding` flag of the account's set; collections predating
+  // the flag fall back to the seeded display names.
+  const isStockHoldingAccount = (accountRec) => {
+    const setId = normalizeText(accountRec.getString("account_set"));
+    if (!setId) return false;
+    let setRec = null;
+    try {
+      setRec = $app.findRecordById("accountsSets", setId);
+    } catch (_) {
+      return false;
     }
-  } catch (err) {
-    if (err instanceof BadRequestError) throw err;
+    const setCol = setRec.collection();
+    if (setCol && setCol.fields.getByName("is_stock_holding")) {
+      return setRec.getBool("is_stock_holding");
+    }
+    return ["مخزن", "منفذ بيع", "سيارة"].indexOf(normalizeText(setRec.getString("name"))) !== -1;
+  };
+
+  // Eligibility is enforced only when the warehouse (or, below, the
+  // funding source) is introduced or changed. Unchanged legacy references
+  // stay savable — notably the ledger hooks' automatic current_stock
+  // refresh must keep working even if a set was unflagged afterwards;
+  // only new configuration must be stock-holding.
+  const originalReorder = record.isNew() ? null : record.original();
+  const warehouseChanged =
+    record.isNew() || !originalReorder || normalizeText(originalReorder.getString("warehouse")) !== warehouseId;
+  if (warehouseChanged && !isStockHoldingAccount(warehouseAccount)) {
+    throw new BadRequestError("الحساب المحدد يجب أن ينتمي إلى فئة تحمل مخزوناً (مخزن / منفذ بيع / سيارة).");
   }
 
   const allowedTypes = ["طلب شراء", "سحب من مخزن آخر"];
@@ -127,13 +149,12 @@ onRecordValidate((e) => {
     } catch (_) {
       throw new BadRequestError("المخزن الممول المحدد غير موجود.");
     }
-    try {
-      const warehouseSet = $app.findFirstRecordByData("accountsSets", "name", "مخزن");
-      if (warehouseSet && sourceAccount.getString("account_set") !== warehouseSet.id) {
-        throw new BadRequestError("المخزن الممول يجب أن ينتمي إلى فئة \"مخزن\".");
-      }
-    } catch (err) {
-      if (err instanceof BadRequestError) throw err;
+    const sourceChanged =
+      record.isNew() ||
+      !originalReorder ||
+      normalizeText(originalReorder.getString("source_warehouse")) !== sourceWarehouseId;
+    if (sourceChanged && !isStockHoldingAccount(sourceAccount)) {
+      throw new BadRequestError("المخزن الممول يجب أن ينتمي إلى فئة تحمل مخزوناً (مخزن / منفذ بيع / سيارة).");
     }
     resolvedSourceWarehouse = sourceWarehouseId;
   }

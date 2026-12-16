@@ -5,6 +5,22 @@ import { normalizeText } from "../utils/format.js";
  * خدمة إدارة فئات الحسابات (Accounts Sets).
  */
 
+// Seeded display names of stock-holding sets, used only as a legacy fallback
+// for set records that predate the stable `is_stock_holding` flag.
+export const LEGACY_STOCK_HOLDING_SET_NAMES = ["مخزن", "منفذ بيع", "سيارة"];
+
+/**
+ * تصنيف «الفئة تحمل مخزوناً» بالعلم الثابت `is_stock_holding` لا بالاسم
+ * القابل للتعديل؛ وبالأسماء المزروعة الأصلية فقط عند غياب العلم من السجل.
+ */
+export function isStockHoldingAccountSet(set) {
+  if (!set) return false;
+  if (set.is_stock_holding !== undefined && set.is_stock_holding !== null) {
+    return Boolean(set.is_stock_holding);
+  }
+  return LEGACY_STOCK_HOLDING_SET_NAMES.includes(normalizeText(set.name));
+}
+
 export function validateAccountSetPayload(payload, allAccountSets = [], editingId = null) {
   const name = normalizeText(payload.name);
   const notes = normalizeText(payload.notes);

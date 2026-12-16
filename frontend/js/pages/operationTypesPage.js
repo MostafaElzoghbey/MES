@@ -75,7 +75,15 @@ export function createOperationTypesPage(container) {
 
   function renderSetChips(setIds = []) {
     const { ids, allActiveSelected, inactiveSelected, setMap } = analyzeSetSelection(setIds);
-    if (ids.length === 0 || allActiveSelected) {
+    // Empty list no longer means "unrestricted": it is an unconfigured
+    // legacy type whose postings are blocked until sets are assigned.
+    if (ids.length === 0) {
+      return el("span", {
+        className: "op-set-chip op-set-chip--all",
+        text: "غير مُهيأ: لا فئات محددة",
+      });
+    }
+    if (allActiveSelected) {
       const allChip = el("span", {
         className: "op-set-chip op-set-chip--all",
         text: "كل الفئات النشطة",
@@ -100,7 +108,7 @@ export function createOperationTypesPage(container) {
 
   function formatSetNames(setIds = [], record = null, side = "from") {
     const { ids, allActiveSelected, inactiveSelected, setMap } = analyzeSetSelection(setIds);
-    if (ids.length === 0) return "كل الفئات النشطة";
+    if (ids.length === 0) return "غير مُهيأ: لا فئات محددة";
     const expKey = side === "from" ? "allowed_from_sets" : "allowed_to_sets";
     const expanded = Array.isArray(record?.expand?.[expKey]) ? record.expand[expKey] : [];
     const expMap = new Map(expanded.map((item) => [item.id, item]));
@@ -379,7 +387,7 @@ export function createOperationTypesPage(container) {
 
       const summaryEl = el("span", {
         className: "op-sets-checklist__summary",
-        text: selectedSet.size === 0 ? "بدون قيود: كل الفئات النشطة" : `محدد: ${selectedSet.size} فئة`,
+        text: selectedSet.size === 0 ? "لم تُحدَّد فئات — اختر فئة واحدة على الأقل" : `محدد: ${selectedSet.size} فئة`,
       });
 
       const headerBar = el("div", { className: "op-sets-checklist__bar" }, [
@@ -404,7 +412,7 @@ export function createOperationTypesPage(container) {
           activeSets.length > 0 && activeSets.every((s) => selectedSet.has(s.id));
         summaryEl.textContent =
           selectedSet.size === 0
-            ? "بدون قيود: كل الفئات النشطة"
+            ? "لم تُحدَّد فئات — اختر فئة واحدة على الأقل"
             : allSelected
               ? `جميع الفئات محددة (${formatNumber(activeSets.length, 0)})`
               : `محدد: ${formatNumber(selectedSet.size, 0)} فئة`;
@@ -592,7 +600,7 @@ export function createOperationTypesPage(container) {
           fromSetsChecklist,
           el("span", {
             className: "form-help",
-            text: "اضغط «تحديد الكل» لاختيار جميع الفئات",
+            text: "يجب تحديد فئة واحدة على الأقل في كل جهة؛ «تحديد الكل» يختار جميع الفئات",
           }),
         ]),
         el("div", { className: "form-field form-field--full" }, [
@@ -600,7 +608,7 @@ export function createOperationTypesPage(container) {
           toSetsChecklist,
           el("span", {
             className: "form-help",
-            text: "اضغط «تحديد الكل» لاختيار جميع الفئات",
+            text: "يجب تحديد فئة واحدة على الأقل في كل جهة؛ «تحديد الكل» يختار جميع الفئات",
           }),
         ]),
         el("div", { className: "form-field" }, [
@@ -869,7 +877,7 @@ export function createOperationTypesPage(container) {
                 ? draftValues.allowed_from_sets
                 : selectedRows[0]?.allowed_from_sets
             ),
-          placeholder: "كل الفئات النشطة",
+          placeholder: "اختر فئة واحدة على الأقل",
           allSelectedLabel: "كل الفئات النشطة",
         },
         {
@@ -882,7 +890,7 @@ export function createOperationTypesPage(container) {
                 ? draftValues.allowed_to_sets
                 : selectedRows[0]?.allowed_to_sets
             ),
-          placeholder: "كل الفئات النشطة",
+          placeholder: "اختر فئة واحدة على الأقل",
           allSelectedLabel: "كل الفئات النشطة",
         },
         {
@@ -1021,7 +1029,7 @@ export function createOperationTypesPage(container) {
           label: "فئات (من حساب)",
           type: "multi-enum",
           getOptions: (row) => getAccountSetOptions(row?.allowed_from_sets),
-          placeholder: "كل الفئات النشطة",
+          placeholder: "اختر فئة واحدة على الأقل",
           allSelectedLabel: "كل الفئات النشطة",
           carryOver: true,
         },
@@ -1030,7 +1038,7 @@ export function createOperationTypesPage(container) {
           label: "فئات (إلى حساب)",
           type: "multi-enum",
           getOptions: (row) => getAccountSetOptions(row?.allowed_to_sets),
-          placeholder: "كل الفئات النشطة",
+          placeholder: "اختر فئة واحدة على الأقل",
           allSelectedLabel: "كل الفئات النشطة",
           carryOver: true,
         },

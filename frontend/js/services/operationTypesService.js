@@ -47,7 +47,9 @@ export function filterAccountsByAllowedSetIds(accounts = [], allowedSetIds = [],
     if (!acc) return false;
     if (acc.id === incId) return true;
     if (acc.is_active === false) return false;
-    if (allowed.length === 0) return true;
+    // No allowed sets configured yet: not "everything permitted" — only an
+    // explicitly retained account (already stored on the record) remains.
+    if (allowed.length === 0) return false;
     return allowed.includes(acc.account_set);
   });
 }
@@ -86,6 +88,36 @@ export function validateOperationTypePayload(
     return "قائمة الأسعار الافتراضية المحددة غير صالحة.";
   }
 
+  // A type with an empty allowed-set list on either side would silently
+  // accept any account of that side. Require explicit configuration on
+  // create and whenever a submitted list actually changes. Editing a
+  // legacy type whose stored lists are unchanged (even if empty) stays
+  // possible — the form always submits the lists, so an unchanged
+  // resubmission must not trap unrelated edits; partial updates that omit
+  // the lists likewise keep the stored configuration. Mirrors the server.
+  const submitsFromSets = Object.prototype.hasOwnProperty.call(payload, "allowed_from_sets");
+  const submitsToSets = Object.prototype.hasOwnProperty.call(payload, "allowed_to_sets");
+  const existingType = editingId
+    ? (allOperationTypes || []).find((o) => o && normalizeText(o.id) === normalizeText(editingId)) || null
+    : null;
+  const sameIdList = (a, b) => {
+    const x = normalizeIdArray(a);
+    const y = normalizeIdArray(b);
+    return x.length === y.length && x.every((id) => y.includes(id));
+  };
+  const fromUnchanged = Boolean(
+    existingType && submitsFromSets && sameIdList(allowedFromSets, existingType.allowed_from_sets)
+  );
+  const toUnchanged = Boolean(
+    existingType && submitsToSets && sameIdList(allowedToSets, existingType.allowed_to_sets)
+  );
+  if ((!editingId || (submitsFromSets && !fromUnchanged)) && allowedFromSets.length === 0) {
+    return "يرجى تحديد فئة واحدة على الأقل لحسابات المصدر المسموحة لنوع العملية.";
+  }
+  if ((!editingId || (submitsToSets && !toUnchanged)) && allowedToSets.length === 0) {
+    return "يرجى تحديد فئة واحدة على الأقل لحسابات الوجهة المسموحة لنوع العملية.";
+  }
+
   if (defaultFrom && defaultTo && defaultFrom === defaultTo) {
     return "لا يمكن أن يكون الحساب الافتراضي للمصدر هو نفس الحساب الافتراضي للوجهة.";
   }
@@ -97,10 +129,30 @@ export function validateOperationTypePayload(
     }
   }
 
+  // Gated on the default changing (mirrors the server): an unchanged
+  // legacy default whose account was disabled later must not trap edits.
+  const fromDefaultChanged =
+    !existingType || normalizeText(existingType.default_from_account) !== defaultFrom;
+  const toDefaultChanged =
+    !existingType || normalizeText(existingType.default_to_account) !== defaultTo;
+  if (defaultFrom && fromDefaultChanged && accounts.length > 0) {
+    const acc = accounts.find((a) => a.id === defaultFrom);
+    if (acc && acc.is_active === false) {
+      return `الحساب الافتراضي للمصدر (${acc.name}) معطّل حالياً؛ فعّله أو اختر حساباً آخر.`;
+    }
+  }
+
   if (defaultTo && allowedToSets.length > 0 && accounts.length > 0) {
     const acc = accounts.find((a) => a.id === defaultTo);
     if (acc && !allowedToSets.includes(acc.account_set)) {
       return `الحساب الافتراضي للوجهة (${acc.name}) لا ينتمي إلى فئات "إلى حساب" المسموحة.`;
+    }
+  }
+
+  if (defaultTo && toDefaultChanged && accounts.length > 0) {
+    const acc = accounts.find((a) => a.id === defaultTo);
+    if (acc && acc.is_active === false) {
+      return `الحساب الافتراضي للوجهة (${acc.name}) معطّل حالياً؛ فعّله أو اختر حساباً آخر.`;
     }
   }
 

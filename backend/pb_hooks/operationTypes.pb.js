@@ -90,7 +90,43 @@ onRecordValidate((e) => {
     }
   }
 
-  // Verify default accounts exist and comply with allowed sets
+  // A type must name allowed sets on both sides: an empty list used to
+  // silently mean "any account". Enforced on create and whenever the
+  // lists change; untouched legacy types stay editable (their movements
+  // are blocked at posting time in dailyTransactions instead).
+  let setsChanged = record.isNew();
+  if (!record.isNew()) {
+    const orig = record.original();
+    // Membership comparison (order-insensitive): relation slice order is
+    // storage order, not a semantic change.
+    const sameList = (a, b) => {
+      const x = (a || []).filter(Boolean);
+      const y = (b || []).filter(Boolean);
+      if (x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) {
+        if (y.indexOf(x[i]) === -1) return false;
+      }
+      return true;
+    };
+    setsChanged =
+      !orig ||
+      !sameList(orig.getStringSlice("allowed_from_sets"), allowedFromSets) ||
+      !sameList(orig.getStringSlice("allowed_to_sets"), allowedToSets);
+  }
+  if (setsChanged && (allowedFromSets.length === 0 || allowedToSets.length === 0)) {
+    throw new BadRequestError("يجب تحديد فئة واحدة على الأقل لحسابات المصدر وفئة واحدة على الأقل لحسابات الوجهة لنوع العملية.");
+  }
+
+  // Verify default accounts exist and comply with allowed sets.
+  // The disabled-default check below is gated on the default actually
+  // changing (like the sets rule above): a type whose default account was
+  // disabled later stays editable (notes, deactivation) untouched.
+  const origForDefaults = record.isNew() ? null : record.original();
+  const fromDefaultChanged =
+    record.isNew() || !origForDefaults || normalizeText(origForDefaults.getString("default_from_account")) !== defaultFrom;
+  const toDefaultChanged =
+    record.isNew() || !origForDefaults || normalizeText(origForDefaults.getString("default_to_account")) !== defaultTo;
+
   if (defaultFrom && defaultTo && defaultFrom === defaultTo) {
     throw new BadRequestError("لا يمكن أن يكون الحساب الافتراضي للمصدر هو نفس الحساب الافتراضي للوجهة.");
   }
@@ -105,6 +141,15 @@ onRecordValidate((e) => {
     if (allowedFromSets.length > 0 && allowedFromSets.indexOf(fromAcc.getString("account_set")) === -1) {
       throw new BadRequestError("الحساب الافتراضي للمصدر يجب أن ينتمي إلى فئات المصدر المسموحة.");
     }
+    const fromAccCol = fromAcc.collection();
+    if (
+      fromDefaultChanged &&
+      fromAccCol &&
+      fromAccCol.fields.getByName("is_active") &&
+      !fromAcc.getBool("is_active")
+    ) {
+      throw new BadRequestError("الحساب الافتراضي للمصدر معطّل حالياً؛ فعّله أو اختر حساباً آخر.");
+    }
   }
 
   if (defaultTo) {
@@ -116,6 +161,15 @@ onRecordValidate((e) => {
     }
     if (allowedToSets.length > 0 && allowedToSets.indexOf(toAcc.getString("account_set")) === -1) {
       throw new BadRequestError("الحساب الافتراضي للوجهة يجب أن ينتمي إلى فئات الوجهة المسموحة.");
+    }
+    const toAccCol = toAcc.collection();
+    if (
+      toDefaultChanged &&
+      toAccCol &&
+      toAccCol.fields.getByName("is_active") &&
+      !toAcc.getBool("is_active")
+    ) {
+      throw new BadRequestError("الحساب الافتراضي للوجهة معطّل حالياً؛ فعّله أو اختر حساباً آخر.");
     }
   }
 
