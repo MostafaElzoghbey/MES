@@ -718,7 +718,9 @@ export function computeWarehouseStockBalances({
  * جاءت قيم صفه في الورقة مطابقة لقيمه المحفوظة، فيُتجاوز (لا فحص ولا حفظ)
  * بدل رفضه كمحاولة تعديل. الصفوف المتغيرة تبقى مرفوضة. سعر الوحدة لقوائم
  * الأسعار الاسترشادية مشتق آلياً وقد يكون فارغاً في الورقة، فلا يُقارن؛
- * والسعر اليدوي وحقلا سبب الإلغاء والارتباط العكسي يُقارنان حرفياً.
+ * والسعر اليدوي وحقل سبب الإلغاء يُقارنان حرفياً. أما الارتباط العكسي
+ * فغير موجود كعمود في الورقة أصلاً: غياب الخاصية من سجل الورقة يعني
+ * «غير مُدخَل» فيُتجاهل، بينما وجودها (حتى فارغاً) يُقارن حرفياً.
  */
 export function isUnchangedLockedTransactionRecord(record, existingRecord) {
   if (!record || !existingRecord) return false;
@@ -740,7 +742,16 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
     !sameText(record.price_list, existingRecord.price_list) ||
     !sameText(record.status, existingRecord.status) ||
     !sameText(record.notes, existingRecord.notes) ||
-    !sameText(record.cancel_reason, existingRecord.cancel_reason) ||
+    !sameText(record.cancel_reason, existingRecord.cancel_reason)
+  ) {
+    return false;
+  }
+
+  // The sheet has no reversed_transaction column: an absent property means
+  // "not provided" (ignore it — the skip path makes no API call, so nothing
+  // can be cleared), while a present-but-different value means the row changed.
+  if (
+    Object.prototype.hasOwnProperty.call(record, "reversed_transaction") &&
     !sameText(record.reversed_transaction, existingRecord.reversed_transaction)
   ) {
     return false;
@@ -760,6 +771,46 @@ export function isUnchangedLockedTransactionRecord(record, existingRecord) {
   }
 
   return true;
+}
+
+/**
+ * مطابقة صف ورقة Excel بسجل موجود عند الاستيراد بوضع «تحديث الموجود»:
+ * الورقة لا تحمل معرّف السجل، ورقم العملية وحده غير كافٍ لأنه يتكرر
+ * عبر بنود الفاتورة الواحدة، لذا تُطابَق المفاتيح المركّبة معاً:
+ * رقم العملية + التاريخ + النوع + الحسابان + الصنف + الوحدة + الكمية
+ * (الحسابات والصنف والوحدة تصل كمعرّفات بعد تحويل أسمائها عند الربط).
+ * صفوف «قيد الإنشاء» في نفس الاستيراد (معرّفات __pending_) لا تُطابَق.
+ * عند وجود سطور متطابقة تماماً يُعاد أول سجل مطابق.
+ */
+export function findMatchingTransactionRecord(record, records = []) {
+  if (!record || !Array.isArray(records)) return null;
+
+  const transactionNumber = normalizeText(toWesternDigits(record.transaction_number));
+  if (!transactionNumber) return null;
+
+  const recordDate = toIsoDateString(record.transaction_date);
+  if (!recordDate) return null;
+
+  const quantity = parseTransactionNumberValue(record.quantity);
+  if (Number.isNaN(quantity)) return null;
+
+  const sameText = (a, b) => normalizeText(a) === normalizeText(b);
+
+  return (
+    records.find(
+      (r) =>
+        r &&
+        !String(r.id || "").startsWith("__pending_") &&
+        normalizeText(toWesternDigits(r.transaction_number)) === transactionNumber &&
+        toIsoDateString(r.transaction_date) === recordDate &&
+        sameText(r.transaction_type, record.transaction_type) &&
+        sameText(r.from_account, record.from_account) &&
+        sameText(r.to_account, record.to_account) &&
+        sameText(r.item, record.item) &&
+        sameText(r.unit, record.unit) &&
+        roundMetric(Number(r.quantity)) === roundMetric(quantity)
+    ) || null
+  );
 }
 
 export function validateDailyTransactionPayload(
@@ -892,10 +943,23 @@ export function validateDailyTransactionPayload(
     return "الوحدة المختارة غير مرتبطة بهذا الصنف في جدول علاقة الأصناف بالوحدات.";
   }
 
-  const factor = Number(relation.conversion_factor);
-  if (!Number.isFinite(factor) || factor <= 0) {
+  const relationFactor = Number(relation.conversion_factor);
+  if (!Number.isFinite(relationFactor) || relationFactor <= 0) {
     return "معامل التحويل المسجل لهذه الوحدة غير صالح.";
   }
+
+  // Snapshot precedence (mirrors the server hook): editing an existing
+  // record whose item/unit are unchanged keeps the conversion factor saved
+  // on that record, even if the relation was edited after entry. Only
+  // brand-new movements (or changed item/unit) use the current relation.
+  const sameItemUnitAsExisting = Boolean(
+    editingId &&
+    existingRecord &&
+    normalizeText(existingRecord.item) === item &&
+    normalizeText(existingRecord.unit) === unit
+  );
+  const frozenFactor = sameItemUnitAsExisting ? Number(existingRecord.conversion_factor) : NaN;
+  const factor = Number.isFinite(frozenFactor) && frozenFactor > 0 ? frozenFactor : relationFactor;
 
   const quantity = parseTransactionNumberValue(payload.quantity);
   if (Number.isNaN(quantity) || quantity <= 0) {
@@ -940,9 +1004,18 @@ export function validateDailyTransactionPayload(
       return "عند اختيار السعر اليدوي، يرجى إدخال سعر وحدة صالح (أكبر من أو يساوي 0).";
     }
   } else {
-    const indicativePrice = resolvePriceFromRelation(relation, priceList);
-    if (indicativePrice === null) {
-      return `"${priceList}" غير متاح لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`;
+    // A draft whose price list is unchanged keeps the indicative price
+    // frozen on the record (server snapshot precedence), so a relation
+    // price cleared afterwards must not block editing/approving it.
+    const frozenIndicativePrice =
+      sameItemUnitAsExisting && normalizeText(existingRecord?.price_list) === priceList
+        ? Number(existingRecord?.unit_price)
+        : NaN;
+    if (!(Number.isFinite(frozenIndicativePrice) && frozenIndicativePrice > 0)) {
+      const indicativePrice = resolvePriceFromRelation(relation, priceList);
+      if (indicativePrice === null) {
+        return `"${priceList}" غير متاح لهذه الوحدة في جدول علاقة الأصناف بالوحدات.`;
+      }
     }
   }
 
@@ -1009,14 +1082,26 @@ export function validateDailyTransactionsBulkEdit(
   return null;
 }
 
-function buildDailyTransactionBody(data, relations = []) {
+function buildDailyTransactionBody(data, relations = [], existingRecord = null) {
   const dateStr = toIsoDateString(data.transaction_date) || getTodayIsoDate();
   const item = normalizeText(data.item);
   const unit = normalizeText(data.unit);
   const relation = findItemUnitRelation(relations, item, unit);
-  const conversionFactor = relation
-    ? Number(relation.conversion_factor)
-    : parseTransactionNumberValue(data.conversion_factor);
+  // Snapshot precedence (mirrors the server hook): when updating a record
+  // whose item/unit are unchanged, send its saved factor/indicative price
+  // instead of the relation's current values. The server enforces the same
+  // precedence authoritatively; this keeps the submitted body consistent
+  // with what the user saw and approved in the form.
+  const sameItemUnitAsExisting = Boolean(
+    existingRecord && normalizeText(existingRecord.item) === item && normalizeText(existingRecord.unit) === unit
+  );
+  const frozenFactor = sameItemUnitAsExisting ? Number(existingRecord.conversion_factor) : NaN;
+  const conversionFactor =
+    Number.isFinite(frozenFactor) && frozenFactor > 0
+      ? frozenFactor
+      : relation
+        ? Number(relation.conversion_factor)
+        : parseTransactionNumberValue(data.conversion_factor);
   const quantity = parseTransactionNumberValue(data.quantity);
   const priceList = normalizeText(data.price_list);
 
@@ -1025,8 +1110,16 @@ function buildDailyTransactionBody(data, relations = []) {
     const parsedManual = parseOptionalTransactionNumberValue(data.unit_price);
     unitPrice = parsedManual === null || Number.isNaN(parsedManual) ? 0 : parsedManual;
   } else {
-    const resolved = resolvePriceFromRelation(relation, priceList);
-    unitPrice = resolved !== null ? resolved : 0;
+    const frozenPrice =
+      sameItemUnitAsExisting && normalizeText(existingRecord?.price_list) === priceList
+        ? Number(existingRecord?.unit_price)
+        : NaN;
+    if (Number.isFinite(frozenPrice) && frozenPrice > 0) {
+      unitPrice = frozenPrice;
+    } else {
+      const resolved = resolvePriceFromRelation(relation, priceList);
+      unitPrice = resolved !== null ? resolved : 0;
+    }
   }
 
   const { total_quantity, total_price } = computeTransactionTotals({
@@ -1070,8 +1163,8 @@ export const dailyTransactionsService = {
     return pbClient.create("dailyTransactions", buildDailyTransactionBody(data, relations));
   },
 
-  async update(id, data, relations = []) {
-    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations));
+  async update(id, data, relations = [], existingRecord = null) {
+    return pbClient.update("dailyTransactions", id, buildDailyTransactionBody(data, relations, existingRecord));
   },
 
   async approve(record) {

@@ -18,6 +18,7 @@ import {
   dailyTransactionsService,
   filterAccountsForTransaction,
   findItemUnitRelation,
+  findMatchingTransactionRecord,
   findOperationTypeRecord,
   findReorderSourceWarehouse,
   generateNextTransactionNumber,
@@ -1403,7 +1404,7 @@ export function createDailyTransactionsPage(container) {
 
           try {
             if (isEdit) {
-              await dailyTransactionsService.update(existingRecord.id, payload, state.itemUnitsRelations);
+              await dailyTransactionsService.update(existingRecord.id, payload, state.itemUnitsRelations, existingRecord);
               saveMruAccountsForType(payload.transaction_type, {
                 from_account: payload.from_account,
                 to_account: payload.to_account,
@@ -2555,7 +2556,8 @@ export function createDailyTransactionsPage(container) {
                 cancel_reason: rec.cancel_reason || "",
                 reversed_transaction: rec.reversed_transaction || "",
               },
-              state.itemUnitsRelations
+              state.itemUnitsRelations,
+              rec
             );
             updated++;
           } catch (_) {
@@ -2624,12 +2626,23 @@ export function createDailyTransactionsPage(container) {
           transaction_number: "",
         },
       ],
+      // The sheet carries no record id, so rows are matched to existing
+      // records by the composite key (number + date + type + accounts +
+      // item + unit + quantity) — this is what enables update mode at all.
+      findExisting: (record, list) => findMatchingTransactionRecord(record, list),
       validateRecord: (record, _list, editingId) => {
         const existing = editingId ? state.records.find((r) => r.id === editingId) || null : null;
+        // reversed_transaction has no Excel column: when the sheet row does
+        // not carry it, keep the stored link so validation (and any later
+        // save of a matched draft) never loses the reversal relationship.
+        const effectiveRecord =
+          existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")
+            ? { ...record, reversed_transaction: existing.reversed_transaction || "" }
+            : record;
         // Unchanged locked (approved/cancelled) rows round-tripping through
         // Excel are skipped instead of being rejected as edits
-        if (existing && isUnchangedLockedTransactionRecord(record, existing)) return null;
-        return validateDailyTransactionPayload(record, state.itemUnitsRelations, editingId, existing, {
+        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return null;
+        return validateDailyTransactionPayload(effectiveRecord, state.itemUnitsRelations, editingId, existing, {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
@@ -2639,8 +2652,12 @@ export function createDailyTransactionsPage(container) {
       onCreateRow: (record) => dailyTransactionsService.create(record, state.itemUnitsRelations),
       onUpdateRow: (id, record) => {
         const existing = state.records.find((r) => r.id === id) || null;
-        if (existing && isUnchangedLockedTransactionRecord(record, existing)) return existing;
-        return dailyTransactionsService.update(id, record, state.itemUnitsRelations);
+        const effectiveRecord =
+          existing && !Object.prototype.hasOwnProperty.call(record, "reversed_transaction")
+            ? { ...record, reversed_transaction: existing.reversed_transaction || "" }
+            : record;
+        if (existing && isUnchangedLockedTransactionRecord(effectiveRecord, existing)) return existing;
+        return dailyTransactionsService.update(id, effectiveRecord, state.itemUnitsRelations, existing);
       },
       onImportComplete: () => loadData(),
     },

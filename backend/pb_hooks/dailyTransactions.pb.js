@@ -544,7 +544,10 @@ onRecordValidate((e) => {
   // location (warehouse / sales outlet / vehicle) must never drive that
   // location's balance negative at its date or at any later date. Movements
   // on the same calendar day are netted, so a same-day receipt covers a
-  // same-day issue regardless of entry order. Drafts are unchecked until
+  // same-day issue regardless of entry order. Negativity that already
+  // exists without this posting (legacy data from before this rule) does
+  // not block it — only newly-negative days are attributed to this posting.
+  // Drafts are unchecked until
   // approval; already-approved records are not re-checked on no-op updates.
   // Skipped on legacy pre-status collections (seed migrations).
   const introducesStockEffect =
@@ -568,10 +571,12 @@ onRecordValidate((e) => {
       const pageSize = 1000;
       let offset = 0;
       while (true) {
+        // Explicit stable sort: offset paging over an unordered set can
+        // repeat or skip rows between pages if the default order shifts.
         const batch = $app.findRecordsByFilter(
           "dailyTransactions",
           "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-          "",
+          "transaction_date,id",
           pageSize,
           offset,
           { wh: fromAccountId, itm: itemId }
@@ -588,12 +593,23 @@ onRecordValidate((e) => {
         if (batch.length < pageSize) break;
         offset += batch.length;
       }
+      // Days already negative without this posting are legacy facts, not
+      // caused by it: replay first without the proposed delta and remember
+      // them, then only reject on days this posting itself turns negative.
+      const preExistingNegativeDays = new Set();
+      let balanceWithoutPosting = 0;
+      for (const day of [...netByDate.keys()].sort()) {
+        balanceWithoutPosting = round6(balanceWithoutPosting + netByDate.get(day));
+        if (day >= isoDate && balanceWithoutPosting < -0.0000005) {
+          preExistingNegativeDays.add(day);
+        }
+      }
       addDelta(isoDate, -totalQuantity);
       const sortedDates = [...netByDate.keys()].sort();
       let runningBalance = 0;
       for (const day of sortedDates) {
         runningBalance = round6(runningBalance + netByDate.get(day));
-        if (day >= isoDate && runningBalance < -0.0000005) {
+        if (day >= isoDate && runningBalance < -0.0000005 && !preExistingNegativeDays.has(day)) {
           throw new BadRequestError(
             `رصيد "${normalizeText(fromAccountRec.getString("name"))}" لا يكفي لهذا الصرف بتاريخ ${day}: الرصيد المتاح للصنف المحدد سيصبح سالباً (${runningBalance}). سجّل وارداً أولاً أو عدّل الكمية.`
           );

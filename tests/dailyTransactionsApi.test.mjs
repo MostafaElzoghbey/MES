@@ -75,6 +75,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
+  // The Excel import must wire a matcher, otherwise update mode can never
+  // find existing records and every row is created as a duplicate
+  const pageSource = await (await fetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
+  assert.ok(
+    pageSource.includes("findExisting: (record, list) => findMatchingTransactionRecord(record, list)"),
+    "Daily transactions Excel config must define findExisting"
+  );
+
   // 2. Seeded dailyTransactions migrated cleanly (7 seeded records, status = معتمد, removed fields absent)
   const listRes = await fetch(
     `${TX_URL}?perPage=50&expand=from_account,to_account,item,unit`

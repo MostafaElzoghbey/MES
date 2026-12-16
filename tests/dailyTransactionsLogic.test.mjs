@@ -4,6 +4,7 @@ import {
   computeTransactionTotals,
   computeWarehouseStockBalances,
   filterAccountsForTransaction,
+  findMatchingTransactionRecord,
   formatDateDmy,
   generateNextTransactionNumber,
   getAvailablePriceOptionsForRelation,
@@ -438,6 +439,85 @@ test("validateDailyTransactionPayload enforces status, audit immutability, and f
   const manualExisting = { ...lockedExisting, price_list: "يدوي", unit_price: 1100 };
   assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting }, manualExisting), true);
   assert.equal(isUnchangedLockedTransactionRecord({ ...manualExisting, unit_price: 999 }, manualExisting), false);
+
+  // A sheet row carries no reversed_transaction column at all: the absent
+  // property means "not provided", so an approved reversal exported and
+  // re-imported unchanged is still recognised as unchanged
+  const sheetRowWithoutLink = { ...lockedExisting, reversed_transaction: "t_rev" };
+  delete sheetRowWithoutLink.reversed_transaction;
+  assert.equal(
+    isUnchangedLockedTransactionRecord(sheetRowWithoutLink, { ...lockedExisting, reversed_transaction: "t_rev" }),
+    true
+  );
+
+  // Excel update-mode matching: composite key (number + date + type +
+  // accounts + item + unit + quantity); number alone is not enough
+  const sheetRow = { ...lockedExisting, transaction_date: "10/12/2026", unit_price: "" };
+  assert.equal(findMatchingTransactionRecord(sheetRow, [lockedExisting]), lockedExisting);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRow, quantity: 11 }, [lockedExisting]), null);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRow, transaction_date: "11/12/2026" }, [lockedExisting]), null);
+  assert.equal(findMatchingTransactionRecord({ ...sheetRow, transaction_number: "" }, [lockedExisting]), null);
+  assert.equal(
+    findMatchingTransactionRecord(sheetRow, [{ ...lockedExisting, id: "__pending_3" }]),
+    null
+  );
+
+  // Snapshot precedence in client validation: a draft whose item/unit are
+  // unchanged keeps its saved conversion factor for the availability check
+  // even after the relation factor was edited (4 frozen vs 5 current)
+  const draftSaleExisting = {
+    id: "tx_draft_sale",
+    status: "مسودة",
+    item: "itm_milk",
+    unit: "unit_qist",
+    conversion_factor: 4,
+    price_list: "سعر جملة",
+    unit_price: 1250,
+  };
+  const draftSalePayload = { ...salePayload, unit: "unit_qist", quantity: 10 };
+  const relationsFactorEdited = SAMPLE_RELATIONS.map((r) =>
+    r.unit === "unit_qist" ? { ...r, conversion_factor: 5 } : r
+  );
+  assert.equal(
+    validateDailyTransactionPayload(draftSalePayload, relationsFactorEdited, "tx_draft_sale", draftSaleExisting, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 45 }],
+    }),
+    null
+  );
+
+  // ...and keeps its frozen indicative price even after the relation price
+  // was cleared, as long as the price list itself is unchanged
+  const relationsPriceCleared = SAMPLE_RELATIONS.map((r) =>
+    r.unit === "unit_qist" ? { ...r, wholesale_price: 0 } : r
+  );
+  assert.equal(
+    validateDailyTransactionPayload(draftSalePayload, relationsPriceCleared, "tx_draft_sale", draftSaleExisting, {
+      accounts: saleAccounts,
+      accountSets: SAMPLE_SETS,
+      operationTypes: SAMPLE_OPERATION_TYPES,
+      records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
+    }),
+    null
+  );
+  // Switching to another (missing) indicative list is not exempt
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...draftSalePayload, price_list: "سعر قطاعي" },
+      relationsPriceCleared,
+      "tx_draft_sale",
+      draftSaleExisting,
+      {
+        accounts: saleAccounts,
+        accountSets: SAMPLE_SETS,
+        operationTypes: SAMPLE_OPERATION_TYPES,
+        records: [{ id: "seed1", status: "معتمد", from_account: "acc_sup", to_account: "acc_wh", item: "itm_milk", total_quantity: 100 }],
+      }
+    ),
+    /غير متاح/
+  );
 });
 
 test("computeWarehouseStockBalances counts approved transactions only and flags negative balances", () => {
