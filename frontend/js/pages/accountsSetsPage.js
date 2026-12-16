@@ -109,6 +109,7 @@ export function createAccountsSetsPage(container) {
       key: "is_stock_holding",
       label: "يحمل مخزوناً",
       type: "boolean",
+      defaultValue: false,
       aliases: ["يحمل مخزونًا", "يحمل مخزوناً", "مخزنية", "stock_holding", "is_stock_holding"],
       hideInTable: true,
       hideInCard: true,
@@ -491,6 +492,12 @@ export function createAccountsSetsPage(container) {
           type: "boolean",
           checkboxLabel: "الفئة نشطة ومتاحة للاستخدام في الحسابات والقيود",
         },
+        {
+          key: "is_stock_holding",
+          label: "يحمل مخزوناً",
+          type: "boolean",
+          checkboxLabel: "الفئة تحمل مخزوناً (تخضع لفحص توافر الرصيد عند الصرف)",
+        },
       ],
       validate: (patch, selectedRows) => {
         if (selectedRows.length === 1) {
@@ -510,6 +517,8 @@ export function createAccountsSetsPage(container) {
             await accountsSetsService.update(accountSet.id, {
               name: "name" in patch ? patch.name : accountSet.name,
               is_active: "is_active" in patch ? Boolean(patch.is_active) : Boolean(accountSet.is_active),
+              is_stock_holding:
+                "is_stock_holding" in patch ? Boolean(patch.is_stock_holding) : Boolean(accountSet.is_stock_holding),
               notes: "notes" in patch ? patch.notes : (accountSet.notes || ""),
             });
             updated++;
@@ -570,6 +579,7 @@ export function createAccountsSetsPage(container) {
       fields: [
         { key: "name", label: "اسم فئة الحساب", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: الأصول" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
+        { key: "is_stock_holding", label: "يحمل مخزوناً", type: "boolean" },
       ],
       validate: (record, allRows) => validateAccountSetPayload(record, allRows, null),
       onCreateRow: (record) => accountsSetsService.create(record),

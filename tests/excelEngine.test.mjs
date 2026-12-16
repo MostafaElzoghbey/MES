@@ -161,6 +161,10 @@ test("coerceImportedValue and buildCsvText handle Arabic numbers, booleans, and 
   assert.equal(coerceImportedValue("١٢٥.٥", { type: "number" }), 125.5);
   assert.equal(coerceImportedValue("نعم", { type: "boolean" }), true);
   assert.equal(coerceImportedValue("غير نشطة", { type: "boolean" }), false);
+  // Export label of accountsSets.is_stock_holding=false must round-trip
+  assert.equal(coerceImportedValue("لا يحمل مخزوناً", { type: "boolean" }), false);
+  assert.equal(coerceImportedValue("يحمل مخزوناً", { type: "boolean" }), true);
+  assert.equal(coerceImportedValue("", { type: "boolean", defaultValue: false }), false);
 
   const csv = buildCsvText({
     columns: UNIT_SCHEMA,

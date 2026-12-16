@@ -39,7 +39,11 @@ export const accountsSetsService = {
     return pbClient.update("accountsSets", id, {
       name: normalizeText(data.name),
       is_active: Boolean(data.is_active),
-      is_stock_holding: Boolean(data.is_stock_holding),
+      // Omit when the caller did not supply it (bulk edits, toggles) so a
+      // partial update never silently clears the classification.
+      ...(Object.prototype.hasOwnProperty.call(data, "is_stock_holding")
+        ? { is_stock_holding: Boolean(data.is_stock_holding) }
+        : {}),
       notes: normalizeText(data.notes),
     });
   },

@@ -171,13 +171,14 @@ export function openExcelImportModal({
             });
             continue;
           }
-          claimedExistingIds.add(existing.id);
           const err = typeof validateRecord === "function"
             ? validateRecord(item.record, workingExisting, existing.id, importContext)
             : null;
           if (err) {
+            // Not claimed: a later valid row may still target this record
             results.push({ ...item, status: "error", reason: err, existing });
           } else {
+            claimedExistingIds.add(existing.id);
             results.push({ ...item, status: "update", reason: "تحديث سجل موجود", existing });
           }
         } else {

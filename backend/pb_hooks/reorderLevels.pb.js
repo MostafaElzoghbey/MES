@@ -159,9 +159,16 @@ onRecordValidate((e) => {
   // Authoritative automatic `current_stock` calculation from approved `dailyTransactions`
   // (manual edits to `current_stock` are never accepted once the ledger collection exists)
   let resolvedCurrentStock = currentStock;
+  // Only the collection lookup is tolerated to fail (the ledger collection
+  // may not exist yet during seed migrations); ledger query errors below
+  // must propagate instead of silently keeping the client-supplied stock.
+  let txCol = null;
   try {
-    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
-    if (txCol && txCol.fields.getByName("status")) {
+    txCol = $app.findCollectionByNameOrId("dailyTransactions");
+  } catch (_) {
+    txCol = null;
+  }
+  if (txCol && txCol.fields.getByName("status")) {
       // Page through the full approved ledger: a single capped fetch
       // would silently drop movements beyond the cap and misstate stock.
       let baseNet = 0;
@@ -198,9 +205,6 @@ onRecordValidate((e) => {
         factor = Number(rels[0].get("conversion_factor"));
       }
       resolvedCurrentStock = Math.round((baseNet / factor) * 1e6) / 1e6;
-    }
-  } catch (_) {
-    // ignore if dailyTransactions not yet created during initial seed migrations
   }
 
   record.set("warehouse", warehouseId);
