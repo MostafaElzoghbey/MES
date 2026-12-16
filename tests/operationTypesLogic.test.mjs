@@ -111,6 +111,54 @@ test("validateOperationTypePayload enforces required name, uniqueness, and defau
     /معطّل/
   );
 
+  // Legacy type with empty stored lists: resubmitting them unchanged on
+  // edit stays valid, but changing a list to empty is rejected
+  const legacyExisting = [
+    { id: "op_old", name: "قديم", allowed_from_sets: [], allowed_to_sets: [] },
+  ];
+  assert.equal(
+    validateOperationTypePayload(
+      { name: "قديم", allowed_from_sets: [], allowed_to_sets: [] },
+      legacyExisting,
+      ACCOUNTS,
+      "op_old"
+    ),
+    null
+  );
+  assert.match(
+    validateOperationTypePayload(
+      { name: "معدل", allowed_from_sets: [], allowed_to_sets: ["set_wh"] },
+      [{ id: "op_old", name: "قديم", allowed_from_sets: ["set_sup"], allowed_to_sets: [] }],
+      ACCOUNTS,
+      "op_old"
+    ),
+    /لحسابات المصدر المسموحة/
+  );
+
+  // An unchanged disabled default account does not trap unrelated edits
+  assert.equal(
+    validateOperationTypePayload(
+      {
+        name: "قديم",
+        allowed_from_sets: ["set_wh"],
+        allowed_to_sets: ["set_wh"],
+        default_from_account: "acc_inactive",
+      },
+      [
+        {
+          id: "op_old",
+          name: "قديم",
+          allowed_from_sets: ["set_wh"],
+          allowed_to_sets: ["set_wh"],
+          default_from_account: "acc_inactive",
+        },
+      ],
+      ACCOUNTS,
+      "op_old"
+    ),
+    null
+  );
+
   assert.equal(
     validateOperationTypePayload(
       {

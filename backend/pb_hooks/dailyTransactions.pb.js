@@ -528,28 +528,69 @@ onRecordValidate((e) => {
     throw new BadRequestError("رقم العملية يجب ألا يتجاوز 60 حرفاً.");
   }
 
-  // 8b. Invoice header consistency: lines sharing one transaction number
-  // form a single invoice, so they must agree on date, type and both
-  // accounts with the group's canonical (earliest-created) line. The
-  // canonical line itself defines the header and stays editable;
-  // cancelled lines and the act of cancelling are exempt.
+  // 8b. Invoice closure + header consistency: lines sharing one
+  // transaction number form a single invoice. A number whose lines are
+  // ALL cancelled is a closed invoice — no new line may be created under
+  // it, whatever the writer (manual/quick entry, Excel, raw API); this
+  // mirrors the browser, which refuses cancelled sources and omits them
+  // from invoice suggestions. Live lines must agree on date, type and
+  // both accounts with the group's canonical (earliest-created, then id)
+  // line. The canonical line defines the header, but it may not change
+  // that header alone while approved siblings (whose header is frozen)
+  // exist; notes-only edits and all-draft groups stay editable, and a
+  // uniform change goes through bulk edit. Cancelling is exempt.
   if (hasStatusField && status !== "ملغى") {
-    const groupMembers = $app
+    const allMembers = $app
       .findRecordsByFilter(
         "dailyTransactions",
-        "transaction_number = {:num} && status != 'ملغى'",
+        "transaction_number = {:num}",
         "created,id",
         500,
         0,
         { num: transactionNumber }
       )
       .filter((r) => r.id !== record.id);
+    if (
+      record.isNew() &&
+      allMembers.length > 0 &&
+      allMembers.every((r) => normalizeText(r.getString("status")) === "ملغى")
+    ) {
+      throw new BadRequestError(
+        "لا يمكن إنشاء بند جديد برقم عملية يخص فاتورة ملغاة بالكامل ومغلقة؛ استخدم رقم عملية جديداً."
+      );
+    }
+    const groupMembers = allMembers.filter((r) => normalizeText(r.getString("status")) !== "ملغى");
     if (groupMembers.length > 0) {
-      const canonical = groupMembers[0];
-      const selfCreated = normalizeText(record.getString("created"));
-      const isCanonical =
-        !record.isNew() && selfCreated !== "" && selfCreated < normalizeText(canonical.getString("created"));
-      if (!isCanonical) {
+      const createdKey = (created, id) =>
+        `${normalizeText(created) || "9999-12-31T23:59:59.000Z"}|${normalizeText(id)}`;
+      const candidates = groupMembers
+        .map((r) => ({ id: r.id, createdKey: createdKey(r.getString("created"), r.id) }))
+        .concat(
+          record.isNew()
+            ? []
+            : [{ id: record.id, createdKey: createdKey(record.getString("created"), record.id) }]
+        )
+        .sort((a, b) => (a.createdKey < b.createdKey ? -1 : a.createdKey > b.createdKey ? 1 : 0));
+      const canonicalIsSelf = !record.isNew() && candidates.length > 0 && candidates[0].id === record.id;
+      if (canonicalIsSelf) {
+        const origTx = originalRecord;
+        const headerChanged = Boolean(
+          origTx &&
+          (extractIsoDate(origTx.getString("transaction_date")) !== isoDate ||
+            normalizeText(origTx.getString("transaction_type")) !== transactionType ||
+            normalizeText(origTx.getString("from_account")) !== fromAccountId ||
+            normalizeText(origTx.getString("to_account")) !== toAccountId)
+        );
+        if (
+          headerChanged &&
+          groupMembers.some((r) => normalizeText(r.getString("status")) === "معتمد")
+        ) {
+          throw new BadRequestError(
+            "لا يمكن تغيير ترويسة الفاتورة من بندها الأقدم وحده بينما توجد بنود معتمدة في نفس الفاتورة؛ غيّر الترويسة عبر التعديل الجماعي لكل بنود الفاتورة."
+          );
+        }
+      } else {
+        const canonical = groupMembers[0];
         const headerMismatch =
           extractIsoDate(canonical.getString("transaction_date")) !== isoDate ||
           normalizeText(canonical.getString("transaction_type")) !== transactionType ||

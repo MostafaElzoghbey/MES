@@ -759,8 +759,10 @@ export function computeDailyTransactionKpis({
     if (!opName) continue;
     const tone = normalizeText(op?.tone).toLowerCase();
     toneByTypeName.set(opName, tone);
-    if (tone === "sale") saleTypeNames.push(opName);
-    if (tone === "purchase") purchaseTypeNames.push(opName);
+    // Same predicate as the aggregation below: a blank-tone type named
+    // بيع/شراء is counted, so it must also appear in the card filters.
+    if (tone === "sale" || (!tone && opName === "بيع")) saleTypeNames.push(opName);
+    if (tone === "purchase" || (!tone && opName === "شراء")) purchaseTypeNames.push(opName);
   }
 
   const reversalSign = (record) => {
@@ -1073,6 +1075,17 @@ export function validateDailyTransactionPayload(
     ) {
       return `نوع العملية "${transactionType}" غير مهيأ بعد: لم تُحدَّد فئات الحسابات المسموحة لجميع الجهات؛ أكمل إعداد النوع أولاً.`;
     }
+
+    // Disabled accounts block new postings and draft approvals (exact
+    // reversal mirrors exempt), mirroring the server rule.
+    if (introducesPosting && !isExactMirror) {
+      if (fromAccObj && fromAccObj.is_active === false) {
+        return `حساب المصدر "${fromAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+      if (toAccObj && toAccObj.is_active === false) {
+        return `حساب الوجهة "${toAccObj.name}" معطّل حالياً؛ لا يمكن تسجيل حركة جديدة عليه.`;
+      }
+    }
     if (!isExactMirror && fromAccObj && Array.isArray(allowedFromIds) && allowedFromIds.length > 0) {
       if (!allowedFromIds.includes(fromAccObj.account_set)) {
         const fromSet = getAccountSetName(fromAccObj, accountSets);
@@ -1166,9 +1179,12 @@ export function validateDailyTransactionPayload(
 
   // Invoice header consistency: lines sharing one transaction number must
   // agree on date, type and both accounts with the group's canonical
-  // (earliest) line. The canonical line itself defines the header, so
-  // editing it stays possible; cancelled lines and cancellations are
-  // exempt. The server enforces the same rule authoritatively.
+  // (earliest-created, then id) line. The canonical line may not change
+  // that header alone while approved siblings exist (their header is
+  // frozen); notes-only edits and all-draft groups stay editable, and a
+  // uniform change goes through bulk edit. Cancelled lines and
+  // cancellations are exempt. The server enforces the same rules
+  // authoritatively, including closure of fully-cancelled numbers.
   if (transactionNumber && status !== "ملغى" && Array.isArray(records) && records.length > 0) {
     const createdKey = (r) => normalizeText(r?.created) || "9999-12-31T23:59:59.000Z";
     const selfEntry = {
@@ -1188,9 +1204,28 @@ export function validateDailyTransactionPayload(
           normalizeText(r.transaction_number) === transactionNumber &&
           normalizeText(r.status) !== "ملغى"
       ),
-    ].sort((a, b) => (createdKey(a) < createdKey(b) ? -1 : createdKey(a) > createdKey(b) ? 1 : 0));
+    ].sort((a, b) => {
+      if (createdKey(a) !== createdKey(b)) return createdKey(a) < createdKey(b) ? -1 : 1;
+      const idA = normalizeText(a.id);
+      const idB = normalizeText(b.id);
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
+    });
     const canonical = group[0];
-    if (canonical && normalizeText(canonical.id) !== normalizeText(selfEntry.id)) {
+    if (canonical && normalizeText(canonical.id) === normalizeText(selfEntry.id)) {
+      const headerChangedVsExisting = Boolean(
+        existingRecord &&
+        (dateStr !== toIsoDateString(existingRecord.transaction_date) ||
+          transactionType !== normalizeText(existingRecord.transaction_type) ||
+          fromAccount !== normalizeText(existingRecord.from_account) ||
+          toAccount !== normalizeText(existingRecord.to_account))
+      );
+      const hasApprovedSibling = group.some(
+        (r) => normalizeText(r.id) !== normalizeText(selfEntry.id) && normalizeText(r.status) === "معتمد"
+      );
+      if (headerChangedVsExisting && hasApprovedSibling) {
+        return "لا يمكن تغيير ترويسة الفاتورة من بندها الأقدم وحده بينما توجد بنود معتمدة في نفس الفاتورة؛ غيّر الترويسة عبر التعديل الجماعي لكل بنود الفاتورة.";
+      }
+    } else if (canonical) {
       const headerMismatch =
         toIsoDateString(canonical.transaction_date) !== dateStr ||
         normalizeText(canonical.transaction_type) !== transactionType ||

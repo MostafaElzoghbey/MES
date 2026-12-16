@@ -1191,6 +1191,82 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(hdrLine2Res.status, 200);
 
+  // Same-number lines must also match canonical type and both accounts
+  const allAccountsForHdr = (
+    await (await fetch(`${ACCOUNTS_URL}?perPage=200`)).json()
+  ).items;
+  const hdrSetsJson = await (
+    await fetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=100`)
+  ).json();
+  const hdrSetNameById = new Map(hdrSetsJson.items.map((s) => [s.id, s.name]));
+  const altSupplierAcc = allAccountsForHdr.find(
+    (a) =>
+      a.id !== supplierAcc.id &&
+      ["مورد", "مورد لبن", "خزينة", "موظف"].includes(hdrSetNameById.get(a.account_set))
+  );
+  assert.ok(altSupplierAcc, "Second supplier-side account should exist for header tests");
+  const altWarehouseAcc = allAccountsForHdr.find(
+    (a) => a.id !== mainWarehouse.id && hdrSetNameById.get(a.account_set) === "مخزن"
+  );
+  assert.ok(altWarehouseAcc, "Second warehouse account should exist for header tests");
+
+  const hdrTypeMismatchRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-22",
+      transaction_number: "TEST-HDR-1",
+      transaction_type: "بيع",
+      from_account: mainWarehouse.id,
+      to_account: customerAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر جملة",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(hdrTypeMismatchRes.status, 400);
+  assert.match((await hdrTypeMismatchRes.json()).message, /ترويسة/);
+
+  const hdrFromMismatchRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-22",
+      transaction_number: "TEST-HDR-1",
+      transaction_type: "شراء",
+      from_account: altSupplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(hdrFromMismatchRes.status, 400);
+  assert.match((await hdrFromMismatchRes.json()).message, /ترويسة/);
+
+  const hdrToMismatchRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-22",
+      transaction_number: "TEST-HDR-1",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: altWarehouseAcc.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(hdrToMismatchRes.status, 400);
+  assert.match((await hdrToMismatchRes.json()).message, /ترويسة/);
+
   // 15b. Approval revalidation: deactivating the operation type after a
   // draft was entered blocks its approval until reactivated
   const draftForApprovalRes = await fetch(TX_URL, {
@@ -1232,6 +1308,26 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(approveDisabledOpRes.status, 400);
   assert.match((await approveDisabledOpRes.json()).message, /معطّل/);
+
+  // A brand-new approved posting is likewise rejected while disabled
+  const newWhileOpDisabledRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-24",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(newWhileOpDisabledRes.status, 400);
+  assert.match((await newWhileOpDisabledRes.json()).message, /معطّل/);
 
   const reactivateOpRes = await fetch(`${BASE_URL}/api/collections/operationTypes/records/${purchaseOp.id}`, {
     method: "PATCH",
@@ -1281,6 +1377,26 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(approveDisabledItemRes.status, 400);
   assert.match((await approveDisabledItemRes.json()).message, /معطّل/);
+
+  // A brand-new approved posting is likewise rejected while disabled
+  const newWhileItemDisabledRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-24",
+      transaction_number: "AUTO",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(newWhileItemDisabledRes.status, 400);
+  assert.match((await newWhileItemDisabledRes.json()).message, /معطّل/);
 
   const enableItemRes = await fetch(`${ITEMS_URL}/${rawMilk.id}`, {
     method: "PATCH",
@@ -1355,4 +1471,207 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(customerReorderRes.status, 400);
   assert.match((await customerReorderRes.json()).message, /تحمل مخزوناً/);
+
+  // 15f. A fully-cancelled invoice number is closed for new lines, while a
+  // mixed group (some live lines) stays open with a matching header
+  const closedDraftRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-25",
+      transaction_number: "TEST-HDR-CLOSED",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(closedDraftRes.status, 200);
+  const closedDraft = await closedDraftRes.json();
+  const cancelClosedRes = await fetch(`${TX_URL}/${closedDraft.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء موثق لاختبار إغلاق الفاتورة" }),
+  });
+  assert.equal(cancelClosedRes.status, 200);
+
+  const reuseClosedRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-25",
+      transaction_number: "TEST-HDR-CLOSED",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(reuseClosedRes.status, 400);
+  assert.match((await reuseClosedRes.json()).message, /ملغاة/);
+
+  const mixDraftARes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-25",
+      transaction_number: "TEST-HDR-MIX",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(mixDraftARes.status, 200);
+  const mixDraftBRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-25",
+      transaction_number: "TEST-HDR-MIX",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(mixDraftBRes.status, 200);
+  const mixDraftB = await mixDraftBRes.json();
+  const cancelMixBRes = await fetch(`${TX_URL}/${mixDraftB.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء موثق لبند في فاتورة مختلطة" }),
+  });
+  assert.equal(cancelMixBRes.status, 200);
+
+  const mixLineCRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-25",
+      transaction_number: "TEST-HDR-MIX",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(mixLineCRes.status, 200);
+
+  // 15g. Canonical (earliest) draft line: notes-only edits pass, header
+  // changes are blocked while an approved sibling exists, and allowed
+  // when every sibling is still a draft
+  const canonDraftRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-26",
+      transaction_number: "TEST-HDR-3",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(canonDraftRes.status, 200);
+  const canonDraft = await canonDraftRes.json();
+
+  const canonSiblingRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-26",
+      transaction_number: "TEST-HDR-3",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "معتمد",
+    }),
+  });
+  assert.equal(canonSiblingRes.status, 200);
+
+  const canonNotesRes = await fetch(`${TX_URL}/${canonDraft.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notes: "ملاحظة على البند الأقدم" }),
+  });
+  assert.equal(canonNotesRes.status, 200);
+
+  const canonHeaderRes = await fetch(`${TX_URL}/${canonDraft.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transaction_date: "2026-01-27" }),
+  });
+  assert.equal(canonHeaderRes.status, 400);
+  assert.match((await canonHeaderRes.json()).message, /بندها الأقدم/);
+
+  const canonDraft2Res = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-26",
+      transaction_number: "TEST-HDR-4",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(canonDraft2Res.status, 200);
+  const canonDraft2 = await canonDraft2Res.json();
+  const draftSiblingRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-26",
+      transaction_number: "TEST-HDR-4",
+      transaction_type: "شراء",
+      from_account: supplierAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 1,
+      price_list: "سعر شراء",
+      status: "مسودة",
+    }),
+  });
+  assert.equal(draftSiblingRes.status, 200);
+  const canonMoveRes = await fetch(`${TX_URL}/${canonDraft2.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transaction_date: "2026-01-28" }),
+  });
+  assert.equal(canonMoveRes.status, 200);
 });

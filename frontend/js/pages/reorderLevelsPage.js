@@ -46,13 +46,22 @@ export function createReorderLevelsPage(container) {
   const unitFilterOptions = [];
   const unitSelectOptions = [];
 
-  function resolveWarehouseAccounts(accounts, accountSets) {
+  function resolveWarehouseAccounts(accounts, accountSets, records = []) {
     // Any stock-holding location (warehouse, sales outlet, vehicle) can
     // carry reorder levels — classified by the stable flag, not the name.
+    // Accounts already referenced as a rule's warehouse/source stay
+    // listed even if their set is currently unflagged, so editing an
+    // unrelated field never silently drops the saved funding location;
+    // the server likewise only revalidates eligibility on change.
+    const preservedIds = new Set();
+    for (const rec of records || []) {
+      if (rec?.warehouse) preservedIds.add(rec.warehouse);
+      if (rec?.source_warehouse) preservedIds.add(rec.source_warehouse);
+    }
     const setById = new Map((accountSets || []).filter((s) => s?.id).map((s) => [s.id, s]));
     return (accounts || []).filter((a) => {
       const accSet = setById.get(a.account_set) || a.expand?.account_set || null;
-      return isStockHoldingAccountSet(accSet);
+      return isStockHoldingAccountSet(accSet) || preservedIds.has(a.id);
     });
   }
 
@@ -161,7 +170,7 @@ export function createReorderLevelsPage(container) {
       state.records = records;
       state.allAccounts = accounts;
       state.accountSets = accountSets;
-      state.warehouseAccounts = resolveWarehouseAccounts(accounts, accountSets);
+      state.warehouseAccounts = resolveWarehouseAccounts(accounts, accountSets, records);
       state.items = items;
       state.units = units;
       state.itemUnitsRelations = relations;

@@ -77,7 +77,15 @@ onRecordValidate((e) => {
     return ["مخزن", "منفذ بيع", "سيارة"].indexOf(normalizeText(setRec.getString("name"))) !== -1;
   };
 
-  if (!isStockHoldingAccount(warehouseAccount)) {
+  // Eligibility is enforced only when the warehouse (or, below, the
+  // funding source) is introduced or changed. Unchanged legacy references
+  // stay savable — notably the ledger hooks' automatic current_stock
+  // refresh must keep working even if a set was unflagged afterwards;
+  // only new configuration must be stock-holding.
+  const originalReorder = record.isNew() ? null : record.original();
+  const warehouseChanged =
+    record.isNew() || !originalReorder || normalizeText(originalReorder.getString("warehouse")) !== warehouseId;
+  if (warehouseChanged && !isStockHoldingAccount(warehouseAccount)) {
     throw new BadRequestError("الحساب المحدد يجب أن ينتمي إلى فئة تحمل مخزوناً (مخزن / منفذ بيع / سيارة).");
   }
 
@@ -141,7 +149,11 @@ onRecordValidate((e) => {
     } catch (_) {
       throw new BadRequestError("المخزن الممول المحدد غير موجود.");
     }
-    if (!isStockHoldingAccount(sourceAccount)) {
+    const sourceChanged =
+      record.isNew() ||
+      !originalReorder ||
+      normalizeText(originalReorder.getString("source_warehouse")) !== sourceWarehouseId;
+    if (sourceChanged && !isStockHoldingAccount(sourceAccount)) {
       throw new BadRequestError("المخزن الممول يجب أن ينتمي إلى فئة تحمل مخزوناً (مخزن / منفذ بيع / سيارة).");
     }
     resolvedSourceWarehouse = sourceWarehouseId;

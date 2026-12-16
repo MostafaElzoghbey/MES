@@ -666,6 +666,20 @@ test("computeDailyTransactionKpis nets reversals by operation-type tone instead 
   const legacy = computeDailyTransactionKpis({ records: [records[0], records[1]], operationTypes: [], today });
   assert.equal(legacy.salesValue, 0);
   assert.deepEqual(legacy.saleTypeNames, ["بيع"]);
+
+  // Blank-tone types named بيع/شراء are counted AND listed for the filters
+  const blankTone = computeDailyTransactionKpis({
+    records: [records[0], records[3]],
+    operationTypes: [
+      { name: "بيع", tone: "" },
+      { name: "شراء", tone: "" },
+    ],
+    today,
+  });
+  assert.equal(blankTone.salesValue, 1000);
+  assert.equal(blankTone.purchasesValue, 500);
+  assert.deepEqual(blankTone.saleTypeNames, ["بيع"]);
+  assert.deepEqual(blankTone.purchaseTypeNames, ["شراء"]);
 });
 
 test("computeWarehouseStockBalances classifies stock locations by the is_stock_holding flag", () => {
@@ -744,36 +758,133 @@ test("validateDailyTransactionPayload revalidates type, item, sets, and invoice 
     /معطّل/
   );
 
-  // A type with an empty allowed-set side cannot introduce a posting
+  // A type with an empty allowed-set side cannot introduce a posting,
+  // on either side, for new records or draft approvals
   const emptyOps = SAMPLE_OPERATION_TYPES.map((o) => (o.name === "شراء" ? { ...o, allowed_to_sets: [] } : o));
+  const emptyFromOps = SAMPLE_OPERATION_TYPES.map((o) =>
+    o.name === "شراء" ? { ...o, allowed_from_sets: [] } : o
+  );
   assert.match(
     validateDailyTransactionPayload(base, SAMPLE_RELATIONS, null, null, ctx({ operationTypes: emptyOps })),
     /غير مهيأ/
   );
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, null, null, ctx({ operationTypes: emptyFromOps })),
+    /غير مهيأ/
+  );
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, "tx_draft", draftExisting, ctx({ operationTypes: emptyOps })),
+    /غير مهيأ/
+  );
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, "tx_draft", draftExisting, ctx({ operationTypes: emptyFromOps })),
+    /غير مهيأ/
+  );
 
-  // A new line must share the existing invoice header (date/type/accounts)
+  // Disabled source/destination accounts block new postings and approvals
+  const disabledAccCtx = ctx({
+    accounts: [
+      { id: "acc_sup", name: "مورد معطل", account_set: "s_sup", is_active: false },
+      { id: "acc_wh", account_set: "s_wh", is_active: true },
+    ],
+  });
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, null, null, disabledAccCtx),
+    /معطّل/
+  );
+  assert.match(
+    validateDailyTransactionPayload(base, SAMPLE_RELATIONS, "tx_draft", draftExisting, disabledAccCtx),
+    /معطّل/
+  );
+
+  // A new line must share the existing invoice header (date/type/accounts);
+  // each variant below mismatches exactly one header field
+  const canonicalFor = (over = {}) => ({
+    id: "tx_other",
+    status: "معتمد",
+    transaction_number: "OP-TEST-900",
+    transaction_date: base.transaction_date,
+    transaction_type: "شراء",
+    from_account: "acc_sup",
+    to_account: "acc_wh",
+    created: "2020-01-01T00:00:00.000Z",
+    ...over,
+  });
   assert.match(
     validateDailyTransactionPayload(
       base,
       SAMPLE_RELATIONS,
       null,
       null,
-      ctx({
-        records: [
-          {
-            id: "tx_other",
-            status: "معتمد",
-            transaction_number: "OP-TEST-900",
-            transaction_date: "2020-01-01",
-            transaction_type: "شراء",
-            from_account: "acc_sup",
-            to_account: "acc_wh",
-            created: "2020-01-01T00:00:00.000Z",
-          },
-        ],
-      })
+      ctx({ records: [canonicalFor({ transaction_date: "2020-01-01" })] })
     ),
     /ترويسة/
+  );
+  const customOps = [
+    ...SAMPLE_OPERATION_TYPES,
+    {
+      id: "op_cash",
+      name: "شراء نقدي",
+      tone: "purchase",
+      allowed_from_sets: ["s_sup"],
+      allowed_to_sets: ["s_wh"],
+      is_active: true,
+    },
+  ];
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, transaction_type: "شراء نقدي" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      ctx({ operationTypes: customOps, records: [canonicalFor()] })
+    ),
+    /ترويسة/
+  );
+  const accs2 = [
+    ...ctx().accounts,
+    { id: "acc_sup2", name: "مورد ثانٍ", account_set: "s_sup", is_active: true },
+    { id: "acc_wh2", name: "مخزن ثانٍ", account_set: "s_wh", is_active: true },
+  ];
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, from_account: "acc_sup2" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      ctx({ accounts: accs2, records: [canonicalFor()] })
+    ),
+    /ترويسة/
+  );
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, to_account: "acc_wh2" },
+      SAMPLE_RELATIONS,
+      null,
+      null,
+      ctx({ accounts: accs2, records: [canonicalFor()] })
+    ),
+    /ترويسة/
+  );
+
+  // The canonical (earliest) draft line: notes-only edits pass, but its
+  // header cannot change alone while an approved sibling exists
+  const canonicalDraft = { ...base, id: "tx_canon", status: "مسودة", created: "2020-01-01T00:00:00.000Z" };
+  const approvedSibling = canonicalFor({ id: "tx_sib", created: "2020-01-02T00:00:00.000Z" });
+  const canonCtx = ctx({ records: [approvedSibling] });
+  assert.equal(
+    validateDailyTransactionPayload({ ...base, notes: "ملاحظة فقط" }, SAMPLE_RELATIONS, "tx_canon", canonicalDraft, canonCtx),
+    null
+  );
+  assert.match(
+    validateDailyTransactionPayload(
+      { ...base, transaction_date: "2020-01-03" },
+      SAMPLE_RELATIONS,
+      "tx_canon",
+      canonicalDraft,
+      canonCtx
+    ),
+    /بندها الأقدم/
   );
 });
 
@@ -781,11 +892,14 @@ test("getRecentTransactionGroups excludes cancelled lines and takes the header f
   const groups = getRecentTransactionGroups([
     { id: "g2", status: "معتمد", transaction_number: "INV-1", transaction_date: "2026-01-02", transaction_type: "شراء", from_account: "a2", to_account: "b2", total_price: 5, created: "2026-01-02T00:00:00.000Z" },
     { id: "g1", status: "معتمد", transaction_number: "INV-1", transaction_date: "2026-01-01", transaction_type: "شراء", from_account: "a1", to_account: "b1", total_price: 7, created: "2026-01-01T00:00:00.000Z" },
-    { id: "g3", status: "ملغى", transaction_number: "INV-2", transaction_date: "2026-01-03", transaction_type: "بيع", from_account: "a", to_account: "b", total_price: 9, created: "2026-01-03T00:00:00.000Z" },
+    // Cancelled line in the SAME invoice, earliest of all: it must neither
+    // inflate the count/total nor become the group's canonical header
+    { id: "g3", status: "ملغى", transaction_number: "INV-1", transaction_date: "2025-12-31", transaction_type: "شراء", from_account: "a0", to_account: "b0", total_price: 9, created: "2025-12-31T00:00:00.000Z" },
   ]);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].transaction_number, "INV-1");
   assert.equal(groups[0].count, 2);
+  assert.equal(groups[0].total_amount, 12);
   assert.equal(groups[0].from_account, "a1");
   assert.equal(groups[0].sampleRecord.id, "g1");
 });

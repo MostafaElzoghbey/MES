@@ -115,7 +115,16 @@ onRecordValidate((e) => {
     throw new BadRequestError("يجب تحديد فئة واحدة على الأقل لحسابات المصدر وفئة واحدة على الأقل لحسابات الوجهة لنوع العملية.");
   }
 
-  // Verify default accounts exist and comply with allowed sets
+  // Verify default accounts exist and comply with allowed sets.
+  // The disabled-default check below is gated on the default actually
+  // changing (like the sets rule above): a type whose default account was
+  // disabled later stays editable (notes, deactivation) untouched.
+  const origForDefaults = record.isNew() ? null : record.original();
+  const fromDefaultChanged =
+    record.isNew() || !origForDefaults || normalizeText(origForDefaults.getString("default_from_account")) !== defaultFrom;
+  const toDefaultChanged =
+    record.isNew() || !origForDefaults || normalizeText(origForDefaults.getString("default_to_account")) !== defaultTo;
+
   if (defaultFrom && defaultTo && defaultFrom === defaultTo) {
     throw new BadRequestError("لا يمكن أن يكون الحساب الافتراضي للمصدر هو نفس الحساب الافتراضي للوجهة.");
   }
@@ -131,7 +140,12 @@ onRecordValidate((e) => {
       throw new BadRequestError("الحساب الافتراضي للمصدر يجب أن ينتمي إلى فئات المصدر المسموحة.");
     }
     const fromAccCol = fromAcc.collection();
-    if (fromAccCol && fromAccCol.fields.getByName("is_active") && !fromAcc.getBool("is_active")) {
+    if (
+      fromDefaultChanged &&
+      fromAccCol &&
+      fromAccCol.fields.getByName("is_active") &&
+      !fromAcc.getBool("is_active")
+    ) {
       throw new BadRequestError("الحساب الافتراضي للمصدر معطّل حالياً؛ فعّله أو اختر حساباً آخر.");
     }
   }
@@ -147,7 +161,12 @@ onRecordValidate((e) => {
       throw new BadRequestError("الحساب الافتراضي للوجهة يجب أن ينتمي إلى فئات الوجهة المسموحة.");
     }
     const toAccCol = toAcc.collection();
-    if (toAccCol && toAccCol.fields.getByName("is_active") && !toAcc.getBool("is_active")) {
+    if (
+      toDefaultChanged &&
+      toAccCol &&
+      toAccCol.fields.getByName("is_active") &&
+      !toAcc.getBool("is_active")
+    ) {
       throw new BadRequestError("الحساب الافتراضي للوجهة معطّل حالياً؛ فعّله أو اختر حساباً آخر.");
     }
   }
