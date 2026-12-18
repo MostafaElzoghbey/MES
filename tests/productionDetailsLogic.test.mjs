@@ -1,0 +1,238 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  OUTPUT_PRODUCT_TYPES,
+  buildProductionDetailBody,
+  formatRecipeLinesForExcel,
+  getAllowedAccountsForRecipeRole,
+  getDefaultAccountsForRecipeRole,
+  getOutputTargetKey,
+  parsePositiveRecipeQuantity,
+  parseRecipeLines,
+  parseRecipeLinesFromExcel,
+  resolveProductionOperationRoles,
+  validateProductionDetailPayload,
+} from "../frontend/js/services/productionDetailsService.js";
+
+const SETS = [
+  { id: "set_wh", name: "مخزن", is_active: true, is_stock_holding: true },
+  { id: "set_mfg", name: "تصنيع", is_active: true, is_stock_holding: false },
+  { id: "set_cus", name: "عميل", is_active: true, is_stock_holding: false },
+];
+
+const ACCOUNTS = [
+  { id: "acc_main", name: "مخزن الخامات الرئيسي", account_set: "set_wh", is_active: true },
+  { id: "acc_line_wh", name: "مخزن التشغيل", account_set: "set_wh", is_active: true },
+  { id: "acc_fg", name: "مخزن المنتج التام", account_set: "set_wh", is_active: true },
+  { id: "acc_op", name: "حساب تشغيل", account_set: "set_mfg", is_active: true },
+  { id: "acc_cus", name: "عميل 1", account_set: "set_cus", is_active: true },
+  { id: "acc_inactive", name: "مخزن معطل", account_set: "set_wh", is_active: false },
+];
+
+const OPERATION_TYPES = [
+  {
+    id: "op_issue",
+    name: "صرف خامات للإنتاج",
+    tone: "issue",
+    allowed_from_sets: ["set_wh"],
+    allowed_to_sets: ["set_wh", "set_mfg"],
+    default_from_account: "acc_main",
+    default_to_account: "acc_line_wh",
+    is_active: true,
+  },
+  {
+    id: "op_prod",
+    name: "إنتاج",
+    tone: "production",
+    allowed_from_sets: ["set_mfg", "set_wh"],
+    allowed_to_sets: ["set_wh"],
+    default_from_account: "acc_op",
+    default_to_account: "acc_fg",
+    is_active: true,
+  },
+];
+
+const ITEMS = [
+  { id: "itm_milk", name: "لبن خام", item_set: "set_raw", is_active: true },
+  { id: "itm_cheese", name: "جبن قريش", item_set: "set_fg", is_active: true },
+  { id: "itm_whey", name: "شرش لبن", item_set: "set_fg", is_active: true },
+  { id: "itm_pkg", name: "طبق تعبئة", item_set: "set_pkg", is_active: true },
+  { id: "itm_pkg_2", name: "غطاء عبوة", item_set: "set_pkg", is_active: true },
+];
+
+const RELATIONS = [
+  { id: "rel_1", item: "itm_milk", unit: "unit_kg", conversion_factor: 1, is_base: true },
+  { id: "rel_2", item: "itm_cheese", unit: "unit_kg", conversion_factor: 1, is_base: true },
+  { id: "rel_3", item: "itm_cheese", unit: "unit_pack", conversion_factor: 0.5, is_base: false },
+  { id: "rel_4", item: "itm_whey", unit: "unit_kg", conversion_factor: 1, is_base: true },
+  { id: "rel_5", item: "itm_pkg", unit: "unit_piece", conversion_factor: 1, is_base: true },
+  { id: "rel_6", item: "itm_pkg_2", unit: "unit_piece", conversion_factor: 1, is_base: true },
+];
+
+const CTX = {
+  items: ITEMS,
+  accounts: ACCOUNTS,
+  accountSets: SETS,
+  operationTypes: OPERATION_TYPES,
+  itemUnitsRelations: RELATIONS,
+  existingRecords: [{ id: "pd_1", name: "جبن قريش" }],
+};
+
+test("productionDetails helpers parse lines, target keys, operation roles, and allowed accounts", () => {
+  assert.deepEqual(OUTPUT_PRODUCT_TYPES, ["منتج أساسي", "منتج فرعي"]);
+  assert.equal(parsePositiveRecipeQuantity("١٢.٥"), 12.5);
+  assert.equal(parsePositiveRecipeQuantity(""), null);
+  assert.equal(getOutputTargetKey("itm_cheese", "unit_kg"), "itm_cheese::unit_kg");
+
+  const roles = resolveProductionOperationRoles(OPERATION_TYPES);
+  assert.equal(roles.input.name, "صرف خامات للإنتاج");
+  assert.equal(roles.packaging.name, "صرف خامات للإنتاج");
+  assert.equal(roles.output.name, "إنتاج");
+
+  const inputAllowed = getAllowedAccountsForRecipeRole(ACCOUNTS, SETS, OPERATION_TYPES, "input");
+  assert.deepEqual(
+    inputAllowed.fromAccounts.map((a) => a.id),
+    ["acc_main", "acc_line_wh", "acc_fg"]
+  );
+
+  const outputAllowed = getAllowedAccountsForRecipeRole(ACCOUNTS, SETS, OPERATION_TYPES, "output");
+  assert.equal(outputAllowed.toAccounts.some((a) => a.id === "acc_cus"), false);
+  assert.equal(outputAllowed.toAccounts.some((a) => a.id === "acc_op"), false);
+
+  const inputDefs = getDefaultAccountsForRecipeRole(ACCOUNTS, SETS, OPERATION_TYPES, "input");
+  assert.deepEqual(inputDefs, { from_account: "acc_main", to_account: "acc_line_wh" });
+
+  const parsedOut = parseRecipeLines(
+    JSON.stringify([{ item: " itm_cheese ", unit: " unit_kg ", default_quantity: "٥", from_account: "acc_op", to_account: "acc_fg" }]),
+    { role: "output" }
+  );
+  assert.equal(parsedOut.length, 1);
+  assert.equal(parsedOut[0].default_quantity, 5);
+  assert.equal(parsedOut[0].output_type, "منتج أساسي");
+});
+
+test("validateProductionDetailPayload enforces outputs type, linked packaging target, and excludes production_line", () => {
+  // Missing name
+  const noName = validateProductionDetailPayload({ name: "  " }, CTX);
+  assert.equal(noName.valid, false);
+  assert.match(noName.errors[0], /اسم وصفة التصنيع/);
+
+  // Duplicate name
+  const dup = validateProductionDetailPayload(
+    {
+      name: "جبن قريش",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_line_wh" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, output_type: "منتج أساسي", from_account: "acc_op", to_account: "acc_fg" }],
+    },
+    CTX
+  );
+  assert.equal(dup.valid, false);
+  assert.match(dup.errors[0], /مستخدم بالفعل/);
+
+  // Invalid output_type rejected
+  const badOutType = validateProductionDetailPayload(
+    {
+      name: "وصفة تصنيف خاطئ",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_line_wh" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, output_type: "خام", from_account: "acc_op", to_account: "acc_fg" }],
+    },
+    CTX
+  );
+  assert.equal(badOutType.valid, false);
+  assert.match(badOutType.errors.join(" "), /منتج أساسي أو منتج فرعي/);
+
+  // Packaging without target_output_item rejected
+  const missingTarget = validateProductionDetailPayload(
+    {
+      name: "وصفة بلا مخرج للتعبئة",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_line_wh" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, output_type: "منتج أساسي", from_account: "acc_op", to_account: "acc_fg" }],
+      packaging_items: [{ item: "itm_pkg", unit: "unit_piece", default_quantity: 1, from_account: "acc_main", to_account: "acc_line_wh" }],
+    },
+    CTX
+  );
+  assert.equal(missingTarget.valid, false);
+  assert.match(missingTarget.errors.join(" "), /المنتج المخرج المرتبط/);
+
+  // Packaging targeting an output NOT in output_items rejected
+  const missingTargetMatch = validateProductionDetailPayload(
+    {
+      name: "وصفة بمخرج غير موجود",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_line_wh" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, output_type: "منتج أساسي", from_account: "acc_op", to_account: "acc_fg" }],
+      packaging_items: [{ item: "itm_pkg", unit: "unit_piece", target_output_item: "itm_whey", target_output_unit: "unit_kg", default_quantity: 1, from_account: "acc_main", to_account: "acc_line_wh" }],
+    },
+    CTX
+  );
+  assert.equal(missingTargetMatch.valid, false);
+  assert.match(missingTargetMatch.errors.join(" "), /غير موجود ضمن المخرجات/);
+
+  // Disallowed warehouse set rejected
+  const badWarehouse = validateProductionDetailPayload(
+    {
+      name: "وصفة مخزن غير مسموح",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_cus" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, from_account: "acc_op", to_account: "acc_fg" }],
+    },
+    CTX
+  );
+  assert.equal(badWarehouse.valid, false);
+  assert.match(badWarehouse.errors.join(" "), /غير متاح لدور/);
+
+  // Multi-output + multi-packaging explicitly linked per output passes and builds clean body without production_line
+  const validPayload = {
+    name: "  جبن   قريش  مع  شرش ",
+    production_line: "should_be_ignored",
+    input_items: [
+      { item: "itm_milk", unit: "unit_kg", default_quantity: "١٠", from_account: "acc_main", to_account: "acc_line_wh" },
+    ],
+    output_items: [
+      { item: "itm_cheese", unit: "unit_kg", output_type: "منتج أساسي", default_quantity: 2, from_account: "acc_op", to_account: "acc_fg" },
+      { item: "itm_whey", unit: "unit_kg", output_type: "منتج فرعي", default_quantity: 5, from_account: "acc_op", to_account: "acc_fg" },
+    ],
+    packaging_items: [
+      { item: "itm_pkg", unit: "unit_piece", target_output_item: "itm_cheese", target_output_unit: "unit_kg", default_quantity: 1, from_account: "acc_main", to_account: "acc_line_wh" },
+      { item: "itm_pkg_2", unit: "unit_piece", target_output_item: "itm_cheese", target_output_unit: "unit_kg", default_quantity: 1, from_account: "acc_main", to_account: "acc_line_wh" },
+    ],
+    notes: "  وصفة   ممتازة ",
+  };
+
+  const validRes = validateProductionDetailPayload(validPayload, CTX);
+  assert.equal(validRes.valid, true, JSON.stringify(validRes.errors));
+
+  const body = buildProductionDetailBody(validPayload, CTX);
+  assert.equal(body.name, "جبن قريش مع شرش");
+  assert.equal("production_line" in body, false);
+  assert.equal(body.output_items[0].output_type, "منتج أساسي");
+  assert.equal(body.output_items[1].output_type, "منتج فرعي");
+  assert.equal(body.packaging_items.length, 2);
+  assert.equal(body.packaging_items[0].target_output_item, "itm_cheese");
+  assert.equal(body.notes, "وصفة ممتازة");
+  assert.equal(body.input_operation_type, "op_issue");
+  assert.equal(body.output_operation_type, "op_prod");
+  assert.equal(body.packaging_operation_type, "op_issue");
+
+  // Excel round-trip preserves readable item/unit/account names & types
+  const excelCtx = {
+    items: ITEMS,
+    units: [
+      { id: "unit_kg", name: "كيلو" },
+      { id: "unit_piece", name: "قطعة" },
+    ],
+    accounts: ACCOUNTS,
+  };
+  const outText = formatRecipeLinesForExcel(body.output_items, "output", excelCtx);
+  assert.match(outText, /جبن قريش \| كيلو \| 2 \| منتج أساسي/);
+  assert.match(outText, /شرش لبن \| كيلو \| 5 \| منتج فرعي/);
+  const parsedOutExcel = parseRecipeLinesFromExcel(outText, "output", excelCtx);
+  assert.equal(parsedOutExcel.length, 2);
+  assert.equal(parsedOutExcel[0].item, "itm_cheese");
+  assert.equal(parsedOutExcel[1].output_type, "منتج فرعي");
+
+  const pkgText = formatRecipeLinesForExcel(body.packaging_items, "packaging", excelCtx);
+  assert.match(pkgText, /طبق تعبئة \| قطعة \| 1 \| جبن قريش \(كيلو\)/);
+  const parsedPkgExcel = parseRecipeLinesFromExcel(pkgText, "packaging", excelCtx);
+  assert.equal(parsedPkgExcel.length, 2);
+  assert.equal(parsedPkgExcel[0].target_output_item, "itm_cheese");
+  assert.equal(parsedPkgExcel[0].target_output_unit, "unit_kg");
+});

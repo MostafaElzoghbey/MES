@@ -19,8 +19,8 @@ export const NAV_SECTIONS = [
   {
     title: "التصنيع والإنتاج",
     items: [
-      { id: "production", label: "أوامر الإنتاج والهالك", icon: "factory", status: "soon" },
-      { id: "boms", label: "وصفات التصنيع", icon: "layers", status: "soon" },
+      { id: "production", label: "الإنتاج", icon: "factory", status: "live" },
+      { id: "boms", label: "وصفات التصنيع", icon: "layers", status: "live" },
       { id: "quality-control", label: "جودة الخامات والإنتاج", icon: "checkCircle", status: "soon" },
       { id: "production-lines", label: "خطوط الإنتاج", icon: "cog", status: "live" },
     ],

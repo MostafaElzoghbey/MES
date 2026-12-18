@@ -18,6 +18,9 @@ const FIELD_LABELS_AR = {
   current_stock: "الرصيد الحالي",
   max_stock: "الحد الأقصى",
   source_warehouse: "المخزن الممول",
+  input_items: "الأصناف المدخلة",
+  output_items: "الأصناف المخرجة",
+  packaging_items: "التعبئة والتغليف",
   is_active: "الحالة",
   notes: "الملاحظات",
 };

@@ -20,6 +20,53 @@ onRecordDeleteRequest((e) => {
   return e.next();
 }, "itemUnitsRelations");
 
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const itemId = String(record.getString("item") || "").trim();
+  const unitId = String(record.getString("unit") || "").trim();
+  if (!itemId || !unitId) return e.next();
+
+  try {
+    const pdCol = $app.findCollectionByNameOrId("productionDetails");
+    if (pdCol) {
+      const parseArr = (rec, field) => {
+        try {
+          const raw = String(rec.getString(field) || "").trim();
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      };
+      for (const pd of $app.findAllRecords(pdCol)) {
+        const lines = [
+          ...parseArr(pd, "input_items"),
+          ...parseArr(pd, "output_items"),
+          ...parseArr(pd, "packaging_items"),
+        ];
+        if (
+          lines.some(
+            (l) =>
+              l &&
+              String(l.item || "").trim() === itemId &&
+              String(l.unit || "").trim() === unitId
+          )
+        ) {
+          throw new BadRequestError(
+            `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${String(pd.getString("name") || "").trim()}".`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
+  return e.next();
+}, "itemUnitsRelations");
+
 onRecordValidate((e) => {
   const record = e.record;
   if (!record) return e.next();
@@ -73,11 +120,13 @@ onRecordValidate((e) => {
     const orig = record.original();
     if (orig) {
       const origIsBase = Boolean(orig.getBool("is_base"));
+      const origItemId = normalizeText(orig.getString("item"));
+      const origUnitId = normalizeText(orig.getString("unit"));
       if (origIsBase) {
         if (!isBase) {
           throw new BadRequestError("لا يمكن تغيير الوحدة الأساسية إلى فرعية.");
         }
-        if (itemId !== normalizeText(orig.getString("item"))) {
+        if (itemId !== origItemId) {
           throw new BadRequestError("لا يمكن تغيير الصنف للوحدة الأساسية.");
         }
         if (conversionFactor !== 1) {
@@ -85,6 +134,43 @@ onRecordValidate((e) => {
         }
       } else if (isBase) {
         throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
+      }
+      if (origUnitId && (itemId !== origItemId || unitId !== origUnitId)) {
+        try {
+          const pdCol = $app.findCollectionByNameOrId("productionDetails");
+          if (pdCol) {
+            const parseArr = (rec, field) => {
+              try {
+                const raw = String(rec.getString(field) || "").trim();
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+              } catch (_) {
+                return [];
+              }
+            };
+            for (const pd of $app.findAllRecords(pdCol)) {
+              const lines = [
+                ...parseArr(pd, "input_items"),
+                ...parseArr(pd, "output_items"),
+                ...parseArr(pd, "packaging_items"),
+              ];
+              if (
+                lines.some(
+                  (l) =>
+                    l &&
+                    normalizeText(l.item) === origItemId &&
+                    normalizeText(l.unit) === origUnitId
+                )
+              ) {
+                throw new BadRequestError(
+                  `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${normalizeText(pd.getString("name"))}".`
+                );
+              }
+            }
+          }
+        } catch (err) {
+          if (err instanceof BadRequestError) throw err;
+        }
       }
     }
   }

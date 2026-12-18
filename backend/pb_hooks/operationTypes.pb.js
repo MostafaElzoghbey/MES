@@ -214,5 +214,24 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  try {
+    const pdCol = $app.findCollectionByNameOrId("productionDetails");
+    if (pdCol) {
+      const linkedRecipes = $app.findRecordsByFilter(
+        "productionDetails",
+        "input_operation_type = {:id} || output_operation_type = {:id} || packaging_operation_type = {:id}",
+        "",
+        1,
+        0,
+        { id: record.id }
+      );
+      if (linkedRecipes.length > 0) {
+        throw new BadRequestError("لا يمكن حذف نوع العملية لأنه مرتبط بإحدى وصفات التصنيع.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "operationTypes");

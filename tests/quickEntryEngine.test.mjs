@@ -275,3 +275,50 @@ test("Excel-like range helpers support normalization, fill-down, TSV copy, clear
   assert.equal(rows.length, 1);
   assert.equal(rows[0].name, "");
 });
+
+test("lines fields deep-clone nested row objects on defaults/carryOver/fillDown and serialize cleanly", () => {
+  const fields = [
+    { key: "name", label: "الاسم", type: "text", unique: true, required: true },
+    {
+      key: "input_items",
+      label: "المدخلات",
+      type: "lines",
+      carryOver: true,
+      defaultValue: () => [],
+      isEmpty: (raw) => !Array.isArray(raw) || raw.length === 0,
+      formatSummary: (raw) => `${Array.isArray(raw) ? raw.length : 0} خامات`,
+    },
+  ];
+
+  const prev = {
+    name: "جبن أبيض",
+    input_items: [{ item: "milk", unit: "kg", default_quantity: 10 }],
+  };
+  const carried = buildQuickEntryDefaults(fields, prev, { carryOver: true });
+  assert.equal(carried.name, "");
+  assert.deepEqual(carried.input_items, prev.input_items);
+  assert.notEqual(carried.input_items, prev.input_items);
+  assert.notEqual(carried.input_items[0], prev.input_items[0]);
+
+  carried.input_items[0].default_quantity = 20;
+  assert.equal(prev.input_items[0].default_quantity, 10);
+
+  assert.equal(isQuickEntryRowEmpty({ name: "", input_items: [] }, fields), true);
+  assert.equal(isQuickEntryRowEmpty(prev, fields), false);
+
+  const gridRows = [
+    { name: "وصفة 1", input_items: [{ item: "a", default_quantity: 5 }] },
+    buildQuickEntryDefaults(fields),
+  ];
+  const filled = fillDownQuickEntryRange(gridRows, fields, { r1: 0, r2: 1, c1: 1, c2: 1 });
+  assert.equal(filled, 1);
+  assert.deepEqual(gridRows[1].input_items, [{ item: "a", default_quantity: 5 }]);
+  assert.notEqual(gridRows[1].input_items[0], gridRows[0].input_items[0]);
+
+  const tsv = serializeQuickEntryRangeTsv(gridRows, fields, { r1: 0, r2: 0, c1: 0, c2: 1 });
+  assert.equal(tsv, "وصفة 1\t1 خامات");
+
+  const cleared = clearQuickEntryRange(gridRows, fields, { r1: 1, r2: 1, c1: 1, c2: 1 });
+  assert.equal(cleared, 1);
+  assert.deepEqual(gridRows[1].input_items, []);
+});

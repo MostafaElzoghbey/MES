@@ -6,11 +6,12 @@
 1. **الخلفية (`backend/`):**
    - `pb_migrations/`: تعريف الجدول والبيانات التأسيسية (Seed).
    - `pb_hooks/<entity>.pb.js`: قواعد التحقق ومنطق العمل (Validation Hooks).
-   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`, `dailyTransactions`.
+   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`, `dailyTransactions`, `operationTypes`, `productionDetails`.
 
 2. **الواجهة الأمامية (`frontend/js/`):**
    - `services/<entity>Service.js`: طبقة الاتصال عبر `api/pbClient.js`.
    - `pages/<entity>Page.js`: شاشة العرض باستخدام المكونات المشتركة (`dataTable.js`, `modal.js`, `quickEntryGridModal.js`, `excelModal.js`, `kpiGrid.js`) والمحركات (`tableEngine.js`, `quickEntryEngine.js`, `excelEngine.js`).
+   - شاشة وصفات التصنيع (`#boms` / `productionDetailsPage.js`) وشاشة الإنتاج (`#production` / `productionPage.js`) تقرأ من `productionDetails` وتصب الحركات المعتمدة أو المعلقة مباشرة في `dailyTransactions`.
 
 3. **الاختبارات (`tests/`):**
    - `<entity>Logic.test.mjs` و `<entity>Api.test.mjs` عبر `npm test`.

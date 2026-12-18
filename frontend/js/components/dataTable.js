@@ -1559,6 +1559,19 @@ export function createDataTable(config) {
   /* High-Speed Inline Quick-Entry Bar & Multi-Row Grid                       */
   /* ------------------------------------------------------------------------ */
 
+  let quickEntryInlineCleanup = null;
+
+  function clearQuickEntryInlineCleanup() {
+    if (typeof quickEntryInlineCleanup === "function") {
+      try {
+        quickEntryInlineCleanup();
+      } catch {
+        // ignore cleanup error
+      }
+      quickEntryInlineCleanup = null;
+    }
+  }
+
   function openBatchQuickEntryGrid() {
     if (!quickEntryEnabled) return;
     openQuickEntryGridModal({
@@ -1583,6 +1596,7 @@ export function createDataTable(config) {
 
   function renderQuickEntryBar({ focusFirst = false } = {}) {
     if (!quickEntrySlot) return;
+    clearQuickEntryInlineCleanup();
     clearChildren(quickEntrySlot);
 
     if (!quickEntryEnabled || !state.quickEntryOpen) {
@@ -1642,20 +1656,14 @@ export function createDataTable(config) {
     }, [createIcon("plus", { size: 14 }), el("span", { text: "حفظ وإضافة آخر" })]);
     setTooltip(submitBtn, "حفظ السطر والبقاء هنا لإدخال التالي فوراً", "Enter");
 
-    async function submitInlineRow() {
+    async function persistInlineRecord(record) {
       if (submitting) return;
-      const record = {};
-      for (const field of quickEntryFields) {
-        record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
-      }
-      if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
-
       if (typeof quickEntry.validate === "function") {
         const err = quickEntry.validate(record, state.rows, null);
         if (err) {
           errorEl.textContent = err;
           errorEl.hidden = false;
-          return;
+          return false;
         }
       }
 
@@ -1676,12 +1684,65 @@ export function createDataTable(config) {
           renderDataViews();
         }
         renderQuickEntryBar({ focusFirst: true });
+        return true;
       } catch (err) {
         errorEl.textContent = err?.message || "تعذر حفظ السجل.";
         errorEl.hidden = false;
         submitting = false;
         submitBtn.disabled = false;
+        return false;
       }
+    }
+
+    if (typeof quickEntry.renderInlineBar === "function") {
+      const customBodyEl = el("div", { className: "qe-inline-bar__custom-body" });
+      const headEl = el("div", { className: "qe-inline-bar__head" }, [
+        el("div", { className: "qe-inline-bar__title" }, [
+          createIcon("plus", { size: 15 }),
+          el("span", { text: "الإدخال السريع" }),
+          counterBadge,
+        ]),
+        el("div", { className: "qe-inline-bar__actions" }, [
+          carryToggleBtn,
+          gridBtn,
+          closeBtn,
+        ]),
+      ]);
+      const footerActionsEl = el("div", { className: "qe-inline-bar__custom-foot" }, [
+        submitBtn,
+      ]);
+      const inlineBar = el("div", { className: "qe-inline-bar qe-inline-bar--custom" }, [
+        headEl,
+        errorEl,
+        customBodyEl,
+        footerActionsEl,
+      ]);
+      quickEntrySlot.appendChild(inlineBar);
+      const cleanup = quickEntry.renderInlineBar({
+        container: customBodyEl,
+        draft,
+        lastRecord: state.quickEntryLastRecord,
+        carryOver: state.quickEntryCarryOver,
+        focusFirst,
+        submitBtn,
+        errorEl,
+        onClose: () => toggleQuickEntryBar(false),
+        onToggleCarryOver: () => carryToggleBtn.click(),
+        onSubmit: persistInlineRecord,
+      });
+      if (typeof cleanup === "function") {
+        quickEntryInlineCleanup = cleanup;
+      }
+      return;
+    }
+
+    async function submitInlineRow() {
+      const record = {};
+      for (const field of quickEntryFields) {
+        record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
+      }
+      if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
+      await persistInlineRecord(record);
     }
 
     submitBtn.addEventListener("click", submitInlineRow);
@@ -1995,6 +2056,19 @@ export function createDataTable(config) {
     }
 
     for (const [colKey, selectEl] of quickSelectMap.entries()) {
+      const col = columns.find((c) => c.key === colKey);
+      const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
+      const currentOptionValues = [...selectEl.options].slice(1).map((o) => `${o.value}::${o.textContent}`);
+      const nextOptionValues = options.map((opt) => `${String(opt.value)}::${opt.label}`);
+      if (
+        currentOptionValues.length !== nextOptionValues.length ||
+        currentOptionValues.some((v, idx) => v !== nextOptionValues[idx])
+      ) {
+        selectEl.replaceChildren(
+          el("option", { value: "__all__", text: col?.quickFilterAllLabel || `كل ${col?.label || ""}` }),
+          ...options.map((opt) => el("option", { value: String(opt.value), text: opt.label }))
+        );
+      }
       const spec = state.filters[colKey];
       if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
         selectEl.value = "__all__";
@@ -3444,6 +3518,7 @@ export function createDataTable(config) {
       while (shortcutCleanups.length > 0) {
         shortcutCleanups.pop()?.();
       }
+      clearQuickEntryInlineCleanup();
       closeFilterPopover();
       closeColumnsPopover();
       closeActiveActionMenu();

@@ -121,5 +121,41 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  try {
+    const pdCol = $app.findCollectionByNameOrId("productionDetails");
+    if (pdCol) {
+      const parseArr = (rec, field) => {
+        try {
+          const raw = String(rec.getString(field) || "").trim();
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+          return [];
+        }
+      };
+      for (const pd of $app.findAllRecords(pdCol)) {
+        const lines = [
+          ...parseArr(pd, "input_items"),
+          ...parseArr(pd, "output_items"),
+          ...parseArr(pd, "packaging_items"),
+        ];
+        if (
+          lines.some(
+            (l) =>
+              l &&
+              (String(l.from_account || "").trim() === record.id ||
+                String(l.to_account || "").trim() === record.id)
+          )
+        ) {
+          throw new BadRequestError(
+            `لا يمكن حذف الحساب لأنه مستخدم في وصفة التصنيع "${String(pd.getString("name") || "").trim()}".`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "accounts");

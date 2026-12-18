@@ -356,7 +356,7 @@ export function createProductionLinesPage(container) {
         {
           label: "الخطوط النشطة",
           value: formatNumber(activeCount, 0),
-          hint: "متاحة للتشغيل وأوامر الإنتاج",
+          hint: "متاحة للتشغيل وعمليات الإنتاج",
           icon: "checkCircle",
           tone: "green",
           percent: activePercent,
@@ -467,7 +467,7 @@ export function createProductionLinesPage(container) {
           key: "is_active",
           label: "حالة التفعيل",
           type: "boolean",
-          checkboxLabel: "الخط نشط ومتاح للتشغيل وأوامر الإنتاج",
+          checkboxLabel: "الخط نشط ومتاح للتشغيل وعمليات الإنتاج",
         },
       ],
       validate: (patch, selectedRows) => {

@@ -1,0 +1,446 @@
+/// <reference path="../pb_data/types.d.ts" />
+
+/**
+ * Server-side validation & referential integrity rules for `productionDetails`
+ * (تفاصيل الإنتاج والتعبئة / وصفات التصنيع).
+ */
+
+onRecordValidate((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const normalizeText = (val) => String(val || "").trim().replace(/\s+/g, " ");
+  const toWesternDigits = (val) =>
+    String(val || "")
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  const round6 = (val) => Math.round(Number(val) * 1e6) / 1e6;
+
+  const parsePositiveNumber = (raw, label) => {
+    if (raw === null || raw === undefined || String(raw).trim() === "") {
+      throw new BadRequestError(`${label} مطلوب ولا يمكن أن يكون فارغاً.`);
+    }
+    const cleaned = toWesternDigits(String(raw)).replace(/,/g, "").trim();
+    const num = Number(cleaned);
+    if (!cleaned || !Number.isFinite(num) || num <= 0) {
+      throw new BadRequestError(`${label} يجب أن يكون رقماً موجباً أكبر من الصفر.`);
+    }
+    return round6(num);
+  };
+
+  const parseJsonArray = (fieldName) => {
+    const rawStr = String(record.getString(fieldName) || "").trim();
+    if (rawStr) {
+      try {
+        const parsed = JSON.parse(rawStr);
+        if (Array.isArray(parsed)) return parsed;
+        throw new BadRequestError(`صيغة حقل "${fieldName}" غير صالحة؛ يجب أن تكون مصفوفة.`);
+      } catch (err) {
+        if (err instanceof BadRequestError) throw err;
+        throw new BadRequestError(`صيغة JSON لحقل "${fieldName}" غير صالحة.`);
+      }
+    }
+    const rawVal = record.get(fieldName);
+    if (Array.isArray(rawVal)) return rawVal;
+    if (rawVal === null || rawVal === undefined || rawVal === "") return [];
+    throw new BadRequestError(`صيغة حقل "${fieldName}" غير صالحة.`);
+  };
+
+  const name = normalizeText(record.getString("name"));
+  const notes = normalizeText(record.getString("notes"));
+  let tone = normalizeText(record.getString("tone")) || "production";
+
+  if (!name) {
+    throw new BadRequestError("اسم الإنتاج / الوصفة مطلوب ولا يمكن أن يكون فارغاً.");
+  }
+  if (name.length > 120) {
+    throw new BadRequestError("اسم الإنتاج / الوصفة يجب ألا يتجاوز 120 حرفاً.");
+  }
+  if (notes.length > 500) {
+    throw new BadRequestError("الملاحظات يجب ألا تتجاوز 500 حرف.");
+  }
+
+  const allowedTones = [
+    "purchase",
+    "sale",
+    "production",
+    "issue",
+    "transfer",
+    "return-purchase",
+    "return-sale",
+    "adjustment",
+    "scrap",
+    "opening",
+  ];
+  if (allowedTones.indexOf(tone) === -1) {
+    throw new BadRequestError("لون الشارة المحدد غير صالح.");
+  }
+
+  // Unique name check
+  const existingWithSameName = $app.findRecordsByFilter(
+    "productionDetails",
+    "name = {:name}",
+    "",
+    5,
+    0,
+    { name }
+  );
+  for (const rec of existingWithSameName) {
+    if (rec.id !== record.id) {
+      throw new BadRequestError(`توجد وصفة تصنيع مسجلة بنفس الاسم (${name}) مسبقاً.`);
+    }
+  }
+
+  const origRecord = record.isNew() ? null : record.original();
+  const extractOrigPairs = (fieldName) => {
+    if (!origRecord) return [];
+    const rawStr = String(origRecord.getString(fieldName) || "").trim();
+    if (!rawStr) return [];
+    try {
+      const parsed = JSON.parse(rawStr);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  };
+  const origAllLines = [
+    ...extractOrigPairs("input_items"),
+    ...extractOrigPairs("output_items"),
+    ...extractOrigPairs("packaging_items"),
+  ];
+  const origItemIds = new Set(origAllLines.map((l) => normalizeText(l && l.item)).filter(Boolean));
+  const origFromIds = new Set(origAllLines.map((l) => normalizeText(l && l.from_account)).filter(Boolean));
+  const origToIds = new Set(origAllLines.map((l) => normalizeText(l && l.to_account)).filter(Boolean));
+  const origLineKeys = new Set(
+    origAllLines
+      .map((l) =>
+        `${normalizeText(l && l.item)}::${normalizeText(l && l.unit)}::${normalizeText(l && l.from_account)}::${normalizeText(l && l.to_account)}`
+      )
+      .filter(Boolean)
+  );
+
+  const findOpRule = (preferredId, preferredName, fallbackTone) => {
+    try {
+      const opCol = $app.findCollectionByNameOrId("operationTypes");
+      if (!opCol) return null;
+      const allOps = $app.findAllRecords(opCol);
+      let matched = null;
+      const cleanId = normalizeText(preferredId);
+      if (cleanId) {
+        try {
+          matched = $app.findRecordById("operationTypes", cleanId);
+        } catch (_) {
+          throw new BadRequestError("نوع العملية المحدد في الوصفة غير موجود في جدول أنواع العمليات.");
+        }
+      }
+      if (!matched) {
+        for (const op of allOps) {
+          if (normalizeText(op.getString("name")) === preferredName) {
+            matched = op;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        for (const op of allOps) {
+          if (op.getBool("is_active") && normalizeText(op.getString("tone")) === fallbackTone) {
+            matched = op;
+            break;
+          }
+        }
+      }
+      if (!matched) return null;
+      return {
+        id: matched.id,
+        name: normalizeText(matched.getString("name")),
+        isActive: matched.getBool("is_active"),
+        fromSets: (matched.getStringSlice("allowed_from_sets") || []).filter(Boolean),
+        toSets: (matched.getStringSlice("allowed_to_sets") || []).filter(Boolean),
+      };
+    } catch (err) {
+      if (err instanceof BadRequestError) throw err;
+      return null;
+    }
+  };
+
+  const origInputOpId = origRecord ? normalizeText(origRecord.getString("input_operation_type")) : "";
+  const origOutputOpId = origRecord ? normalizeText(origRecord.getString("output_operation_type")) : "";
+  const origPkgOpId = origRecord ? normalizeText(origRecord.getString("packaging_operation_type")) : "";
+
+  const reqInputOpId = normalizeText(record.getString("input_operation_type"));
+  const reqOutputOpId = normalizeText(record.getString("output_operation_type"));
+  const reqPkgOpId = normalizeText(record.getString("packaging_operation_type"));
+
+  const issueRule = findOpRule(reqInputOpId, "صرف خامات للإنتاج", "issue");
+  const productionRule = findOpRule(reqOutputOpId, "إنتاج", "production");
+  const pkgRule = findOpRule(reqPkgOpId, "صرف خامات للإنتاج", "issue");
+
+  if (issueRule && !issueRule.isActive && (record.isNew() || (reqInputOpId && reqInputOpId !== origInputOpId))) {
+    throw new BadRequestError(`نوع عملية المدخلات "${issueRule.name}" معطّل حالياً.`);
+  }
+  if (productionRule && !productionRule.isActive && (record.isNew() || (reqOutputOpId && reqOutputOpId !== origOutputOpId))) {
+    throw new BadRequestError(`نوع عملية المخرجات "${productionRule.name}" معطّل حالياً.`);
+  }
+  if (pkgRule && !pkgRule.isActive && (record.isNew() || (reqPkgOpId && reqPkgOpId !== origPkgOpId))) {
+    throw new BadRequestError(`نوع عملية التعبئة "${pkgRule.name}" معطّل حالياً.`);
+  }
+
+  const allowedOutputTypes = ["منتج أساسي", "منتج فرعي"];
+
+  const validateLinesSection = (
+    rawLines,
+    { sectionLabel, requiredMin, opRule, isOutput = false, isPackaging = false, outputTargets = [] }
+  ) => {
+    if (!Array.isArray(rawLines)) {
+      throw new BadRequestError(`قائمة ${sectionLabel} غير صالحة.`);
+    }
+    if (rawLines.length < requiredMin) {
+      throw new BadRequestError(`يجب إضافة صنف واحد على الأقل في قسم ${sectionLabel}.`);
+    }
+
+    const normalized = [];
+    const seenKeys = new Set();
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const row = rawLines[i];
+      if (!row || typeof row !== "object") {
+        throw new BadRequestError(`بيانات البند رقم ${i + 1} في ${sectionLabel} غير صالحة.`);
+      }
+
+      const itemId = normalizeText(row.item);
+      const unitId = normalizeText(row.unit);
+      const fromAccountId = normalizeText(row.from_account);
+      const toAccountId = normalizeText(row.to_account);
+      const lineNum = i + 1;
+
+      if (!itemId) {
+        throw new BadRequestError(`يرجى اختيار الصنف للبند رقم ${lineNum} في ${sectionLabel}.`);
+      }
+      if (!unitId) {
+        throw new BadRequestError(`يرجى اختيار الوحدة للبند رقم ${lineNum} في ${sectionLabel}.`);
+      }
+
+      let itemRec = null;
+      try {
+        itemRec = $app.findRecordById("items", itemId);
+      } catch (_) {
+        throw new BadRequestError(`الصنف المحدد في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
+      }
+
+      try {
+        $app.findRecordById("units", unitId);
+      } catch (_) {
+        throw new BadRequestError(`الوحدة المحددة في البند رقم ${lineNum} (${sectionLabel}) غير موجودة.`);
+      }
+
+      const matchedRel = $app.findRecordsByFilter(
+        "itemUnitsRelations",
+        "item = {:item} && unit = {:unit}",
+        "",
+        2,
+        0,
+        { item: itemId, unit: unitId }
+      );
+      if (!matchedRel || matchedRel.length === 0) {
+        throw new BadRequestError(
+          `الوحدة المختارة للصنف "${normalizeText(itemRec.getString("name"))}" في ${sectionLabel} غير مرتبطة به في جدول علاقة الأصناف بالوحدات.`
+        );
+      }
+      const factor = Number(matchedRel[0].get("conversion_factor"));
+      if (!Number.isFinite(factor) || factor <= 0) {
+        throw new BadRequestError(
+          `معامل التحويل للصنف "${normalizeText(itemRec.getString("name"))}" غير صالح.`
+        );
+      }
+
+      const itemIntroduced = record.isNew() || !origItemIds.has(itemId);
+      if (itemIntroduced) {
+        const itemCol = itemRec.collection();
+        if (itemCol && itemCol.fields.getByName("is_active") && !itemRec.getBool("is_active")) {
+          throw new BadRequestError(
+            `الصنف "${normalizeText(itemRec.getString("name"))}" معطّل حالياً ولا يمكن إضافته إلى الوصفة.`
+          );
+        }
+        const itemSetId = normalizeText(itemRec.getString("item_set"));
+        if (itemSetId) {
+          try {
+            const setRec = $app.findRecordById("itemsSets", itemSetId);
+            const setCol = setRec.collection();
+            if (setCol && setCol.fields.getByName("is_active") && !setRec.getBool("is_active")) {
+              throw new BadRequestError(
+                `فئة الصنف "${normalizeText(setRec.getString("name"))}" معطّلة حالياً.`
+              );
+            }
+          } catch (err) {
+            if (err instanceof BadRequestError) throw err;
+          }
+        }
+      }
+
+      let outputType = "";
+      if (isOutput) {
+        outputType = normalizeText(row.output_type) || "منتج أساسي";
+        if (allowedOutputTypes.indexOf(outputType) === -1) {
+          throw new BadRequestError(
+            `تصنيف المنتج المخرج في البند رقم ${lineNum} يجب أن يكون "منتج أساسي" أو "منتج فرعي".`
+          );
+        }
+      }
+
+      let targetOutputItem = "";
+      let targetOutputUnit = "";
+      if (isPackaging) {
+        targetOutputItem = normalizeText(row.target_output_item);
+        targetOutputUnit = normalizeText(row.target_output_unit);
+        if (!targetOutputItem) {
+          throw new BadRequestError(
+            `يرجى تحديد المنتج المخرج المرتبط بصنف التعبئة رقم ${lineNum}.`
+          );
+        }
+        const matchingByItem = outputTargets.filter((t) => t.item === targetOutputItem);
+        if (matchingByItem.length === 0) {
+          throw new BadRequestError(
+            `المنتج المخرج المرتبط بصنف التعبئة رقم ${lineNum} غير موجود في قائمة المخرجات.`
+          );
+        }
+        if (targetOutputUnit) {
+          const exactTarget = matchingByItem.find((t) => t.unit === targetOutputUnit);
+          if (!exactTarget) {
+            throw new BadRequestError(
+              `وحدة المنتج المخرج المرتبط بصنف التعبئة رقم ${lineNum} لا تطابق مخرجات الوصفة.`
+            );
+          }
+        } else if (matchingByItem.length === 1) {
+          targetOutputUnit = matchingByItem[0].unit;
+        } else {
+          throw new BadRequestError(
+            `يرجى تحديد وحدة المنتج المخرج المرتبط بصنف التعبئة رقم ${lineNum} لوجود أكثر من وحدة لنفس المنتج.`
+          );
+        }
+      }
+
+      const qtyLabel = isPackaging
+        ? `كمية التعبئة للوحدة الواحدة للبند رقم ${lineNum}`
+        : `الكمية الافتراضية للبند رقم ${lineNum} في ${sectionLabel}`;
+      const defaultQty = parsePositiveNumber(row.default_quantity, qtyLabel);
+
+      if (!fromAccountId) {
+        throw new BadRequestError(`يرجى تحديد "من مخزن" للبند رقم ${lineNum} في ${sectionLabel}.`);
+      }
+      if (!toAccountId) {
+        throw new BadRequestError(`يرجى تحديد "إلى مخزن" للبند رقم ${lineNum} في ${sectionLabel}.`);
+      }
+      if (fromAccountId === toAccountId) {
+        throw new BadRequestError(
+          `في ${sectionLabel} (بند ${lineNum}): لا يمكن أن يكون "من مخزن" هو نفس "إلى مخزن".`
+        );
+      }
+
+      let fromAcc = null;
+      let toAcc = null;
+      try {
+        fromAcc = $app.findRecordById("accounts", fromAccountId);
+      } catch (_) {
+        throw new BadRequestError(`حساب المصدر ("من مخزن") في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
+      }
+      try {
+        toAcc = $app.findRecordById("accounts", toAccountId);
+      } catch (_) {
+        throw new BadRequestError(`حساب الوجهة ("إلى مخزن") في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
+      }
+
+      if (record.isNew() || !origFromIds.has(fromAccountId)) {
+        const col = fromAcc.collection();
+        if (col && col.fields.getByName("is_active") && !fromAcc.getBool("is_active")) {
+          throw new BadRequestError(
+            `الحساب "${normalizeText(fromAcc.getString("name"))}" معطّل حالياً؛ فعّله أو اختر حساباً آخر.`
+          );
+        }
+      }
+      if (record.isNew() || !origToIds.has(toAccountId)) {
+        const col = toAcc.collection();
+        if (col && col.fields.getByName("is_active") && !toAcc.getBool("is_active")) {
+          throw new BadRequestError(
+            `الحساب "${normalizeText(toAcc.getString("name"))}" معطّل حالياً؛ فعّله أو اختر حساباً آخر.`
+          );
+        }
+      }
+
+      const lineKey = `${itemId}::${unitId}::${fromAccountId}::${toAccountId}`;
+      const lineChanged = record.isNew() || !origLineKeys.has(lineKey);
+      if (lineChanged && opRule) {
+        const fromSetId = normalizeText(fromAcc.getString("account_set"));
+        const toSetId = normalizeText(toAcc.getString("account_set"));
+        if (opRule.fromSets.length > 0 && opRule.fromSets.indexOf(fromSetId) === -1) {
+          throw new BadRequestError(
+            `حساب المصدر "${normalizeText(fromAcc.getString("name"))}" في ${sectionLabel} غير مسموح به لعملية "${opRule.name}".`
+          );
+        }
+        if (opRule.toSets.length > 0 && opRule.toSets.indexOf(toSetId) === -1) {
+          throw new BadRequestError(
+            `حساب الوجهة "${normalizeText(toAcc.getString("name"))}" في ${sectionLabel} غير مسموح به لعملية "${opRule.name}".`
+          );
+        }
+      }
+
+      const uniqKey = isPackaging
+        ? `${lineKey}::${targetOutputItem}::${targetOutputUnit}`
+        : lineKey;
+      if (seenKeys.has(uniqKey)) {
+        throw new BadRequestError(
+          `البند "${normalizeText(itemRec.getString("name"))}" مكرر بنفس الوحدة والمخازن داخل ${sectionLabel}.`
+        );
+      }
+      seenKeys.add(uniqKey);
+
+      const entry = {
+        item: itemId,
+        unit: unitId,
+        default_quantity: defaultQty,
+        from_account: fromAccountId,
+        to_account: toAccountId,
+      };
+      if (isOutput) {
+        entry.output_type = outputType;
+      }
+      if (isPackaging) {
+        entry.target_output_item = targetOutputItem;
+        entry.target_output_unit = targetOutputUnit;
+      }
+      normalized.push(entry);
+    }
+
+    return normalized;
+  };
+
+  const normalizedInputs = validateLinesSection(parseJsonArray("input_items"), {
+    sectionLabel: "الأصناف المدخلة",
+    requiredMin: 1,
+    opRule: issueRule,
+  });
+  const normalizedOutputs = validateLinesSection(parseJsonArray("output_items"), {
+    sectionLabel: "الأصناف المخرجة",
+    requiredMin: 1,
+    opRule: productionRule,
+    isOutput: true,
+  });
+  const normalizedPackaging = validateLinesSection(parseJsonArray("packaging_items"), {
+    sectionLabel: "التعبئة والتغليف",
+    requiredMin: 0,
+    opRule: pkgRule || issueRule,
+    isPackaging: true,
+    outputTargets: normalizedOutputs,
+  });
+
+  record.set("name", name);
+  record.set("input_items", normalizedInputs);
+  record.set("output_items", normalizedOutputs);
+  record.set("packaging_items", normalizedPackaging);
+  record.set("input_operation_type", issueRule ? issueRule.id : reqInputOpId);
+  record.set("output_operation_type", productionRule ? productionRule.id : reqOutputOpId);
+  record.set("packaging_operation_type", pkgRule ? pkgRule.id : (issueRule ? issueRule.id : reqPkgOpId));
+  record.set("tone", tone);
+  record.set("notes", notes);
+
+  return e.next();
+}, "productionDetails");

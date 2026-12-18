@@ -12,7 +12,9 @@ import { createItemsPage } from "./pages/itemsPage.js";
 import { createItemUnitsRelationsPage } from "./pages/itemUnitsRelationsPage.js";
 import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createOperationTypesPage } from "./pages/operationTypesPage.js";
+import { createProductionDetailsPage } from "./pages/productionDetailsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
+import { createProductionPage } from "./pages/productionPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
@@ -54,6 +56,26 @@ const ROUTES = {
     subtitle: "إدارة وتعريف خطوط الإنتاج المعتمدة لعمليات التصنيع والتشغيل في النظام",
     createPage: createProductionLinesPage,
   },
+  boms: {
+    title: "وصفات التصنيع",
+    subtitle: "إدارة تفاصيل الإنتاج والتعبئة (الأصناف المدخلة والمخرجة والتعبئة والوحدات والمخازن الافتراضية)",
+    createPage: (el, ctx) =>
+      createProductionDetailsPage(el, {
+        onNavigateToProduction: (recipeId) => {
+          try {
+            sessionStorage.setItem("mes_pending_production_recipe", recipeId);
+          } catch (_) {
+            // ignore storage errors
+          }
+          ctx?.navigate?.("production");
+        },
+      }),
+  },
+  production: {
+    title: "الإنتاج",
+    subtitle: "تسجيل عمليات الإنتاج الفعلي اعتماداً على وصفات التصنيع وتحديث الحركات اليومية والأرصدة آلياً",
+    createPage: createProductionPage,
+  },
   items: {
     title: "الأصناف والخامات",
     subtitle: "إدارة وتعريف دليل الأصناف والمنتجات والخامات المعتمدة في النظام",
@@ -80,6 +102,15 @@ const ROUTES = {
     createPage: createOperationTypesPage,
   },
 };
+
+const ROUTE_ALIASES = {
+  "production-details": "boms",
+};
+
+function resolveRouteId(rawRoute) {
+  const cleaned = String(rawRoute || "").replace(/^#\/?/, "").trim();
+  return ROUTE_ALIASES[cleaned] || cleaned;
+}
 
 function readDesktopSidebarCollapsed() {
   try {
@@ -240,10 +271,10 @@ async function bootstrap() {
   let backendOnline = true;
 
   function readInitialRoute() {
-    const hashRoute = window.location.hash.replace(/^#\/?/, "").trim();
+    const hashRoute = resolveRouteId(window.location.hash);
     if (hashRoute && ROUTES[hashRoute]) return hashRoute;
     try {
-      const saved = localStorage.getItem(ROUTE_STORAGE_KEY);
+      const saved = resolveRouteId(localStorage.getItem(ROUTE_STORAGE_KEY));
       if (saved && ROUTES[saved]) return saved;
     } catch (_) {
       // ignore storage errors
@@ -263,7 +294,8 @@ async function bootstrap() {
   }
 
   function mountRoute(routeId, { updateHash = true } = {}) {
-    const route = ROUTES[routeId] ? routeId : DEFAULT_ROUTE;
+    const resolved = resolveRouteId(routeId);
+    const route = ROUTES[resolved] ? resolved : DEFAULT_ROUTE;
     if (activePage && typeof activePage.destroy === "function") {
       activePage.destroy();
     }
@@ -274,7 +306,7 @@ async function bootstrap() {
     document.title = `نظام إدارة التصنيع الذكي | ${title}`;
     activeRoute = route;
     persistRoute(route, { updateHash });
-    activePage = createPage(mainEl);
+    activePage = createPage(mainEl, { navigate: navigateToRoute });
     return activePage;
   }
 
@@ -397,7 +429,7 @@ async function bootstrap() {
   }
 
   window.addEventListener("hashchange", () => {
-    const hashRoute = window.location.hash.replace(/^#\/?/, "").trim();
+    const hashRoute = resolveRouteId(window.location.hash);
     if (hashRoute && ROUTES[hashRoute] && hashRoute !== activeRoute) {
       navigateToRoute(hashRoute, { pushHistory: false });
     }

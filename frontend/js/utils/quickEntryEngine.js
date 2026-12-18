@@ -57,18 +57,32 @@ function resolveFieldDefault(field, previousRow = null) {
   return field?.defaultValue;
 }
 
+function cloneQuickEntryValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((entry) =>
+      entry && typeof entry === "object" && !Array.isArray(entry)
+        ? { ...entry }
+        : cloneQuickEntryValue(entry)
+    );
+  }
+  if (value && typeof value === "object") {
+    return { ...value };
+  }
+  return value;
+}
+
 export function buildQuickEntryDefaults(fields = [], previousRow = null, { carryOver = false } = {}) {
   const draft = {};
   for (const field of fields) {
     const defVal = resolveFieldDefault(field, previousRow);
     if (carryOver && previousRow && field.carryOver && !field.unique && !isQuickEntryFieldReadOnly(field, previousRow)) {
       const prevVal = previousRow[field.key];
-      draft[field.key] = Array.isArray(prevVal) ? [...prevVal] : (prevVal ?? "");
+      draft[field.key] = prevVal === undefined ? "" : cloneQuickEntryValue(prevVal);
     } else if (defVal !== undefined) {
-      draft[field.key] = Array.isArray(defVal) ? [...defVal] : defVal;
+      draft[field.key] = cloneQuickEntryValue(defVal);
     } else if (field.type === "boolean") {
       draft[field.key] = true;
-    } else if (field.type === "multi-enum") {
+    } else if (field.type === "multi-enum" || field.type === "lines") {
       draft[field.key] = [];
     } else {
       draft[field.key] = "";
@@ -83,7 +97,18 @@ export function isQuickEntryRowEmpty(row, fields = []) {
     if (field.type === "boolean") continue;
     if (field.readOnly || field.isCalculated) continue;
     const raw = row[field.key];
+    if (typeof field.isEmpty === "function") {
+      if (!field.isEmpty(raw, row)) return false;
+      continue;
+    }
     if (Array.isArray(raw)) {
+      if (field.type === "lines") {
+        const hasFilledLine = raw.some(
+          (v) => v && typeof v === "object" && Object.values(v).some((x) => normalizeText(x) !== "")
+        );
+        if (hasFilledLine) return false;
+        continue;
+      }
       if (raw.some((v) => normalizeText(v))) return false;
       continue;
     }
@@ -127,6 +152,21 @@ export function resolveQuickEntryEnumOption(field, rawValue, row = null) {
 }
 
 export function coerceQuickEntryValue(field, rawValue, row = null) {
+  if (typeof field.coerce === "function") {
+    return field.coerce(rawValue, row);
+  }
+  if (field.type === "lines") {
+    if (Array.isArray(rawValue)) return cloneQuickEntryValue(rawValue);
+    if (typeof rawValue === "string" && rawValue.trim()) {
+      try {
+        const parsed = JSON.parse(rawValue);
+        return Array.isArray(parsed) ? cloneQuickEntryValue(parsed) : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
   if (field.type === "boolean") {
     if (typeof rawValue === "boolean") return rawValue;
     const norm = normalizeText(rawValue).toLowerCase();
@@ -256,7 +296,7 @@ export function clearQuickEntryRange(rows, fields, range, { onFieldChange = null
       if (!field || isQuickEntryFieldReadOnly(field, row)) continue;
       if (field.type === "boolean") {
         row[field.key] = field.defaultValue !== undefined ? Boolean(field.defaultValue) : true;
-      } else if (field.type === "multi-enum") {
+      } else if (field.type === "multi-enum" || field.type === "lines") {
         row[field.key] = [];
       } else {
         row[field.key] = "";
@@ -282,7 +322,7 @@ export function fillDownQuickEntryRange(rows, fields, range, { onFieldChange = n
       const field = fields[c];
       if (!field || isQuickEntryFieldReadOnly(field, targetRow)) continue;
       const sourceVal = sourceRow[field.key];
-      targetRow[field.key] = Array.isArray(sourceVal) ? [...sourceVal] : sourceVal ?? "";
+      targetRow[field.key] = sourceVal === undefined ? "" : cloneQuickEntryValue(sourceVal);
       if (typeof onFieldChange === "function") {
         onFieldChange(targetRow, field.key, rows, r);
       }
@@ -321,6 +361,10 @@ export function serializeQuickEntryRangeTsv(rows, fields, range) {
         cells.push(formatDateDmy(raw) || String(raw ?? ""));
       } else if (field.type === "boolean") {
         cells.push(raw ? (field.trueLabel || "نعم") : (field.falseLabel || "لا"));
+      } else if (typeof field.formatSummary === "function") {
+        cells.push(String(field.formatSummary(raw, row) ?? ""));
+      } else if (field.type === "lines") {
+        cells.push(`${Array.isArray(raw) ? raw.length : 0} بنود`);
       } else {
         cells.push(String(raw ?? ""));
       }

@@ -92,11 +92,15 @@ test("sidebar navigation defaults to daily-transactions, orders sections logical
     // Ensure all live items have valid routes in app.js
     const appSource = fs.readFileSync(path.join(ROOT, "frontend/js/app.js"), "utf8");
     const liveItems = getLiveNavItems();
-    assert.equal(liveItems.length, 11);
+    assert.equal(liveItems.length, 13);
     assert.equal(liveItems[0].id, "daily-transactions");
     assert.equal(liveItems[0].shortcutKey, "1");
     assert.equal(liveItems[8].shortcutKey, "9");
     assert.equal(liveItems[9].shortcutKey, null);
+    const prodNav = liveItems.find((i) => i.id === "production");
+    assert.equal(prodNav?.label, "الإنتاج");
+    const bomsNav = liveItems.find((i) => i.id === "boms");
+    assert.equal(bomsNav?.label, "وصفات التصنيع");
     for (const item of liveItems) {
       assert.ok(
         appSource.includes(`${item.id}:`) || appSource.includes(`"${item.id}":`),
