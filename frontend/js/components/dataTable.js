@@ -1656,8 +1656,17 @@ export function createDataTable(config) {
     }, [createIcon("plus", { size: 14 }), el("span", { text: "حفظ وإضافة آخر" })]);
     setTooltip(submitBtn, "حفظ السطر والبقاء هنا لإدخال التالي فوراً", "Enter");
 
-    async function persistInlineRecord(record) {
+    async function persistInlineRecord(initialRecord) {
       if (submitting) return;
+      // One normalization path for both the default field bar and custom
+      // inline editors: coerce known fields and default is_active.
+      const record = { ...(initialRecord || {}) };
+      for (const field of quickEntryFields) {
+        if (field.key in record) {
+          record[field.key] = coerceQuickEntryValue(field, record[field.key], record);
+        }
+      }
+      if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
       if (typeof quickEntry.validate === "function") {
         const err = quickEntry.validate(record, state.rows, null);
         if (err) {
@@ -1718,22 +1727,37 @@ export function createDataTable(config) {
         footerActionsEl,
       ]);
       quickEntrySlot.appendChild(inlineBar);
-      const cleanup = quickEntry.renderInlineBar({
-        container: customBodyEl,
-        draft,
-        lastRecord: state.quickEntryLastRecord,
-        carryOver: state.quickEntryCarryOver,
-        focusFirst,
-        submitBtn,
-        errorEl,
-        onClose: () => toggleQuickEntryBar(false),
-        onToggleCarryOver: () => carryToggleBtn.click(),
-        onSubmit: persistInlineRecord,
-      });
-      if (typeof cleanup === "function") {
-        quickEntryInlineCleanup = cleanup;
+      let customCleanup = null;
+      let customFailed = false;
+      try {
+        customCleanup = quickEntry.renderInlineBar({
+          container: customBodyEl,
+          draft,
+          lastRecord: state.quickEntryLastRecord,
+          carryOver: state.quickEntryCarryOver,
+          focusFirst,
+          submitBtn,
+          errorEl,
+          onClose: () => toggleQuickEntryBar(false),
+          onToggleCarryOver: () => carryToggleBtn.click(),
+          onSubmit: persistInlineRecord,
+        });
+      } catch (err) {
+        // A broken custom editor must not leave a half-built bar with a
+        // dead submit button: tear it down and fall back to the default
+        // field-based bar below.
+        customFailed = true;
+        inlineBar.remove();
+        clearChildren(quickEntrySlot);
+        errorEl.textContent = err?.message || "تعذر فتح محرر الإدخال المخصص.";
+        errorEl.hidden = false;
       }
-      return;
+      if (!customFailed) {
+        if (typeof customCleanup === "function") {
+          quickEntryInlineCleanup = customCleanup;
+        }
+        return;
+      }
     }
 
     async function submitInlineRow() {
@@ -2058,12 +2082,11 @@ export function createDataTable(config) {
     for (const [colKey, selectEl] of quickSelectMap.entries()) {
       const col = columns.find((c) => c.key === colKey);
       const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
-      const currentOptionValues = [...selectEl.options].slice(1).map((o) => `${o.value}::${o.textContent}`);
-      const nextOptionValues = options.map((opt) => `${String(opt.value)}::${opt.label}`);
-      if (
-        currentOptionValues.length !== nextOptionValues.length ||
-        currentOptionValues.some((v, idx) => v !== nextOptionValues[idx])
-      ) {
+      // Compare against the signature stored at last build instead of
+      // re-reading the DOM options on every toolbar sync (per keystroke).
+      const nextSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
+      if (selectEl.__optsSig !== nextSig) {
+        selectEl.__optsSig = nextSig;
         selectEl.replaceChildren(
           el("option", { value: "__all__", text: col?.quickFilterAllLabel || `كل ${col?.label || ""}` }),
           ...options.map((opt) => el("option", { value: String(opt.value), text: opt.label }))
@@ -3075,11 +3098,16 @@ export function createDataTable(config) {
         ),
       ]);
 
+      selectEl.__optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
       selectEl.addEventListener("change", () => {
         if (selectEl.value === "__all__") {
           setColumnFilter(col.key, null);
         } else {
-          const matchedOpt = options.find((o) => String(o.value) === selectEl.value);
+          // Read fresh options: the page may have replaced the array since
+          // this handler was bound, and the captured list would be stale.
+          const freshOptions = columns.find((c) => c.key === col.key)?.filterOptions;
+          const matchedOpt = (Array.isArray(freshOptions) ? freshOptions : options)
+            .find((o) => String(o.value) === selectEl.value);
           setColumnFilter(col.key, {
             operator: "in",
             values: [matchedOpt ? matchedOpt.value : selectEl.value],

@@ -45,7 +45,7 @@ export function parsePositiveRecipeQuantity(value) {
 export function getOutputTargetKey(itemId, unitId) {
   const item = normalizeText(itemId);
   const unit = normalizeText(unitId);
-  if (!item && !unit) return "";
+  if (!item) return "";
   return `${item}::${unit}`;
 }
 
@@ -178,11 +178,15 @@ export function getAllowedAccountsForRecipeRole(
   const hasOpRules = Array.isArray(operationTypes) && operationTypes.length > 0 && roleInfo.operationType;
 
   if (!hasOpRules) {
+    // Fail closed (mirroring dailyTransactions): without a configured
+    // operation type for this role we must not offer every account. Only
+    // accounts already stored on the record being edited stay selectable
+    // so legacy recipes remain viewable/editable in place.
     const keepFrom = new Set(includeFromIds.map(normalizeText).filter(Boolean));
     const keepTo = new Set(includeToIds.map(normalizeText).filter(Boolean));
     return {
-      fromAccounts: list.filter((acc) => acc?.is_active !== false || keepFrom.has(normalizeText(acc?.id))),
-      toAccounts: list.filter((acc) => acc?.is_active !== false || keepTo.has(normalizeText(acc?.id))),
+      fromAccounts: list.filter((acc) => keepFrom.has(normalizeText(acc?.id))),
+      toAccounts: list.filter((acc) => keepTo.has(normalizeText(acc?.id))),
       operationType: roleInfo.operationType,
       transactionType: roleInfo.name,
     };
@@ -252,10 +256,13 @@ export function getDefaultAccountsForRecipeRole(
 }
 
 function resolveLineRelationValid(itemId, unitId, itemUnitsRelations = []) {
-  if (!Array.isArray(itemUnitsRelations) || itemUnitsRelations.length === 0) {
-    return true;
-  }
-  return Boolean(findItemUnitRelation(itemUnitsRelations, itemId, unitId));
+  // Fail closed like the server hook: without a matching relation the line
+  // is invalid (an empty relations list means "not loaded/matched", not
+  // "everything is allowed").
+  return Boolean(
+    Array.isArray(itemUnitsRelations)
+    && findItemUnitRelation(itemUnitsRelations, itemId, unitId)
+  );
 }
 
 export function formatRecipeLinesForExcel(
@@ -303,24 +310,30 @@ export function parseRecipeLinesFromExcel(
   const text = String(rawValue ?? "").trim();
   if (!text) return [];
 
-  const itemByKey = new Map();
-  for (const it of items || []) {
-    if (!it) continue;
-    itemByKey.set(normalizeText(it.id), it.id);
-    itemByKey.set(normalizeText(it.name), it.id);
-  }
-  const unitByKey = new Map();
-  for (const u of units || []) {
-    if (!u) continue;
-    unitByKey.set(normalizeText(u.id), u.id);
-    unitByKey.set(normalizeText(u.name), u.id);
-  }
-  const accByKey = new Map();
-  for (const acc of accounts || []) {
-    if (!acc) continue;
-    accByKey.set(normalizeText(acc.id), acc.id);
-    accByKey.set(normalizeText(acc.name), acc.id);
-  }
+  // Name keys that map to more than one record are ambiguous: drop the
+  // name key so resolution falls back to the raw text, which validation
+  // then rejects as unknown instead of silently picking an arbitrary one.
+  const buildKeyMap = (records) => {
+    const map = new Map();
+    const ambiguousNames = new Set();
+    for (const rec of records || []) {
+      if (!rec) continue;
+      map.set(normalizeText(rec.id), rec.id);
+      const nameKey = normalizeText(rec.name);
+      if (!nameKey) continue;
+      if (ambiguousNames.has(nameKey)) continue;
+      if (map.has(nameKey) && map.get(nameKey) !== rec.id) {
+        ambiguousNames.add(nameKey);
+        map.delete(nameKey);
+      } else {
+        map.set(nameKey, rec.id);
+      }
+    }
+    return map;
+  };
+  const itemByKey = buildKeyMap(items);
+  const unitByKey = buildKeyMap(units);
+  const accByKey = buildKeyMap(accounts);
 
   const resolveKey = (map, val) => {
     const norm = normalizeText(val);
@@ -455,6 +468,20 @@ export function validateProductionDetailPayload(
   }
 
   const resolvedRoles = resolveProductionOperationRoles(operationTypes, payload);
+  // A disabled operation type may stay on an unchanged existing recipe
+  // (grandfathered), but must not be newly selected/saved.
+  const currentRecord = Array.isArray(existingRecords)
+    ? existingRecords.find((rec) => rec && normalizeText(rec.id) === normalizeText(currentId))
+    : null;
+  for (const role of ["input", "output", "packaging"]) {
+    const op = resolvedRoles[role]?.operationType;
+    const fieldKey = `${role}_operation_type`;
+    if (op && op.is_active === false && (!currentRecord || normalizeText(currentRecord[fieldKey]) !== normalizeText(op.id))) {
+      const msg = `نوع عملية قسم ${role === "output" ? "المخرجات" : role === "packaging" ? "التعبئة" : "المدخلات"} معطّل حالياً.`;
+      errors.push(msg);
+      fieldErrors[fieldKey] = msg;
+    }
+  }
   const input_operation_type = resolvedRoles.input.id || normalizeText(payload.input_operation_type);
   const output_operation_type = resolvedRoles.output.id || normalizeText(payload.output_operation_type);
   const packaging_operation_type = resolvedRoles.packaging.id || normalizeText(payload.packaging_operation_type) || input_operation_type;
@@ -664,6 +691,15 @@ export function validateProductionDetailPayload(
 
 export function buildProductionDetailBody(payload = {}, context = {}) {
   const result = validateProductionDetailPayload(payload, context);
+  if (!result.valid) {
+    // Never silently zero-out invalid quantities (the old behavior this
+    // replaces): callers must surface the field errors instead of posting
+    // a corrupted body — e.g. toggling is_active on a legacy recipe.
+    const err = new Error(result.errors[0] || "بيانات وصفة التصنيع غير صالحة.");
+    err.validationErrors = result.errors;
+    err.fieldErrors = result.fieldErrors;
+    throw err;
+  }
   return {
     name: result.normalized.name,
     tone: result.normalized.tone,

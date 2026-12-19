@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { productionLinesService, validateProductionLinePayload } from "../services/productionLinesService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
@@ -19,16 +19,6 @@ export function createProductionLinesPage(container) {
     loading: true,
     error: null,
   };
-
-  function formatDateTime(iso) {
-    if (!iso) return "—";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "—";
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
-  }
 
   async function loadProductionLines() {
     const savedY = window.scrollY;

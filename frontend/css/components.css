@@ -4999,13 +4999,22 @@ select.qe-cell-input.qe-cell-input--readonly {
 /* =====================================================
    Production Details (Recipes / BOMs) & Production Entry
    ===================================================== */
-.tx-preset-btn.is-selected {
-  border-color: var(--color-primary);
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
-  box-shadow: var(--shadow-xs);
+/* Semantic section tones for production UI (single source; dark themes
+   override the text tones below for contrast). */
+:root {
+  --prod-tone-input: #ea580c;
+  --prod-tone-input-text: #c2410c;
+  --prod-tone-output: #9333ea;
+  --prod-tone-output-text: #7e22ce;
+  --prod-tone-packaging: #0891b2;
+  --prod-tone-packaging-text: #0e7490;
 }
-
+[data-theme="midnight-dark"],
+[data-theme="obsidian-amber"] {
+  --prod-tone-input-text: #fb923c;
+  --prod-tone-output-text: #c084fc;
+  --prod-tone-packaging-text: #22d3ee;
+}
 /* Custom Inline Quick-Entry Bar & Multi-Line Grid Popover */
 .qe-inline-bar--custom {
   gap: 0.75rem;
@@ -5185,15 +5194,15 @@ select.qe-cell-input.qe-cell-input--readonly {
 }
 
 .pd-editor-section--input {
-  border-inline-start: 3px solid #ea580c;
+  border-inline-start: 3px solid var(--prod-tone-input);
 }
 
 .pd-editor-section--output {
-  border-inline-start: 3px solid #9333ea;
+  border-inline-start: 3px solid var(--prod-tone-output);
 }
 
 .pd-editor-section--packaging {
-  border-inline-start: 3px solid #0891b2;
+  border-inline-start: 3px solid var(--prod-tone-packaging);
 }
 
 .pd-editor-section__head {
@@ -5274,8 +5283,8 @@ select.qe-cell-input.qe-cell-input--readonly {
   gap: 0.45rem;
   padding: 0.45rem 0.7rem;
   border-radius: var(--radius-sm);
-  border: 1px dashed color-mix(in srgb, #0891b2 45%, var(--color-border));
-  background: color-mix(in srgb, #0891b2 8%, var(--color-surface));
+  border: 1px dashed color-mix(in srgb, var(--prod-tone-packaging) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--prod-tone-packaging) 8%, var(--color-surface));
   color: var(--color-text-secondary);
   font-size: 0.78rem;
   line-height: 1.45;
@@ -5372,15 +5381,15 @@ select.qe-cell-input.qe-cell-input--readonly {
 }
 
 .pd-line-chip--input {
-  border-inline-start: 2.5px solid #ea580c;
+  border-inline-start: 2.5px solid var(--prod-tone-input);
 }
 
 .pd-line-chip--output {
-  border-inline-start: 2.5px solid #9333ea;
+  border-inline-start: 2.5px solid var(--prod-tone-output);
 }
 
 .pd-line-chip--packaging {
-  border-inline-start: 2.5px solid #0891b2;
+  border-inline-start: 2.5px solid var(--prod-tone-packaging);
 }
 
 .pd-line-chip--more {
@@ -5564,15 +5573,15 @@ select.qe-cell-input.qe-cell-input--readonly {
 }
 
 .prod-workbench-card--input {
-  border-inline-start: 3.5px solid #ea580c;
+  border-inline-start: 3.5px solid var(--prod-tone-input);
 }
 
 .prod-workbench-card--output {
-  border-inline-start: 3.5px solid #9333ea;
+  border-inline-start: 3.5px solid var(--prod-tone-output);
 }
 
 .prod-workbench-card--packaging {
-  border-inline-start: 3.5px solid #0891b2;
+  border-inline-start: 3.5px solid var(--prod-tone-packaging);
 }
 
 .prod-header-grid {
@@ -5630,19 +5639,9 @@ select.qe-cell-input.qe-cell-input--readonly {
   font-weight: 700;
 }
 
-.prod-section-badge--issue {
-  background: color-mix(in srgb, #ea580c 14%, var(--color-surface));
-  color: #c2410c;
-}
-
-.prod-section-badge--production {
-  background: color-mix(in srgb, #9333ea 14%, var(--color-surface));
-  color: #7e22ce;
-}
-
 .prod-section-badge--auto {
-  background: color-mix(in srgb, #0891b2 14%, var(--color-surface));
-  color: #0e7490;
+  background: color-mix(in srgb, var(--prod-tone-packaging) 14%, var(--color-surface));
+  color: var(--prod-tone-packaging-text);
 }
 
 .prod-lines-list {

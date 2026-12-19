@@ -1,3 +1,4 @@
+import { pbClient } from "../api/pbClient.js";
 import { normalizeText, toWesternDigits } from "../utils/format.js";
 import { isStockHoldingAccountSet } from "./accountsSetsService.js";
 import {
@@ -114,7 +115,7 @@ export function createProductionLineDraft(overrides = {}) {
     target_output_item: normalizeText(overrides.target_output_item),
     target_output_unit: normalizeText(overrides.target_output_unit),
     linked_output_quantity: Number.isFinite(Number(overrides.linked_output_quantity))
-      ? roundRecipeMetric(Number(overrides.linked_output_quantity), 4)
+      ? roundRecipeMetric(Number(overrides.linked_output_quantity), 6)
       : 0,
     from_account: normalizeText(overrides.from_account),
     to_account: normalizeText(overrides.to_account),
@@ -128,6 +129,7 @@ export function createProductionLineDraft(overrides = {}) {
 export function recalculatePackagingFromOutputs({ outputs = [], packaging = [] } = {}) {
   const outputQtyByTarget = new Map();
   const outputQtyByItem = new Map();
+  const outputUnitsByItem = new Map();
 
   for (const out of Array.isArray(outputs) ? outputs : []) {
     if (!out) continue;
@@ -138,25 +140,35 @@ export function recalculatePackagingFromOutputs({ outputs = [], packaging = [] }
     const safeQty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : 0;
     const targetKey = getOutputTargetKey(itemId, unitId);
     if (targetKey) {
-      outputQtyByTarget.set(targetKey, roundRecipeMetric((outputQtyByTarget.get(targetKey) || 0) + safeQty, 4));
+      outputQtyByTarget.set(targetKey, roundRecipeMetric((outputQtyByTarget.get(targetKey) || 0) + safeQty, 6));
     }
     if (itemId) {
-      outputQtyByItem.set(itemId, roundRecipeMetric((outputQtyByItem.get(itemId) || 0) + safeQty, 4));
+      outputQtyByItem.set(itemId, roundRecipeMetric((outputQtyByItem.get(itemId) || 0) + safeQty, 6));
+      if (!outputUnitsByItem.has(itemId)) outputUnitsByItem.set(itemId, new Set());
+      if (unitId) outputUnitsByItem.get(itemId).add(unitId);
     }
   }
 
   return (Array.isArray(packaging) ? packaging : []).map((pkg) => {
     const targetKey = getOutputTargetKey(pkg.target_output_item, pkg.target_output_unit);
+    const targetItemId = normalizeText(pkg.target_output_item);
     let linkedQty = 0;
     if (pkg.target_output_item && pkg.target_output_unit && outputQtyByTarget.has(targetKey)) {
       linkedQty = outputQtyByTarget.get(targetKey);
-    } else if (pkg.target_output_item && !pkg.target_output_unit && outputQtyByItem.has(normalizeText(pkg.target_output_item))) {
-      linkedQty = outputQtyByItem.get(normalizeText(pkg.target_output_item));
+    } else if (
+      targetItemId
+      && !normalizeText(pkg.target_output_unit)
+      && outputQtyByItem.has(targetItemId)
+      // Never sum quantities across different units for a unit-less target:
+      // that yields a meaningless number (e.g. 10 kg + 100 pcs = 110).
+      && (outputUnitsByItem.get(targetItemId)?.size || 0) <= 1
+    ) {
+      linkedQty = outputQtyByItem.get(targetItemId);
     }
 
     const perUnit = Number(pkg.per_unit_quantity ?? pkg.default_quantity);
     const safePerUnit = Number.isFinite(perUnit) && perUnit > 0 ? perUnit : 0;
-    const calculatedQty = roundRecipeMetric(safePerUnit * linkedQty, 4);
+    const calculatedQty = roundRecipeMetric(safePerUnit * linkedQty, 6);
 
     return {
       ...pkg,
@@ -177,30 +189,41 @@ export function computeProductionSummaryCounts({ inputs = [], packaging = [], ou
         const q = cleaned === "" ? 0 : Number(cleaned);
         return Number.isFinite(q) && q > 0 ? acc + q : acc;
       }, 0),
-      4
+      6
     );
 
   const safeInputs = Array.isArray(inputs) ? inputs : [];
   const safePackaging = Array.isArray(packaging) ? packaging : [];
   const safeOutputs = Array.isArray(outputs) ? outputs : [];
 
-  const mainOutputCount = safeOutputs.filter(
+  // Counts describe lines that actually carry a positive quantity; empty
+  // draft rows (quantity 0/blank) are not counted as real lines.
+  const hasPositiveQty = (line) => {
+    const cleaned = toWesternDigits(String(line?.quantity ?? "")).replace(/,/g, "").trim();
+    const q = cleaned === "" ? 0 : Number(cleaned);
+    return Number.isFinite(q) && q > 0;
+  };
+  const countedInputs = safeInputs.filter(hasPositiveQty);
+  const countedPackaging = safePackaging.filter(hasPositiveQty);
+  const countedOutputs = safeOutputs.filter(hasPositiveQty);
+
+  const mainOutputCount = countedOutputs.filter(
     (line) => (normalizeText(line?.output_type) || "منتج أساسي") === "منتج أساسي"
   ).length;
-  const subOutputCount = safeOutputs.filter(
+  const subOutputCount = countedOutputs.filter(
     (line) => normalizeText(line?.output_type) === "منتج فرعي"
   ).length;
 
   return {
-    inputCount: safeInputs.length,
+    inputCount: countedInputs.length,
     inputQty: safeSum(safeInputs),
-    packagingCount: safePackaging.length,
+    packagingCount: countedPackaging.length,
     packagingQty: safeSum(safePackaging),
-    outputCount: safeOutputs.length,
+    outputCount: countedOutputs.length,
     mainOutputCount,
     subOutputCount,
     outputQty: safeSum(safeOutputs),
-    totalLines: safeInputs.length + safePackaging.length + safeOutputs.length,
+    totalLines: countedInputs.length + countedPackaging.length + countedOutputs.length,
   };
 }
 
@@ -218,7 +241,7 @@ export function buildProductionDraftFromRecipe(recipe, { multiplier = 1, operati
 
   const multCleaned = toWesternDigits(String(multiplier ?? "")).replace(/,/g, "").trim();
   const multNum = multCleaned === "" ? 0 : Number(multCleaned);
-  const safeMult = Number.isFinite(multNum) && multNum >= 0 ? roundRecipeMetric(multNum, 4) : 0;
+  const safeMult = Number.isFinite(multNum) && multNum >= 0 ? roundRecipeMetric(multNum, 6) : 0;
   const roles = resolveProductionOperationRoles(operationTypes, recipe);
 
   const rawInputs = parseRecipeLines(recipe.input_items, { role: "input" });
@@ -234,7 +257,7 @@ export function buildProductionDraftFromRecipe(recipe, { multiplier = 1, operati
       unit: line.unit,
       default_quantity: defQty,
       per_unit_quantity: defQty,
-      quantity: roundRecipeMetric(defQty * safeMult, 4),
+      quantity: roundRecipeMetric(defQty * safeMult, 6),
       from_account: line.from_account,
       to_account: line.to_account,
       transaction_type: roles.input.name,
@@ -252,7 +275,7 @@ export function buildProductionDraftFromRecipe(recipe, { multiplier = 1, operati
       unit: line.unit,
       default_quantity: defQty,
       per_unit_quantity: defQty,
-      quantity: roundRecipeMetric(defQty * safeMult, 4),
+      quantity: roundRecipeMetric(defQty * safeMult, 6),
       output_type: outType,
       from_account: line.from_account,
       to_account: line.to_account,
@@ -271,8 +294,17 @@ export function buildProductionDraftFromRecipe(recipe, { multiplier = 1, operati
       default_quantity: perUnit,
       per_unit_quantity: perUnit,
       target_output_item: line.target_output_item,
+      // Fill the target unit only when the item has exactly one output unit;
+      // with several units the target stays ambiguous and validation will
+      // surface it instead of silently picking the first output.
       target_output_unit:
-        line.target_output_unit || (outputs.find((o) => o.item === line.target_output_item)?.unit || ""),
+        line.target_output_unit
+        || (() => {
+          const units = new Set(
+            outputs.filter((o) => o.item === line.target_output_item).map((o) => o.unit)
+          );
+          return units.size === 1 ? [...units][0] : "";
+        })(),
       from_account: line.from_account,
       to_account: line.to_account,
       transaction_type: roles.packaging.name,
@@ -348,7 +380,7 @@ export function buildStockAvailabilityLookup({
 
   return {
     getBaseBalance(accountId, itemId) {
-      return roundMetric(baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 4);
+      return roundMetric(baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 6);
     },
     getAvailableInUnit(accountId, itemId, unitId) {
       const baseBal = baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0;
@@ -359,7 +391,7 @@ export function buildStockAvailabilityLookup({
           4
         );
       }
-      return roundMetric(baseBal / factor, 4);
+      return roundMetric(baseBal / factor, 6);
     },
     consumeSimulated(accountId, itemId, unitId, qty) {
       adjustBalance(normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), -qty);
@@ -431,7 +463,10 @@ export function validateProductionBatchLines({
   }
 
   const roles = resolveProductionOperationRoles(operationTypes, recipe);
-  const itemsMap = new Map((Array.isArray(items) ? items : []).map((it) => [it.id, it]));
+  const itemsMap = new Map(
+    (Array.isArray(items) ? items : []).map((it) => [normalizeText(it?.id), it])
+  );
+  const warnings = [];
   const stockLookup = buildStockAvailabilityLookup({
     accounts,
     accountSets,
@@ -465,6 +500,12 @@ export function validateProductionBatchLines({
         sectionLabel: sectionMeta.badgeLabel,
         userNotes: notes,
       });
+      if (lineNotes.length > 500) {
+        errors.push(
+          `${rowLabel} (${itemName}): الملاحظات مع وسم الوصفة تتجاوز 500 حرف (${lineNotes.length})؛ اختصر اسم الوصفة أو الملاحظة.`
+        );
+        return;
+      }
 
       const txBody = {
         transaction_date: cleanDate,
@@ -505,10 +546,12 @@ export function validateProductionBatchLines({
         const currentBase = stockLookup.getBaseBalance(txBody.from_account, txBody.item);
         if (currentBase + 1e-6 < neededBase) {
           const availableInUnit = stockLookup.getAvailableInUnit(txBody.from_account, txBody.item, txBody.unit);
-          errors.push(
-            `${rowLabel} (${itemName}): الرصيد المتاح في المخزن المصدر (${availableInUnit}) غير كافٍ للكمية المطلوبة (${qty}).`
+          // Warning only: the server replays the chronological ledger and
+          // is the sole stock authority (same rule as daily transactions).
+          // A current-balance hard gate here misjudges backdated batches.
+          warnings.push(
+            `${rowLabel} (${itemName}): تنبيه رصيد حالي (${availableInUnit}) أقل من المطلوب (${qty})؛ سيتحقق الخادم من رصيد تاريخ العملية عند الحفظ.`
           );
-          return;
         }
       }
 
@@ -524,13 +567,16 @@ export function validateProductionBatchLines({
     });
   };
 
+  // Physical order: inputs are consumed, outputs are produced (credited),
+  // then packaging draws — packaging may draw from the just-produced stock.
   checkSectionLines(safeInputs, "input", PRODUCTION_SECTION_META.input);
-  checkSectionLines(safePackaging, "packaging", PRODUCTION_SECTION_META.packaging);
   checkSectionLines(safeOutputs, "output", PRODUCTION_SECTION_META.output);
+  checkSectionLines(safePackaging, "packaging", PRODUCTION_SECTION_META.packaging);
 
   return {
     valid: errors.length === 0,
     errors,
+    warnings,
     recalculatedPackaging: safePackaging,
     payloadLines,
     summary: computeProductionSummaryCounts({
@@ -585,6 +631,38 @@ export async function postProductionBatch({
     throw err;
   }
 
+  const attachPartial = (err, createdRecords, transactionNumbers) => {
+    err.createdRecords = createdRecords;
+    err.transactionNumbers = transactionNumbers;
+    err.partial = createdRecords.length > 0;
+    return err;
+  };
+
+  // Preferred path (real backend): one atomic request — the server wraps
+  // the whole batch in a DB transaction, so the batch either posts fully
+  // or rolls back completely. A 404 means the running backend predates the
+  // endpoint (nothing was created), so only then do we fall back to the
+  // sequential path below. Any other error (incl. network timeouts after
+  // the request was sent) must NOT fall back, or a committed batch could
+  // be posted twice.
+  if (typeof createRecordFn !== "function") {
+    try {
+      const lines = validation.payloadLines.map((entry) => entry.body);
+      const result = await pbClient.createProductionBatch(lines);
+      return {
+        createdRecords: Array.isArray(result?.createdRecords) ? result.createdRecords : [],
+        transactionNumbers: Array.isArray(result?.transactionNumbers) ? result.transactionNumbers : [],
+        groupCount: result?.groupCount ?? (result?.transactionNumbers?.length || 0),
+        summary: validation.summary,
+        warnings: validation.warnings,
+        atomic: true,
+      };
+    } catch (err) {
+      if (err?.status !== 404) throw attachPartial(err, [], []);
+      // 404: endpoint absent on this backend — fall through to sequential.
+    }
+  }
+
   const createFn = typeof createRecordFn === "function"
     ? createRecordFn
     : (body) => dailyTransactionsService.create(body, itemUnitsRelations);
@@ -608,20 +686,27 @@ export async function postProductionBatch({
   const createdRecords = [];
   const transactionNumbers = [];
 
-  for (const groupLines of headerGroups.values()) {
-    let groupTxNumber = "AUTO";
-    for (let i = 0; i < groupLines.length; i += 1) {
-      const payload = {
-        ...groupLines[i],
-        transaction_number: groupTxNumber,
-      };
-      const created = await createFn(payload);
-      createdRecords.push(created);
-      if (i === 0 && created?.transaction_number) {
-        groupTxNumber = created.transaction_number;
-        transactionNumbers.push(groupTxNumber);
+  try {
+    for (const groupLines of headerGroups.values()) {
+      let groupTxNumber = "AUTO";
+      for (let i = 0; i < groupLines.length; i += 1) {
+        const payload = {
+          ...groupLines[i],
+          transaction_number: groupTxNumber,
+        };
+        const created = await createFn(payload);
+        createdRecords.push(created);
+        if (i === 0 && created?.transaction_number) {
+          groupTxNumber = created.transaction_number;
+          transactionNumbers.push(groupTxNumber);
+        }
       }
     }
+  } catch (err) {
+    // Sequential path is not atomic: surface exactly what was committed so
+    // the caller can warn about a partial batch instead of blindly retrying
+    // (a blind retry would duplicate the already-created lines).
+    throw attachPartial(err, createdRecords, transactionNumbers);
   }
 
   return {
@@ -629,6 +714,7 @@ export async function postProductionBatch({
     transactionNumbers,
     groupCount: headerGroups.size,
     summary: validation.summary,
+    warnings: validation.warnings,
   };
 }
 

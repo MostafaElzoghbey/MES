@@ -67,39 +67,42 @@ migrate((app) => {
     };
   };
 
+  // A seed is planted only when every expected line resolves; a partially
+  // resolved recipe (e.g. cheese without salt) must never be planted.
+  const cheeseInputs = [
+    resolveLine(rawBuffaloMilk, jerricanUnit, 10, mainWh, lineWh),
+    resolveLine(saltItem, sack25Unit, 0.25, mainWh, lineWh),
+    resolveLine(rennetItem, gramUnit, 40, mainWh, lineWh),
+  ];
+  const cheeseOutputs = [resolveLine(whiteCheese, pieceUnit, 48, opAcc, fgWh)];
+  const gheeInputs = [resolveLine(rawBuffaloMilk, jerricanUnit, 25, mainWh, lineWh)];
+  const gheeOutputs = [resolveLine(gheeItem, tinUnit, 1, opAcc, fgWh)];
+
   const seeds = [
     {
       name: "جبن أبيض طازج 500 جم",
       lineId: whiteCheeseLine ? whiteCheeseLine.id : "",
       tone: "production",
       notes: "وصفة تصنيع قياسية للجبن الأبيض الطازج (لبن جاموسي + ملح + منفحة).",
-      inputs: [
-        resolveLine(rawBuffaloMilk, jerricanUnit, 10, mainWh, lineWh),
-        resolveLine(saltItem, sack25Unit, 0.25, mainWh, lineWh),
-        resolveLine(rennetItem, gramUnit, 40, mainWh, lineWh),
-      ].filter(Boolean),
-      outputs: [
-        resolveLine(whiteCheese, pieceUnit, 48, opAcc, fgWh),
-      ].filter(Boolean),
+      inputs: cheeseInputs.filter(Boolean),
+      outputs: cheeseOutputs.filter(Boolean),
       packaging: [],
+      complete: cheeseInputs.every(Boolean) && cheeseOutputs.every(Boolean),
     },
     {
       name: "سمن جاموسي صفيحة 16 كجم",
       lineId: gheeLine ? gheeLine.id : "",
       tone: "production",
       notes: "وصفة تصنيع السمن الجاموسي من اللبن الجاموسي الخام.",
-      inputs: [
-        resolveLine(rawBuffaloMilk, jerricanUnit, 25, mainWh, lineWh),
-      ].filter(Boolean),
-      outputs: [
-        resolveLine(gheeItem, tinUnit, 1, opAcc, fgWh),
-      ].filter(Boolean),
+      inputs: gheeInputs.filter(Boolean),
+      outputs: gheeOutputs.filter(Boolean),
       packaging: [],
+      complete: gheeInputs.every(Boolean) && gheeOutputs.every(Boolean),
     },
   ];
 
   for (const seed of seeds) {
-    if (seed.inputs.length === 0 || seed.outputs.length === 0) continue;
+    if (!seed.complete || seed.inputs.length === 0 || seed.outputs.length === 0) continue;
     if (findByName("productionDetails", seed.name)) continue;
 
     const rec = new Record(pdCol);
@@ -116,7 +119,15 @@ migrate((app) => {
 }, (app) => {
   const pdCol = app.findCollectionByNameOrId("productionDetails");
   if (!pdCol) return;
-  for (const rec of app.findAllRecords(pdCol)) {
-    app.delete(rec);
+  // Rollback removes only the records this seed planted (by name), never
+  // recipes the users created afterwards.
+  const seededNames = ["جبن أبيض طازج 500 جم", "سمن جاموسي صفيحة 16 كجم"];
+  for (const name of seededNames) {
+    try {
+      const rec = app.findFirstRecordByData("productionDetails", "name", name);
+      if (rec) app.delete(rec);
+    } catch (_) {
+      // not seeded / already gone
+    }
   }
 });

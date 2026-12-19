@@ -20,6 +20,7 @@ import {
   buildStockAvailabilityLookup,
   computeProductionSummaryCounts,
   extractProductionMeta,
+  formatProductionNote,
   isProductionTransaction,
   postProductionBatch,
   recalculatePackagingFromOutputs,
@@ -37,6 +38,8 @@ const LEDGER_STATUS_CLASS_MAP = {
   "مسودة": "tx-status-pill--draft",
   "ملغى": "tx-status-pill--cancelled",
 };
+
+export const PENDING_PRODUCTION_RECIPE_KEY = "mes_pending_production_recipe";
 
 export function createProductionPage(container) {
   const state = {
@@ -72,16 +75,68 @@ export function createProductionPage(container) {
   let footerRefs = null;
   let workbenchErrorEl = null;
 
+  // Name maps are rebuilt only when the underlying arrays are replaced
+  // (loadData), not on every cell render.
+  let cachedNameMaps = null;
+  function getNameMaps() {
+    if (
+      cachedNameMaps
+      && cachedNameMaps.itemsRef === state.items
+      && cachedNameMaps.unitsRef === state.units
+      && cachedNameMaps.accountsRef === state.accounts
+    ) {
+      return cachedNameMaps;
+    }
+    cachedNameMaps = {
+      itemsRef: state.items,
+      unitsRef: state.units,
+      accountsRef: state.accounts,
+      items: new Map((state.items || []).map((it) => [it.id, it])),
+      units: new Map((state.units || []).map((u) => [u.id, u])),
+      accounts: new Map((state.accounts || []).map((acc) => [acc.id, acc])),
+    };
+    return cachedNameMaps;
+  }
+
   function getItemMap() {
-    return new Map((state.items || []).map((it) => [it.id, it]));
+    return getNameMaps().items;
   }
 
   function getUnitMap() {
-    return new Map((state.units || []).map((u) => [u.id, u]));
+    return getNameMaps().units;
   }
 
   function getAccountMap() {
-    return new Map((state.accounts || []).map((acc) => [acc.id, acc]));
+    return getNameMaps().accounts;
+  }
+
+  // Stock lookup is rebuilt only when its inputs are replaced, not on
+  // every keystroke in the quantity cells.
+  let cachedStockLookup = null;
+  function getStockLookup() {
+    if (
+      cachedStockLookup
+      && cachedStockLookup.txRef === state.dailyTransactions
+      && cachedStockLookup.accountsRef === state.accounts
+      && cachedStockLookup.setsRef === state.accountSets
+      && cachedStockLookup.relsRef === state.itemUnitsRelations
+    ) {
+      return cachedStockLookup.lookup;
+    }
+    const lookup = buildStockAvailabilityLookup({
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      dailyTransactions: state.dailyTransactions,
+      itemUnitsRelations: state.itemUnitsRelations,
+    });
+    cachedStockLookup = {
+      txRef: state.dailyTransactions,
+      accountsRef: state.accounts,
+      setsRef: state.accountSets,
+      relsRef: state.itemUnitsRelations,
+      lookup,
+    };
+    return lookup;
   }
 
   function getOpTypeTone(typeName) {
@@ -117,13 +172,18 @@ export function createProductionPage(container) {
     return (state.recipes || []).find((r) => r.id === batch.recipeId) || null;
   }
 
+  let cachedGroupCounts = null;
   function getTransactionGroupCountMap() {
+    if (cachedGroupCounts && cachedGroupCounts.recordsRef === state.productionRecords) {
+      return cachedGroupCounts.counts;
+    }
     const counts = new Map();
     for (const rec of state.productionRecords || []) {
       const txNum = normalizeText(rec?.transaction_number);
       if (!txNum) continue;
       counts.set(txNum, (counts.get(txNum) || 0) + 1);
     }
+    cachedGroupCounts = { recordsRef: state.productionRecords, counts };
     return counts;
   }
 
@@ -158,6 +218,7 @@ export function createProductionPage(container) {
     }
     packagingDomBindings = [];
     inputDomBindings = [];
+    outputQtyInputRefs = [];
     footerRefs = null;
     workbenchErrorEl = null;
   }
@@ -181,12 +242,7 @@ export function createProductionPage(container) {
   }
 
   function refreshLiveStockIndicators() {
-    const stockLookup = buildStockAvailabilityLookup({
-      accounts: state.accounts,
-      accountSets: state.accountSets,
-      dailyTransactions: state.dailyTransactions,
-      itemUnitsRelations: state.itemUnitsRelations,
-    });
+    const stockLookup = getStockLookup();
 
     for (const binding of [...inputDomBindings, ...packagingDomBindings]) {
       const nextNode = createStockStatusNode(stockLookup, binding.line);
@@ -353,10 +409,27 @@ export function createProductionPage(container) {
       el("option", { value: st.value, text: st.label, selected: st.value === batch.status })
     ));
 
+    // The hidden recipe tag ([وصفة: ... | قسم]) counts toward the server's
+    // 500-char notes limit, so the input limit shrinks with the recipe name.
+    const selectedRecipeForNotes = (state.recipes || []).find((r) => r.id === batch.recipeId) || null;
+    const longestTagLength = Math.max(
+      ...["مدخلات", "تعبئة", "مخرجات"].map(
+        (sectionLabel) =>
+          formatProductionNote({
+            recipeName: selectedRecipeForNotes?.name || "",
+            sectionLabel,
+            userNotes: "",
+          }).length
+      ),
+      0
+    );
+    const maxNotesLength = Math.max(0, 500 - longestTagLength);
+    if (batch.notes.length > maxNotesLength) batch.notes = batch.notes.slice(0, maxNotesLength);
+
     const notesInput = el("input", {
       type: "text",
       className: "input",
-      maxLength: 400,
+      maxLength: maxNotesLength,
       value: batch.notes,
       placeholder: "ملاحظات اختيارية حول التشغيلة أو الوردية...",
       onInput: () => {
@@ -425,12 +498,7 @@ export function createProductionPage(container) {
 
     hostEl.appendChild(errorEl);
 
-    const stockLookup = buildStockAvailabilityLookup({
-      accounts: state.accounts,
-      accountSets: state.accountSets,
-      dailyTransactions: state.dailyTransactions,
-      itemUnitsRelations: state.itemUnitsRelations,
-    });
+    const stockLookup = getStockLookup();
 
     const opRoles = resolveProductionOperationRoles(state.operationTypes, recipe);
 
@@ -729,6 +797,16 @@ export function createProductionPage(container) {
       workbenchErrorEl.hidden = true;
     }
 
+    if (Array.isArray(validation.warnings) && validation.warnings.length > 0) {
+      showToast(
+        validation.warnings.length === 1
+          ? validation.warnings[0]
+          : `تنبيهات رصيد (${formatNumber(validation.warnings.length, 0)}): ${validation.warnings[0]}`,
+        "warning",
+        6000
+      );
+    }
+
     state.submitting = true;
     const saveBtnLabelEl = saveBtn?.querySelector("span") || null;
     if (saveBtn) saveBtn.disabled = true;
@@ -769,7 +847,23 @@ export function createProductionPage(container) {
       await loadData();
       window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
-      if (workbenchErrorEl) {
+      const partialCount = Array.isArray(err?.createdRecords) ? err.createdRecords.length : 0;
+      if (partialCount > 0) {
+        // Sequential fallback committed part of the batch. Never invite a
+        // blind retry (it would duplicate the committed lines): refresh
+        // the ledger so the created rows are visible, and tell the user
+        // exactly which operations were posted.
+        const ops = Array.isArray(err.transactionNumbers) && err.transactionNumbers.length
+          ? err.transactionNumbers.join("، ")
+          : "—";
+        showToast(
+          `حفظ جزئي: تم ترحيل ${formatNumber(partialCount, 0)} سطر ضمن (${ops}) قبل الفشل (${err?.message || "خطأ"}). لا تضغط «حفظ» مجددًا على نفس الدفعة حتى لا تُكرَّر الأسطر؛ راجع هذه العمليات في السجل وصحّح أو اعكس الحركة من شاشة الحركات اليومية.`,
+          "error",
+          12000
+        );
+        state.activeTab = "ledger";
+        await loadData().catch(() => {});
+      } else if (workbenchErrorEl) {
         const list = Array.isArray(err?.validationErrors) && err.validationErrors.length > 0
           ? err.validationErrors
           : [err?.message || "تعذر حفظ عملية الإنتاج."];
@@ -795,9 +889,12 @@ export function createProductionPage(container) {
       showToast("لا يمكن حذف حركة معتمدة أو ملغاة؛ يمكن حذف المسودات فقط.", "warning");
       return;
     }
+    const groupCount = getTransactionGroupCountMap().get(normalizeText(record.transaction_number)) || 1;
     const confirmed = await confirmDialog({
       title: "حذف سطر حركة إنتاج (مسودة)",
-      message: `هل تريد حذف السطر "${getItemName(record.item, record.expand?.item)}" من العملية (${record.transaction_number})؟`,
+      message: groupCount > 1
+        ? `هذا السطر جزء من دفعة إنتاج متعددة الأسطر (${formatNumber(groupCount, 0)} سطور ضمن ${record.transaction_number}). حذف هذا السطر وحده يترك بقية الدفعة بلا رابطه. هل تريد حذفه على أي حال؟`
+        : `هل تريد حذف السطر "${getItemName(record.item, record.expand?.item)}" من العملية (${record.transaction_number})؟`,
       confirmText: "حذف السطر",
       danger: true,
     });
@@ -1143,7 +1240,7 @@ export function createProductionPage(container) {
 
     const confirmed = records.filter((r) => r.status === "معتمد");
     const confirmedOps = new Set(confirmed.map((r) => normalizeText(r.transaction_number)).filter(Boolean));
-    const todayRows = records.filter((r) => String(r.transaction_date || "").slice(0, 10) === todayIso);
+    const todayRows = confirmed.filter((r) => String(r.transaction_date || "").slice(0, 10) === todayIso);
     const todayOps = new Set(todayRows.map((r) => normalizeText(r.transaction_number)).filter(Boolean));
     const draftRows = records.filter((r) => r.status === "مسودة");
 
@@ -1163,9 +1260,9 @@ export function createProductionPage(container) {
         tone: "green",
       },
       {
-        label: "عمليات اليوم",
+        label: "عمليات اليوم المعتمدة",
         value: formatNumber(todayOps.size, 0),
-        hint: `سطور اليوم: ${formatNumber(todayRows.length, 0)}`,
+        hint: `سطور اليوم المعتمدة: ${formatNumber(todayRows.length, 0)}`,
         icon: "calendar",
         tone: "blue",
       },
@@ -1216,6 +1313,25 @@ export function createProductionPage(container) {
       state.productionRecords = (state.dailyTransactions || []).filter((rec) =>
         isProductionTransaction(rec, state.operationTypes, state.recipes)
       );
+
+      // "Start production from recipe" hand-off from the recipes page:
+      // consume the pending recipe id once and pre-select it.
+      let pendingRecipeId = "";
+      try {
+        pendingRecipeId = sessionStorage.getItem(PENDING_PRODUCTION_RECIPE_KEY) || "";
+        if (pendingRecipeId) sessionStorage.removeItem(PENDING_PRODUCTION_RECIPE_KEY);
+      } catch (_) {
+        // ignore storage errors
+      }
+      if (pendingRecipeId) {
+        const pendingRecipe = state.recipes.find(
+          (r) => r.id === pendingRecipeId && r.is_active !== false
+        );
+        if (pendingRecipe) {
+          state.activeTab = "workbench";
+          loadRecipeIntoBatch(pendingRecipe.id, { multiplier: "1" });
+        }
+      }
 
       if (batch.recipeId) {
         const currentRecipe = state.recipes.find((r) => r.id === batch.recipeId && r.is_active !== false);

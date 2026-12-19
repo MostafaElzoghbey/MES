@@ -322,3 +322,55 @@ test("lines fields deep-clone nested row objects on defaults/carryOver/fillDown 
   assert.equal(cleared, 1);
   assert.deepEqual(gridRows[1].input_items, []);
 });
+
+test("lines cells paste via parsePastedText and report unmatched instead of storing raw text", () => {
+  const fields = [
+    {
+      key: "input_items",
+      label: "المدخلات",
+      type: "lines",
+      parsePastedText: (raw) =>
+        raw.startsWith("[")
+          ? JSON.parse(raw)
+          : (() => { throw new Error("bad"); })(),
+    },
+  ];
+
+  const rows = [{ input_items: [] }];
+  const ok = applyQuickEntryPasteMatrix(rows, fields, [['[{"item":"a","default_quantity":2}]']]);
+  assert.deepEqual(ok.unmatched, []);
+  assert.deepEqual(rows[0].input_items, [{ item: "a", default_quantity: 2 }]);
+
+  const rows2 = [{ input_items: [] }];
+  const bad = applyQuickEntryPasteMatrix(rows2, fields, [["نص حر لا يُفهم"]]);
+  assert.equal(bad.unmatched.length, 1);
+  assert.equal(bad.unmatched[0].fieldKey, "input_items");
+  assert.deepEqual(rows2[0].input_items, []);
+
+  // Without a parser, non-JSON text is reported unmatched (never stored
+  // raw to be silently coerced to [] later at save time).
+  const plainFields = [{ key: "input_items", label: "المدخلات", type: "lines" }];
+  const rows3 = [{ input_items: [] }];
+  const plain = applyQuickEntryPasteMatrix(rows3, plainFields, [["جبن | كيلو | 2"]]);
+  assert.equal(plain.unmatched.length, 1);
+  assert.deepEqual(rows3[0].input_items, []);
+});
+
+test("carry-over deep-clones nested line data and normalizes null sources", () => {
+  const fields = [
+    { key: "input_items", label: "المدخلات", type: "lines", carryOver: true },
+    { key: "notes", label: "ملاحظات", type: "text", carryOver: true },
+  ];
+  const prev = { input_items: [{ meta: { tags: ["x"], qty: { n: 1 } } }], notes: null };
+  const carried = buildQuickEntryDefaults(fields, prev, { carryOver: true });
+  carried.input_items[0].meta.tags.push("y");
+  carried.input_items[0].meta.qty.n = 99;
+  assert.deepEqual(prev.input_items[0].meta.tags, ["x"]);
+  assert.equal(prev.input_items[0].meta.qty.n, 1);
+  assert.equal(carried.notes, "");
+
+  const gridRows = [{ input_items: null, notes: null }, { input_items: [], notes: "" }];
+  fillDownQuickEntryRange(gridRows, fields, { r1: 0, r2: 1, c1: 0, c2: 1 });
+  assert.deepEqual(gridRows[1].input_items, []);
+  assert.equal(gridRows[1].notes, "");
+});

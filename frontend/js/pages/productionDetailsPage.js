@@ -2,7 +2,7 @@ import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
-import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { isTextInputElement, matchesShortcutEvent } from "../utils/shortcuts.js";
 import { itemsService } from "../services/itemsService.js";
 import { unitsService } from "../services/unitsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
@@ -32,7 +32,7 @@ import { renderKpiGrid } from "../components/kpiGrid.js";
 const TONE_LABELS = OPERATION_TONE_LABELS;
 const TONE_OPTIONS = OPERATION_TONES.map((t) => ({ value: t.value, label: t.label }));
 
-export function createProductionDetailsPage(container) {
+export function createProductionDetailsPage(container, { onNavigateToProduction } = {}) {
   const state = {
     records: [],
     items: [],
@@ -667,7 +667,7 @@ export function createProductionDetailsPage(container) {
     const nameInput = el("input", {
       type: "text",
       className: "input",
-      maxLength: 100,
+      maxLength: 120,
       placeholder: "مثال: جبن قريش طازج",
       value: draft.name,
       onInput: () => {
@@ -803,11 +803,7 @@ export function createProductionDetailsPage(container) {
 
   function validateRecipePayload(payload, { existingRecords = state.records, currentId = "" } = {}) {
     return validateProductionDetailPayload(payload, {
-      operationTypes: state.operationTypes,
-      items: state.items,
-      accounts: state.accounts,
-      accountSets: state.accountSets,
-      itemUnitsRelations: state.itemUnitsRelations,
+      ...getValidationContext(),
       existingRecords,
       currentId,
     });
@@ -831,6 +827,17 @@ export function createProductionDetailsPage(container) {
     const editor = createRecipeSectionsEditor({
       initialRecord: seed,
     });
+
+    // Dirty guard: first close attempt with unsaved edits warns inline
+    // (the shared modal is single-layer, so no nested confirm dialog);
+    // a second attempt within the window closes for real.
+    let formDirty = false;
+    let dirtyCloseArmedUntil = 0;
+    const markDirty = () => {
+      formDirty = true;
+    };
+    editor.element.addEventListener("input", markDirty, true);
+    editor.element.addEventListener("change", markDirty, true);
 
     const cancelBtn = el("button", {
       type: "button",
@@ -870,13 +877,7 @@ export function createProductionDetailsPage(container) {
       saveBtn.disabled = true;
 
       try {
-        const body = buildProductionDetailBody(payload, {
-          operationTypes: state.operationTypes,
-          items: state.items,
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          itemUnitsRelations: state.itemUnitsRelations,
-        });
+        const body = buildProductionDetailBody(payload, getValidationContext());
 
         if (isEdit) {
           await productionDetailsService.update(record.id, body);
@@ -886,6 +887,7 @@ export function createProductionDetailsPage(container) {
           showToast(`تم إنشاء وصفة "${body.name}" بنجاح.`, "success");
         }
 
+        formDirty = false;
         closeModalFn?.();
         await loadData();
       } catch (err) {
@@ -903,6 +905,16 @@ export function createProductionDetailsPage(container) {
           ? `نسخ وصفة: ${duplicateFrom.name}`
           : "إضافة وصفة تصنيع جديدة",
       wide: true,
+      onBeforeClose: () => {
+        if (!formDirty) return true;
+        const now = Date.now();
+        if (now <= dirtyCloseArmedUntil) return true;
+        dirtyCloseArmedUntil = now + 5000;
+        errorBanner.textContent = "لديك تعديلات غير محفوظة في هذه الوصفة. اضغط «إلغاء» أو أغلق مجددًا خلال 5 ثوانٍ للتأكيد والخروج دون حفظ.";
+        errorBanner.hidden = false;
+        errorBanner.scrollIntoView?.({ block: "nearest" });
+        return false;
+      },
       onClose: () => editor.destroy(),
       onSubmitShortcut: () => handleSubmit(),
       body: [errorBanner, editor.element],
@@ -912,19 +924,23 @@ export function createProductionDetailsPage(container) {
     editor.focusName();
   }
 
+  // Single validation context shared by every save path on this page.
+  function getValidationContext() {
+    return {
+      operationTypes: state.operationTypes,
+      items: state.items,
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      itemUnitsRelations: state.itemUnitsRelations,
+    };
+  }
+
   async function handleToggleActive(record) {
     const nextActive = record.is_active === false;
     try {
-      await productionDetailsService.update(record.id, {
-        ...buildProductionDetailBody(record, {
-          operationTypes: state.operationTypes,
-          items: state.items,
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          itemUnitsRelations: state.itemUnitsRelations,
-        }),
-        is_active: nextActive,
-      });
+      // Partial update only: toggling must not resend (and potentially
+      // corrupt or overwrite) the whole recipe body.
+      await productionDetailsService.update(record.id, { is_active: nextActive });
       showToast(
         nextActive ? `تم تفعيل وصفة "${record.name}".` : `تم تعطيل وصفة "${record.name}".`,
         "success"
@@ -1149,7 +1165,24 @@ export function createProductionDetailsPage(container) {
       type: "lines",
       required,
       defaultValue: () => [],
-      isEmpty: (raw) => !Array.isArray(raw) || raw.length === 0,
+      // A template row with only blank/default values is still empty.
+      isEmpty: (raw) =>
+        !Array.isArray(raw)
+        || !raw.some(
+          (line) =>
+            line
+            && (
+              normalizeText(line.item)
+              || normalizeText(line.unit)
+              || (Number(line.default_quantity) || 0) > 0
+            )
+        ),
+      parsePastedText: (rawText) =>
+        parseRecipeLinesFromExcel(rawText, role, {
+          items: state.items,
+          units: state.units,
+          accounts: state.accounts,
+        }),
       renderSummary: (val) => summarizeLinesText(val, role),
       formatSummary: (val) => summarizeLinesText(val, role),
       renderPopoverContent: ({ container: popBody, value, rowData, onUpdate }) => {
@@ -1332,6 +1365,16 @@ export function createProductionDetailsPage(container) {
         icon: "edit",
         onSelect: () => openProductionDetailFormModal(r),
       },
+      ...(r.is_active === false
+        ? []
+        : [
+            {
+              id: "start-production",
+              label: "ابدأ إنتاجًا من هذه الوصفة",
+              icon: "factory",
+              onSelect: () => onNavigateToProduction?.(r.id),
+            },
+          ]),
       {
         id: "duplicate",
         label: "نسخ إلى وصفة جديدة",
@@ -1405,61 +1448,9 @@ export function createProductionDetailsPage(container) {
       pageSize: 10,
       pageSizeOptions: [10, 25, 50, 100],
     },
-    bulkEdit: {
-      fields: [
-        { key: "tone", label: "لون التمييز", type: "enum", options: TONE_OPTIONS },
-        {
-          key: "is_active",
-          label: "الحالة",
-          type: "boolean",
-          checkboxLabel: "وصفة نشطة ومتاحة للتصنيع",
-        },
-        { key: "notes", label: "ملاحظات", type: "text", multiline: true, maxLength: 500 },
-      ],
-      validate: (patch) => {
-        if ("notes" in patch && normalizeText(patch.notes).length > 500) {
-          return "الملاحظات يجب ألا تتجاوز 500 حرف.";
-        }
-        return null;
-      },
-      onSave: async ({ selectedRows, patch }) => {
-        let updated = 0;
-        let failed = 0;
-        for (const r of selectedRows) {
-          try {
-            const body = buildProductionDetailBody(
-              {
-                ...r,
-                tone: "tone" in patch ? patch.tone : r.tone,
-                is_active: "is_active" in patch ? Boolean(patch.is_active) : r.is_active !== false,
-                notes: "notes" in patch ? patch.notes : r.notes || "",
-              },
-              {
-                operationTypes: state.operationTypes,
-                items: state.items,
-                accounts: state.accounts,
-                accountSets: state.accountSets,
-                itemUnitsRelations: state.itemUnitsRelations,
-              }
-            );
-            await productionDetailsService.update(r.id, body);
-            updated++;
-          } catch (_) {
-            failed++;
-          }
-        }
-        await loadData();
-        if (failed > 0 && updated === 0) {
-          throw new Error("تعذر تحديث الوصفات المحددة.");
-        }
-        showToast(
-          failed > 0
-            ? `تم تحديث ${formatNumber(updated, 0)} وصفة وفشل ${formatNumber(failed, 0)}.`
-            : `تم تحديث ${formatNumber(updated, 0)} وصفة بنجاح.`,
-          failed > 0 ? "warning" : "success"
-        );
-      },
-    },
+    // Bulk edit intentionally not offered on this page: it resent whole
+    // recipe bodies built from possibly-stale rows. Per-recipe edit and
+    // the partial is_active toggle cover the supported flows.
     onBulkDelete: async (selectedRows) => {
       let deleted = 0;
       let failed = 0;
@@ -1488,7 +1479,7 @@ export function createProductionDetailsPage(container) {
           type: "text",
           required: true,
           unique: true,
-          maxLength: 100,
+          maxLength: 120,
           placeholder: "مثال: جبن قريش طازج",
         },
         createGridLinesField({
@@ -1744,16 +1735,10 @@ export function createProductionDetailsPage(container) {
         const validation = validateRecipePayload(record, {
           existingRecords: [...state.records, ...otherDrafts],
         });
-        return validation.valid ? null : validation.errors[0];
+        return validation.valid ? null : validation.errors.slice(0, 3).join("؛ ");
       },
       onCreateRow: (record) => {
-        const body = buildProductionDetailBody(record, {
-          operationTypes: state.operationTypes,
-          items: state.items,
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          itemUnitsRelations: state.itemUnitsRelations,
-        });
+        const body = buildProductionDetailBody(record, getValidationContext());
         return productionDetailsService.create(body);
       },
       onComplete: () => loadData(),
@@ -1764,17 +1749,24 @@ export function createProductionDetailsPage(container) {
       importTitle: "استيراد وصفات التصنيع من Excel",
       columns: excelColumns,
       get templateRows() {
+        // Build the example from real item/unit relations so the template
+        // is importable as-is: each line uses a unit actually linked to
+        // its item, and distinct accounts for from/to.
+        const rels = (state.itemUnitsRelations || []).filter((r) => r?.item && r?.unit);
+        const inRel = rels[0] || null;
+        const outRel = rels.find((r) => r.item !== inRel?.item) || rels[1] || inRel;
+        const accIds = (state.accounts || []).map((a) => a.id).filter(Boolean);
         return [
           {
             name: "جبن قريش طازج",
             input_items: formatRecipeLinesForExcel(
               [
                 {
-                  item: state.items[0]?.id || "",
-                  unit: state.itemUnitsRelations[0]?.unit || state.units[0]?.id || "",
+                  item: inRel?.item || state.items[0]?.id || "",
+                  unit: inRel?.unit || "",
                   default_quantity: 10,
-                  from_account: state.accounts[0]?.id || "",
-                  to_account: state.accounts[1]?.id || state.accounts[0]?.id || "",
+                  from_account: accIds[0] || "",
+                  to_account: accIds[1] || accIds[0] || "",
                 },
               ],
               "input",
@@ -1783,12 +1775,12 @@ export function createProductionDetailsPage(container) {
             output_items: formatRecipeLinesForExcel(
               [
                 {
-                  item: state.items[1]?.id || state.items[0]?.id || "",
-                  unit: state.itemUnitsRelations[1]?.unit || state.units[0]?.id || "",
+                  item: outRel?.item || state.items[1]?.id || state.items[0]?.id || "",
+                  unit: outRel?.unit || "",
                   default_quantity: 2,
                   output_type: "منتج أساسي",
-                  from_account: state.accounts[1]?.id || "",
-                  to_account: state.accounts[2]?.id || state.accounts[0]?.id || "",
+                  from_account: accIds[1] || accIds[0] || "",
+                  to_account: accIds[2] || accIds[0] || "",
                 },
               ],
               "output",
@@ -1814,28 +1806,16 @@ export function createProductionDetailsPage(container) {
           existingRecords: list,
           currentId: editingId || "",
         });
-        return validation.valid ? null : validation.errors[0];
+        return validation.valid ? null : validation.errors.slice(0, 3).join("؛ ");
       },
       onCreateRow: (record) => {
         const hydrated = hydrateImportedRecipeRecord(record);
-        const body = buildProductionDetailBody(hydrated, {
-          operationTypes: state.operationTypes,
-          items: state.items,
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          itemUnitsRelations: state.itemUnitsRelations,
-        });
+        const body = buildProductionDetailBody(hydrated, getValidationContext());
         return productionDetailsService.create(body);
       },
       onUpdateRow: (id, record) => {
         const hydrated = hydrateImportedRecipeRecord(record);
-        const body = buildProductionDetailBody(hydrated, {
-          operationTypes: state.operationTypes,
-          items: state.items,
-          accounts: state.accounts,
-          accountSets: state.accountSets,
-          itemUnitsRelations: state.itemUnitsRelations,
-        });
+        const body = buildProductionDetailBody(hydrated, getValidationContext());
         return productionDetailsService.update(id, body);
       },
       onImportComplete: () => loadData(),
@@ -1971,10 +1951,12 @@ export function createProductionDetailsPage(container) {
   }
 
   function handleKeyDown(e) {
-    if (matchesShortcutEvent(e, "Ctrl+Shift+N")) {
-      e.preventDefault();
-      openProductionDetailFormModal(null);
-    }
+    if (!matchesShortcutEvent(e, "Ctrl+Shift+N")) return;
+    // Never stack a fresh form over an open modal/popover or while typing.
+    if (document.querySelector(".modal-backdrop, .searchable-select__popover, .multi-select__popover")) return;
+    if (isTextInputElement(e.target)) return;
+    e.preventDefault();
+    openProductionDetailFormModal(null);
   }
 
   return {

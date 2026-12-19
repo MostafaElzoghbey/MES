@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -80,4 +81,15 @@ test("all static ES module imports across frontend/js and index.html importmap r
     const absTarget = path.join(ROOT, "frontend", cleanRel);
     assert.ok(fs.existsSync(absTarget), `Importmap target must exist: ${cleanRel}`);
   }
+});
+
+test("every frontend JS file parses as a valid ES module (node --check)", () => {
+  const problems = [];
+  for (const filePath of listJsFiles(FRONTEND_JS)) {
+    const res = spawnSync(process.execPath, ["--check", filePath], { encoding: "utf8" });
+    if (res.status !== 0) {
+      problems.push(`${path.relative(ROOT, filePath)}: ${(res.stderr || res.stdout || "").trim().split("\n")[0]}`);
+    }
+  }
+  assert.deepEqual(problems, []);
 });

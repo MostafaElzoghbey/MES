@@ -26,7 +26,7 @@ function getFocusableElements(container) {
   )].filter((node) => node.offsetParent !== null || node === document.activeElement);
 }
 
-export function openModal({ title, body, footer, small = false, wide = false, onClose = null, onSubmitShortcut = null }) {
+export function openModal({ title, body, footer, small = false, wide = false, onClose = null, onBeforeClose = null, onSubmitShortcut = null }) {
   const root = modalRoot();
   if (!root) return () => {};
 
@@ -37,8 +37,20 @@ export function openModal({ title, body, footer, small = false, wide = false, on
   const titleId = `modal-title-${++modalSeq}`;
   let closed = false;
 
-  const handleClose = () => {
-    if (closed) return;
+  let closeGuardInFlight = false;
+  const handleClose = async () => {
+    if (closed || closeGuardInFlight) return;
+    if (typeof onBeforeClose === "function") {
+      closeGuardInFlight = true;
+      let allowed = false;
+      try {
+        allowed = await onBeforeClose();
+      } catch (_) {
+        allowed = false;
+      }
+      closeGuardInFlight = false;
+      if (!allowed || closed) return;
+    }
     closed = true;
     document.removeEventListener("keydown", onKeyDown);
     closeModal();

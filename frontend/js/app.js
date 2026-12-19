@@ -14,7 +14,7 @@ import { createItemsSetsPage } from "./pages/itemsSetsPage.js";
 import { createOperationTypesPage } from "./pages/operationTypesPage.js";
 import { createProductionDetailsPage } from "./pages/productionDetailsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
-import { createProductionPage } from "./pages/productionPage.js";
+import { PENDING_PRODUCTION_RECIPE_KEY, createProductionPage } from "./pages/productionPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import { clearChildren } from "./utils/dom.js";
@@ -63,7 +63,7 @@ const ROUTES = {
       createProductionDetailsPage(el, {
         onNavigateToProduction: (recipeId) => {
           try {
-            sessionStorage.setItem("mes_pending_production_recipe", recipeId);
+            sessionStorage.setItem(PENDING_PRODUCTION_RECIPE_KEY, recipeId);
           } catch (_) {
             // ignore storage errors
           }
@@ -361,7 +361,8 @@ async function bootstrap() {
     });
   }
 
-  function navigateToRoute(routeId, { pushHistory = true } = {}) {
+  function navigateToRoute(rawRouteId, { pushHistory = true } = {}) {
+    const routeId = resolveRouteId(rawRouteId);
     if (!ROUTES[routeId]) return;
     closeSidebar({ onlyMobile: true });
     if (routeId === activeRoute) return;

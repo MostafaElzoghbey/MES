@@ -58,17 +58,27 @@ function resolveFieldDefault(field, previousRow = null) {
 }
 
 function cloneQuickEntryValue(value) {
+  // True deep clone for plain data (arrays/plain objects). Class instances
+  // and functions are returned as-is rather than mangled into plain objects.
   if (Array.isArray(value)) {
-    return value.map((entry) =>
-      entry && typeof entry === "object" && !Array.isArray(entry)
-        ? { ...entry }
-        : cloneQuickEntryValue(entry)
-    );
+    return value.map((entry) => cloneQuickEntryValue(entry));
   }
   if (value && typeof value === "object") {
-    return { ...value };
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const out = {};
+      for (const key of Object.keys(value)) out[key] = cloneQuickEntryValue(value[key]);
+      return out;
+    }
   }
   return value;
+}
+
+function cloneOrEmptyForField(field, value) {
+  if (value === undefined || value === null) {
+    return field.type === "multi-enum" || field.type === "lines" ? [] : "";
+  }
+  return cloneQuickEntryValue(value);
 }
 
 export function buildQuickEntryDefaults(fields = [], previousRow = null, { carryOver = false } = {}) {
@@ -76,10 +86,9 @@ export function buildQuickEntryDefaults(fields = [], previousRow = null, { carry
   for (const field of fields) {
     const defVal = resolveFieldDefault(field, previousRow);
     if (carryOver && previousRow && field.carryOver && !field.unique && !isQuickEntryFieldReadOnly(field, previousRow)) {
-      const prevVal = previousRow[field.key];
-      draft[field.key] = prevVal === undefined ? "" : cloneQuickEntryValue(prevVal);
+      draft[field.key] = cloneOrEmptyForField(field, previousRow[field.key]);
     } else if (defVal !== undefined) {
-      draft[field.key] = cloneQuickEntryValue(defVal);
+      draft[field.key] = cloneOrEmptyForField(field, defVal);
     } else if (field.type === "boolean") {
       draft[field.key] = true;
     } else if (field.type === "multi-enum" || field.type === "lines") {
@@ -104,7 +113,9 @@ export function isQuickEntryRowEmpty(row, fields = []) {
     if (Array.isArray(raw)) {
       if (field.type === "lines") {
         const hasFilledLine = raw.some(
-          (v) => v && typeof v === "object" && Object.values(v).some((x) => normalizeText(x) !== "")
+          (v) => v && typeof v === "object" && Object.values(v).some(
+            (x) => (typeof x === "number" ? x !== 0 : normalizeText(x) !== "")
+          )
         );
         if (hasFilledLine) return false;
         continue;
@@ -257,6 +268,50 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
         targetRow[field.key] = coerceQuickEntryValue(field, rawCell, targetRow);
       } else if (field.type === "multi-enum") {
         targetRow[field.key] = coerceQuickEntryValue(field, rawCell, targetRow);
+      } else if (field.type === "lines") {
+        const rawText = String(rawCell ?? "").trim();
+        if (!rawText) {
+          targetRow[field.key] = [];
+        } else if (typeof field.parsePastedText === "function") {
+          let parsed = null;
+          try {
+            parsed = field.parsePastedText(rawText, targetRow);
+          } catch (_) {
+            parsed = null;
+          }
+          if (Array.isArray(parsed)) {
+            targetRow[field.key] = parsed;
+          } else {
+            targetRow[field.key] = [];
+            unmatched.push({
+              rowNumber: startRow + r + 1,
+              fieldKey: field.key,
+              fieldLabel: field.label,
+              rawValue: rawText,
+            });
+          }
+        } else if (rawText.startsWith("[")) {
+          const coerced = coerceQuickEntryValue(field, rawText, targetRow);
+          targetRow[field.key] = coerced;
+          if (!coerced.length) {
+            unmatched.push({
+              rowNumber: startRow + r + 1,
+              fieldKey: field.key,
+              fieldLabel: field.label,
+              rawValue: rawText,
+            });
+          }
+        } else {
+          // Never store raw text into a lines cell: it would later be
+          // coerced to [] silently, losing the pasted data without a trace.
+          targetRow[field.key] = [];
+          unmatched.push({
+            rowNumber: startRow + r + 1,
+            fieldKey: field.key,
+            fieldLabel: field.label,
+            rawValue: rawText,
+          });
+        }
       } else {
         targetRow[field.key] = rawCell;
       }
@@ -321,8 +376,7 @@ export function fillDownQuickEntryRange(rows, fields, range, { onFieldChange = n
     for (let c = range.c1; c <= range.c2; c++) {
       const field = fields[c];
       if (!field || isQuickEntryFieldReadOnly(field, targetRow)) continue;
-      const sourceVal = sourceRow[field.key];
-      targetRow[field.key] = sourceVal === undefined ? "" : cloneQuickEntryValue(sourceVal);
+      targetRow[field.key] = cloneOrEmptyForField(field, sourceRow[field.key]);
       if (typeof onFieldChange === "function") {
         onFieldChange(targetRow, field.key, rows, r);
       }

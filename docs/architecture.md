@@ -12,6 +12,8 @@
    - `services/<entity>Service.js`: طبقة الاتصال عبر `api/pbClient.js`.
    - `pages/<entity>Page.js`: شاشة العرض باستخدام المكونات المشتركة (`dataTable.js`, `modal.js`, `quickEntryGridModal.js`, `excelModal.js`, `kpiGrid.js`) والمحركات (`tableEngine.js`, `quickEntryEngine.js`, `excelEngine.js`).
    - شاشة وصفات التصنيع (`#boms` / `productionDetailsPage.js`) وشاشة الإنتاج (`#production` / `productionPage.js`) تقرأ من `productionDetails` وتصب الحركات المعتمدة أو المعلقة مباشرة في `dailyTransactions`.
+   - نشر دفعة الإنتاج يتم عبر endpoint ذرّي `POST /api/production-batches` (`productionBatches.pb.js`): كل الأسطر تُحفظ داخل DB transaction واحدة (تنجح كليًا أو تتراجع كليًا)، مع تجميع الأسطر متطابقة الترويسة تحت رقم عملية OP واحد. عند غياب الـendpoint (404) ترجع الواجهة للحفظ التسلسلي مع إرفاق ما تم إنشاؤه بأي خطأ.
+   - اختصارات تنقّل الأرقام (Shift+1..9) معطّلة عمدًا: ترقيم المواضع كان يعيد تعيين اختصارات الصفحات القائمة بصمت عند إدخال شاشات جديدة.
 
 3. **الاختبارات (`tests/`):**
    - `<entity>Logic.test.mjs` و `<entity>Api.test.mjs` عبر `npm test`.

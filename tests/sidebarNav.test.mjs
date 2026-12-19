@@ -94,9 +94,9 @@ test("sidebar navigation defaults to daily-transactions, orders sections logical
     const liveItems = getLiveNavItems();
     assert.equal(liveItems.length, 13);
     assert.equal(liveItems[0].id, "daily-transactions");
-    assert.equal(liveItems[0].shortcutKey, "1");
-    assert.equal(liveItems[8].shortcutKey, "9");
-    assert.equal(liveItems[9].shortcutKey, null);
+    // Numeric shortcuts are disabled entirely (positional numbering used
+    // to silently reassign keys when screens were inserted).
+    assert.ok(liveItems.every((i) => i.shortcutKey === null));
     const prodNav = liveItems.find((i) => i.id === "production");
     assert.equal(prodNav?.label, "الإنتاج");
     const bomsNav = liveItems.find((i) => i.id === "boms");
@@ -133,7 +133,7 @@ test("sidebar navigation defaults to daily-transactions, orders sections logical
     assert.equal(firstBtn.disabled, false);
     assert.ok(firstBtn.className.includes("is-active"));
     assert.equal(firstBtn.attributes["aria-current"], "page");
-    assert.equal(firstBtn.dataset.shortcut, "1");
+    assert.equal(firstBtn.dataset.shortcut, undefined);
 
     // Disabled future screens are dimmed via disabled state and have no shortcut
     const disabledBtns = buttons.filter((b) => b.disabled);

@@ -146,4 +146,61 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   // Verify raw milk reorderLevels.current_stock decreased by 25
   const milkReorderAfter = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(milkReorderAfter.current_stock), startStock - 25);
+
+  // 4. Atomic batch endpoint: a valid batch posts completely with one
+  // shared OP number for lines sharing the same header.
+  const batchUrl = `${BASE_URL}/api/production-batches`;
+  const atomicLine = (qty, notes) => ({
+    transaction_date: todayIso,
+    transaction_number: "AUTO",
+    transaction_type: "صرف خامات للإنتاج",
+    from_account: inputLine.from_account,
+    to_account: inputLine.to_account,
+    item: inputLine.item,
+    unit: inputLine.unit,
+    quantity: qty,
+    price_list: "يدوي",
+    unit_price: 0,
+    status: "معتمد",
+    notes,
+  });
+
+  const okBatch = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      lines: [atomicLine(1, "[اختبار ذري ناجح]"), atomicLine(1, "[اختبار ذري ناجح]")],
+    }),
+  });
+  assert.equal(okBatch.status, 200, await okBatch.clone().text().catch(() => ""));
+  const okJson = await okBatch.json();
+  assert.equal(okJson.createdRecords.length, 2);
+  assert.equal(okJson.transactionNumbers.length, 1);
+  assert.equal(okJson.createdRecords[0].transaction_number, okJson.transactionNumbers[0]);
+  assert.equal(okJson.createdRecords[1].transaction_number, okJson.transactionNumbers[0]);
+  assert.equal(okJson.createdRecords[0].total_quantity, 1);
+
+  // 5. A batch whose second line is invalid must roll back completely:
+  // no records created and no stock movement from the first line.
+  const stockBeforeBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
+  const stockBeforeBadBatch = Number(stockBeforeBadBatchRow.current_stock);
+  assert.equal(stockBeforeBadBatch, startStock - 27);
+
+  const badLine = { ...atomicLine(1, "[اختبار ذري فاشل]"), item: "missingitem000" };
+  const badBatch = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      lines: [atomicLine(1, "[اختبار ذري فاشل]"), badLine],
+    }),
+  });
+  assert.equal(badBatch.status, 400);
+
+  const leftover = await (
+    await fetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار ذري فاشل'")}`)
+  ).json();
+  assert.equal(leftover.items.length, 0, "Rolled-back batch must not leave any records");
+
+  const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
+  assert.equal(Number(stockAfterBadBatchRow.current_stock), stockBeforeBadBatch);
 });

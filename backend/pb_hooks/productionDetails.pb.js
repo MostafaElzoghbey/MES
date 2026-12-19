@@ -16,6 +16,29 @@ onRecordValidate((e) => {
       .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
   const round6 = (val) => Math.round(Number(val) * 1e6) / 1e6;
 
+  // Per-request record cache: a recipe with many lines referencing the same
+  // item/account/unit/set is fetched once instead of once per line.
+  const recordCache = new Map();
+  const findCachedRecord = (collection, id) => {
+    const key = `${collection}::${id}`;
+    if (recordCache.has(key)) return recordCache.get(key);
+    const rec = $app.findRecordById(collection, id);
+    recordCache.set(key, rec);
+    return rec;
+  };
+  const opTypesCache = { loaded: false, records: [] };
+  const loadAllOperationTypes = () => {
+    if (opTypesCache.loaded) return opTypesCache.records;
+    opTypesCache.loaded = true;
+    try {
+      const opCol = $app.findCollectionByNameOrId("operationTypes");
+      opTypesCache.records = opCol ? $app.findAllRecords(opCol) : [];
+    } catch (_) {
+      opTypesCache.records = [];
+    }
+    return opTypesCache.records;
+  };
+
   const parsePositiveNumber = (raw, label) => {
     if (raw === null || raw === undefined || String(raw).trim() === "") {
       throw new BadRequestError(`${label} مطلوب ولا يمكن أن يكون فارغاً.`);
@@ -25,7 +48,11 @@ onRecordValidate((e) => {
     if (!cleaned || !Number.isFinite(num) || num <= 0) {
       throw new BadRequestError(`${label} يجب أن يكون رقماً موجباً أكبر من الصفر.`);
     }
-    return round6(num);
+    const rounded = round6(num);
+    if (!(rounded > 0)) {
+      throw new BadRequestError(`${label} صغير جداً بحيث يصبح صفراً بعد التقريب؛ أدخل قيمة أكبر.`);
+    }
+    return rounded;
   };
 
   const parseJsonArray = (fieldName) => {
@@ -103,27 +130,28 @@ onRecordValidate((e) => {
       return [];
     }
   };
-  const origAllLines = [
-    ...extractOrigPairs("input_items"),
-    ...extractOrigPairs("output_items"),
-    ...extractOrigPairs("packaging_items"),
-  ];
-  const origItemIds = new Set(origAllLines.map((l) => normalizeText(l && l.item)).filter(Boolean));
-  const origFromIds = new Set(origAllLines.map((l) => normalizeText(l && l.from_account)).filter(Boolean));
-  const origToIds = new Set(origAllLines.map((l) => normalizeText(l && l.to_account)).filter(Boolean));
-  const origLineKeys = new Set(
-    origAllLines
-      .map((l) =>
-        `${normalizeText(l && l.item)}::${normalizeText(l && l.unit)}::${normalizeText(l && l.from_account)}::${normalizeText(l && l.to_account)}`
-      )
-      .filter(Boolean)
-  );
+  // "Introduced/changed" checks are scoped per section: a line moved between
+  // sections is a new introduction in its destination section and must be
+  // re-checked against that section's operation rules and active flags.
+  const buildOrigSectionSets = (fieldName) => {
+    const lines = extractOrigPairs(fieldName);
+    return {
+      itemIds: new Set(lines.map((l) => normalizeText(l && l.item)).filter(Boolean)),
+      fromIds: new Set(lines.map((l) => normalizeText(l && l.from_account)).filter(Boolean)),
+      toIds: new Set(lines.map((l) => normalizeText(l && l.to_account)).filter(Boolean)),
+      lineKeys: new Set(
+        lines.map(
+          (l) =>
+            `${normalizeText(l && l.item)}::${normalizeText(l && l.unit)}::${normalizeText(l && l.from_account)}::${normalizeText(l && l.to_account)}`
+        )
+      ),
+    };
+  };
 
   const findOpRule = (preferredId, preferredName, fallbackTone) => {
     try {
-      const opCol = $app.findCollectionByNameOrId("operationTypes");
-      if (!opCol) return null;
-      const allOps = $app.findAllRecords(opCol);
+      const allOps = loadAllOperationTypes();
+      if (!allOps.length) return null;
       let matched = null;
       const cleanId = normalizeText(preferredId);
       if (cleanId) {
@@ -187,9 +215,10 @@ onRecordValidate((e) => {
 
   const allowedOutputTypes = ["منتج أساسي", "منتج فرعي"];
 
+  const relationFactorCache = new Map();
   const validateLinesSection = (
     rawLines,
-    { sectionLabel, requiredMin, opRule, isOutput = false, isPackaging = false, outputTargets = [] }
+    { sectionLabel, requiredMin, opRule, origSets, isOutput = false, isPackaging = false, outputTargets = [] }
   ) => {
     if (!Array.isArray(rawLines)) {
       throw new BadRequestError(`قائمة ${sectionLabel} غير صالحة.`);
@@ -222,38 +251,45 @@ onRecordValidate((e) => {
 
       let itemRec = null;
       try {
-        itemRec = $app.findRecordById("items", itemId);
+        itemRec = findCachedRecord("items", itemId);
       } catch (_) {
         throw new BadRequestError(`الصنف المحدد في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
       }
 
       try {
-        $app.findRecordById("units", unitId);
+        findCachedRecord("units", unitId);
       } catch (_) {
         throw new BadRequestError(`الوحدة المحددة في البند رقم ${lineNum} (${sectionLabel}) غير موجودة.`);
       }
 
-      const matchedRel = $app.findRecordsByFilter(
-        "itemUnitsRelations",
-        "item = {:item} && unit = {:unit}",
-        "",
-        2,
-        0,
-        { item: itemId, unit: unitId }
-      );
-      if (!matchedRel || matchedRel.length === 0) {
+      const relCacheKey = `${itemId}::${unitId}`;
+      if (!relationFactorCache.has(relCacheKey)) {
+        const matchedRel = $app.findRecordsByFilter(
+          "itemUnitsRelations",
+          "item = {:item} && unit = {:unit}",
+          "",
+          2,
+          0,
+          { item: itemId, unit: unitId }
+        );
+        relationFactorCache.set(
+          relCacheKey,
+          matchedRel && matchedRel.length > 0 ? Number(matchedRel[0].get("conversion_factor")) : null
+        );
+      }
+      const factor = relationFactorCache.get(relCacheKey);
+      if (factor === null || factor === undefined) {
         throw new BadRequestError(
           `الوحدة المختارة للصنف "${normalizeText(itemRec.getString("name"))}" في ${sectionLabel} غير مرتبطة به في جدول علاقة الأصناف بالوحدات.`
         );
       }
-      const factor = Number(matchedRel[0].get("conversion_factor"));
       if (!Number.isFinite(factor) || factor <= 0) {
         throw new BadRequestError(
           `معامل التحويل للصنف "${normalizeText(itemRec.getString("name"))}" غير صالح.`
         );
       }
 
-      const itemIntroduced = record.isNew() || !origItemIds.has(itemId);
+      const itemIntroduced = record.isNew() || !origSets.itemIds.has(itemId);
       if (itemIntroduced) {
         const itemCol = itemRec.collection();
         if (itemCol && itemCol.fields.getByName("is_active") && !itemRec.getBool("is_active")) {
@@ -264,7 +300,7 @@ onRecordValidate((e) => {
         const itemSetId = normalizeText(itemRec.getString("item_set"));
         if (itemSetId) {
           try {
-            const setRec = $app.findRecordById("itemsSets", itemSetId);
+            const setRec = findCachedRecord("itemsSets", itemSetId);
             const setCol = setRec.collection();
             if (setCol && setCol.fields.getByName("is_active") && !setRec.getBool("is_active")) {
               throw new BadRequestError(
@@ -339,17 +375,17 @@ onRecordValidate((e) => {
       let fromAcc = null;
       let toAcc = null;
       try {
-        fromAcc = $app.findRecordById("accounts", fromAccountId);
+        fromAcc = findCachedRecord("accounts", fromAccountId);
       } catch (_) {
         throw new BadRequestError(`حساب المصدر ("من مخزن") في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
       }
       try {
-        toAcc = $app.findRecordById("accounts", toAccountId);
+        toAcc = findCachedRecord("accounts", toAccountId);
       } catch (_) {
         throw new BadRequestError(`حساب الوجهة ("إلى مخزن") في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
       }
 
-      if (record.isNew() || !origFromIds.has(fromAccountId)) {
+      if (record.isNew() || !origSets.fromIds.has(fromAccountId)) {
         const col = fromAcc.collection();
         if (col && col.fields.getByName("is_active") && !fromAcc.getBool("is_active")) {
           throw new BadRequestError(
@@ -357,7 +393,7 @@ onRecordValidate((e) => {
           );
         }
       }
-      if (record.isNew() || !origToIds.has(toAccountId)) {
+      if (record.isNew() || !origSets.toIds.has(toAccountId)) {
         const col = toAcc.collection();
         if (col && col.fields.getByName("is_active") && !toAcc.getBool("is_active")) {
           throw new BadRequestError(
@@ -367,16 +403,30 @@ onRecordValidate((e) => {
       }
 
       const lineKey = `${itemId}::${unitId}::${fromAccountId}::${toAccountId}`;
-      const lineChanged = record.isNew() || !origLineKeys.has(lineKey);
-      if (lineChanged && opRule) {
+      const lineChanged = record.isNew() || !origSets.lineKeys.has(lineKey);
+      // Fail closed for introduced/changed lines: a missing operation rule
+      // or an unconfigured rule (empty allowed sets on either side) must not
+      // silently accept any account — mirroring dailyTransactions. Lines
+      // kept exactly as stored are grandfathered.
+      if (lineChanged) {
+        if (!opRule) {
+          throw new BadRequestError(
+            `نوع عملية قسم ${sectionLabel} غير مهيأ أو غير موجود؛ أكمل إعداد أنواع العمليات أولاً.`
+          );
+        }
+        if (opRule.fromSets.length === 0 || opRule.toSets.length === 0) {
+          throw new BadRequestError(
+            `نوع العملية "${opRule.name}" غير مهيأ بعد: لم تُحدَّد فئات الحسابات المسموحة لجميع الجهات؛ أكمل إعداد النوع أولاً.`
+          );
+        }
         const fromSetId = normalizeText(fromAcc.getString("account_set"));
         const toSetId = normalizeText(toAcc.getString("account_set"));
-        if (opRule.fromSets.length > 0 && opRule.fromSets.indexOf(fromSetId) === -1) {
+        if (opRule.fromSets.indexOf(fromSetId) === -1) {
           throw new BadRequestError(
             `حساب المصدر "${normalizeText(fromAcc.getString("name"))}" في ${sectionLabel} غير مسموح به لعملية "${opRule.name}".`
           );
         }
-        if (opRule.toSets.length > 0 && opRule.toSets.indexOf(toSetId) === -1) {
+        if (opRule.toSets.indexOf(toSetId) === -1) {
           throw new BadRequestError(
             `حساب الوجهة "${normalizeText(toAcc.getString("name"))}" في ${sectionLabel} غير مسموح به لعملية "${opRule.name}".`
           );
@@ -417,17 +467,20 @@ onRecordValidate((e) => {
     sectionLabel: "الأصناف المدخلة",
     requiredMin: 1,
     opRule: issueRule,
+    origSets: buildOrigSectionSets("input_items"),
   });
   const normalizedOutputs = validateLinesSection(parseJsonArray("output_items"), {
     sectionLabel: "الأصناف المخرجة",
     requiredMin: 1,
     opRule: productionRule,
+    origSets: buildOrigSectionSets("output_items"),
     isOutput: true,
   });
   const normalizedPackaging = validateLinesSection(parseJsonArray("packaging_items"), {
     sectionLabel: "التعبئة والتغليف",
     requiredMin: 0,
     opRule: pkgRule || issueRule,
+    origSets: buildOrigSectionSets("packaging_items"),
     isPackaging: true,
     outputTargets: normalizedOutputs,
   });

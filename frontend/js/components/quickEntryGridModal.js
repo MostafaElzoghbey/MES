@@ -359,7 +359,12 @@ export function openQuickEntryGridModal({
     const isSingleCell = matrix.length === 1 && matrix[0].length === 1;
     // Single-cell paste into text/number inputs: let native paste happen normally;
     // for select/boolean cells or multi-cell pastes, resolve & apply via matrix helper.
-    if (isSingleCell && startField?.type !== "enum" && startField?.type !== "boolean") {
+    if (
+      isSingleCell
+      && startField?.type !== "enum"
+      && startField?.type !== "boolean"
+      && startField?.type !== "lines"
+    ) {
       return false;
     }
 
@@ -498,29 +503,10 @@ export function openQuickEntryGridModal({
     document.addEventListener("pointerdown", onOutsidePointerDown, true);
     document.addEventListener("keydown", onKeyDown, true);
 
+    // Register the popover (and its cleanup) BEFORE invoking the editor, so
+    // an editor that throws cannot leak the popover element and listeners
+    // with no handle to close them.
     let editorCleanup = null;
-    if (typeof field.renderPopoverContent === "function") {
-      editorCleanup = field.renderPopoverContent({
-        container: contentEl,
-        value: Array.isArray(rowData[field.key]) ? rowData[field.key] : [],
-        rowData,
-        rowIdx,
-        allRows: rows,
-        reposition: positionPopover,
-        onUpdate: (nextLines) => {
-          rowData[field.key] = Array.isArray(nextLines) ? nextLines : [];
-          triggerEl.__syncSummary?.();
-          if (typeof onFieldChange === "function") {
-            onFieldChange(rowData, field.key, rows, rowIdx);
-            syncRowCellsInDom(rowIdx, colIdx);
-          }
-          runValidationAndSyncSummary();
-          positionPopover();
-        },
-        close: () => closeActiveLinesPopover({ restoreFocus: true }),
-      });
-    }
-
     activeLinesPopover = {
       popover: popoverEl,
       triggerEl,
@@ -538,6 +524,33 @@ export function openQuickEntryGridModal({
         document.removeEventListener("keydown", onKeyDown, true);
       },
     };
+
+    if (typeof field.renderPopoverContent === "function") {
+      try {
+        editorCleanup = field.renderPopoverContent({
+        container: contentEl,
+        value: Array.isArray(rowData[field.key]) ? rowData[field.key] : [],
+        rowData,
+        rowIdx,
+        allRows: rows,
+        reposition: positionPopover,
+        onUpdate: (nextLines) => {
+          rowData[field.key] = Array.isArray(nextLines) ? nextLines : [];
+          triggerEl.__syncSummary?.();
+          if (typeof onFieldChange === "function") {
+            onFieldChange(rowData, field.key, rows, rowIdx);
+            syncRowCellsInDom(rowIdx, colIdx);
+          }
+          runValidationAndSyncSummary();
+          positionPopover();
+        },
+        close: () => closeActiveLinesPopover({ restoreFocus: true }),
+        });
+      } catch (err) {
+        closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
+        showToast(err?.message || "تعذر فتح محرر الأسطر.", "error");
+      }
+    }
   }
 
   function syncRowCellsInDom(rowIdx, changedColIdx = -1) {

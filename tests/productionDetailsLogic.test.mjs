@@ -236,3 +236,91 @@ test("validateProductionDetailPayload enforces outputs type, linked packaging ta
   assert.equal(parsedPkgExcel[0].target_output_item, "itm_cheese");
   assert.equal(parsedPkgExcel[0].target_output_unit, "unit_kg");
 });
+
+test("buildProductionDetailBody throws on invalid payloads instead of silently zeroing quantities", () => {
+  assert.throws(
+    () =>
+      buildProductionDetailBody(
+        {
+          name: "وصفة فاسدة",
+          input_items: [
+            { item: "itm_milk", unit: "unit_kg", default_quantity: "abc", from_account: "acc_main", to_account: "acc_line_wh" },
+          ],
+          output_items: [
+            { item: "itm_cheese", unit: "unit_kg", default_quantity: -3, from_account: "acc_op", to_account: "acc_fg" },
+          ],
+        },
+        CTX
+      ),
+    (err) => {
+      assert.ok(Array.isArray(err.validationErrors) && err.validationErrors.length > 0);
+      assert.ok(err.fieldErrors);
+      return true;
+    }
+  );
+});
+
+test("allowed accounts fail closed when operation types are missing or unconfigured", () => {
+  const noOps = getAllowedAccountsForRecipeRole(ACCOUNTS, SETS, [], "input");
+  assert.equal(noOps.fromAccounts.length, 0);
+  assert.equal(noOps.toAccounts.length, 0);
+
+  // Stored accounts of the record being edited stay selectable.
+  const withKeep = getAllowedAccountsForRecipeRole(ACCOUNTS, SETS, [], "input", {
+    includeFromIds: ["acc_main"],
+    includeToIds: ["acc_line_wh"],
+  });
+  assert.deepEqual(withKeep.fromAccounts.map((a) => a.id), ["acc_main"]);
+  assert.deepEqual(withKeep.toAccounts.map((a) => a.id), ["acc_line_wh"]);
+
+  // A type whose allowed sets are empty offers nothing (only kept ids).
+  const unconfigured = getAllowedAccountsForRecipeRole(
+    ACCOUNTS,
+    SETS,
+    [{ id: "op_x", name: "صرف خامات للإنتاج", tone: "issue", allowed_from_sets: [], allowed_to_sets: [], is_active: true }],
+    "input"
+  );
+  assert.equal(unconfigured.fromAccounts.length, 0);
+  assert.equal(unconfigured.toAccounts.length, 0);
+});
+
+test("validateProductionDetailPayload rejects a newly selected disabled operation type", () => {
+  const ctxWithDisabledIssue = {
+    ...CTX,
+    operationTypes: OPERATION_TYPES.map((op) =>
+      op.id === "op_issue" ? { ...op, is_active: false } : op
+    ),
+  };
+  const res = validateProductionDetailPayload(
+    {
+      name: "وصفة بنوع معطل",
+      input_operation_type: "op_issue",
+      input_items: [{ item: "itm_milk", unit: "unit_kg", default_quantity: 10, from_account: "acc_main", to_account: "acc_line_wh" }],
+      output_items: [{ item: "itm_cheese", unit: "unit_kg", default_quantity: 2, from_account: "acc_op", to_account: "acc_fg" }],
+    },
+    ctxWithDisabledIssue
+  );
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.some((m) => /معطّل/.test(m)), res.errors.join(" | "));
+});
+
+test("parseRecipeLinesFromExcel does not silently pick between duplicate names", () => {
+  const dupCtx = {
+    items: [
+      { id: "itm_a", name: "سكر" },
+      { id: "itm_b", name: "سكر" },
+    ],
+    units: [{ id: "unit_kg", name: "كيلو" }],
+    accounts: ACCOUNTS,
+  };
+  const parsed = parseRecipeLinesFromExcel(
+    "سكر | كيلو | 3 | مخزن الخامات الرئيسي -> مخزن التشغيل",
+    "input",
+    dupCtx
+  );
+  assert.equal(parsed.length, 1);
+  // Ambiguous name stays unresolved (raw text) so validation rejects it
+  // instead of silently binding to an arbitrary duplicate record.
+  assert.notEqual(parsed[0].item, "itm_a");
+  assert.notEqual(parsed[0].item, "itm_b");
+});

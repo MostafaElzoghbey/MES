@@ -21,6 +21,9 @@ const FIELD_LABELS_AR = {
   input_items: "الأصناف المدخلة",
   output_items: "الأصناف المخرجة",
   packaging_items: "التعبئة والتغليف",
+  input_operation_type: "نوع عملية المدخلات",
+  output_operation_type: "نوع عملية المخرجات",
+  packaging_operation_type: "نوع عملية التعبئة",
   is_active: "الحالة",
   notes: "الملاحظات",
 };
@@ -183,6 +186,18 @@ export class PocketBaseClient {
     return this.request(`/api/collections/${encodeURIComponent(collection)}/records`, {
       method: "POST",
       body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Post a whole production batch atomically via the server endpoint
+   * (all lines commit or all roll back). Throws ApiError; a 404 means the
+   * running backend predates the endpoint and callers may fall back.
+   */
+  async createProductionBatch(lines) {
+    return this.request("/api/production-batches", {
+      method: "POST",
+      body: JSON.stringify({ lines }),
     });
   }
 
