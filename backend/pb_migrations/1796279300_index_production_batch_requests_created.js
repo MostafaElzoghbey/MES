@@ -19,18 +19,8 @@ migrate((app) => {
     col.addIndex("idx_pbr_created", false, "created", "");
     app.save(col);
   }
-}, (app) => {
-  let col = null;
-  try {
-    col = app.findCollectionByNameOrId("productionBatchRequests");
-  } catch (_) {
-    return;
-  }
-  if (!col) return;
-
-  const before = (col.indexes || []).length;
-  col.indexes = (col.indexes || []).filter((idx) => String(idx).indexOf("idx_pbr_created") === -1);
-  if (col.indexes.length !== before) {
-    app.save(col);
-  }
+}, () => {
+  // No-op: fresh installs create `idx_pbr_created` in `1796279200`, so
+  // rolling back this idempotent repair migration must not drop an index
+  // that belongs to the earlier migration.
 });
