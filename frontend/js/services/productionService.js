@@ -694,41 +694,35 @@ export async function postProductionBatch({
     ? createRecordFn
     : (body) => dailyTransactionsService.create(body, itemUnitsRelations);
 
-  // Group lines that share identical header fields so each group shares one OP-YYYYMMDD-NNN
-  const headerGroups = new Map();
-  for (const entry of validation.payloadLines) {
-    const b = entry.body;
-    const headerKey = [
-      b.transaction_date,
-      b.transaction_type,
-      b.from_account,
-      b.to_account,
-    ].join("::");
-    if (!headerGroups.has(headerKey)) {
-      headerGroups.set(headerKey, []);
-    }
-    headerGroups.get(headerKey).push(b);
-  }
-
+  // Preserve original line order (inputs -> outputs -> packaging) so later
+  // lines can draw from stock credited by earlier lines, while assigning one
+  // shared OP-YYYYMMDD-NNN per unique header tuple.
+  const txNumberByHeader = new Map();
   const createdRecords = [];
   const transactionNumbers = [];
   let attemptedCount = 0;
 
   try {
-    for (const groupLines of headerGroups.values()) {
-      let groupTxNumber = "AUTO";
-      for (let i = 0; i < groupLines.length; i += 1) {
-        const payload = {
-          ...groupLines[i],
-          transaction_number: groupTxNumber,
-        };
-        attemptedCount += 1;
-        const created = await createFn(payload);
-        createdRecords.push(created);
-        if (i === 0 && created?.transaction_number) {
-          groupTxNumber = created.transaction_number;
-          transactionNumbers.push(groupTxNumber);
-        }
+    for (const entry of validation.payloadLines) {
+      const b = entry.body;
+      const headerKey = [
+        b.transaction_date,
+        b.transaction_type,
+        b.from_account,
+        b.to_account,
+      ].join("::");
+      const existingTxNumber = txNumberByHeader.get(headerKey);
+      const isFirstForHeader = !existingTxNumber;
+      const payload = {
+        ...b,
+        transaction_number: isFirstForHeader ? "AUTO" : existingTxNumber,
+      };
+      attemptedCount += 1;
+      const created = await createFn(payload);
+      createdRecords.push(created);
+      if (isFirstForHeader && created?.transaction_number) {
+        txNumberByHeader.set(headerKey, created.transaction_number);
+        transactionNumbers.push(created.transaction_number);
       }
     }
   } catch (err) {
@@ -750,7 +744,7 @@ export async function postProductionBatch({
   return {
     createdRecords,
     transactionNumbers,
-    groupCount: headerGroups.size,
+    groupCount: txNumberByHeader.size,
     summary: validation.summary,
     warnings: validation.warnings,
   };

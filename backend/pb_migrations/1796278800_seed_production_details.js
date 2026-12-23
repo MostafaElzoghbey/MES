@@ -166,23 +166,63 @@ migrate((app) => {
     return;
   }
 
+  const isNotFoundErr = (err) => {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    return (
+      msg.includes("no rows")
+      || msg.includes("not found")
+      || msg.includes("wasn't found")
+      || msg.includes("doesn't exist")
+    );
+  };
+
+  let firstDeleteError = null;
   for (const row of rows) {
     const id = String(row.record_id || "").trim();
     if (!id) continue;
+
+    let rec = null;
     try {
-      const rec = app.findRecordById("productionDetails", id);
-      if (rec) app.delete(rec);
-    } catch (_) {
-      // already gone
+      rec = app.findRecordById("productionDetails", id);
+    } catch (err) {
+      if (!isNotFoundErr(err)) {
+        if (!firstDeleteError) firstDeleteError = err;
+        continue;
+      }
+      rec = null;
     }
+
+    if (rec) {
+      try {
+        app.delete(rec);
+      } catch (err) {
+        // Keep this record ID in `_mes_seed_registry` so a retry can still clean it up.
+        if (!firstDeleteError) firstDeleteError = err;
+        continue;
+      }
+    }
+
+    app.db()
+      .newQuery(
+        "DELETE FROM _mes_seed_registry WHERE migration = {:migration} AND collection = {:collection} AND record_id = {:recordId}"
+      )
+      .bind({
+        migration: MIGRATION_KEY,
+        collection: "productionDetails",
+        recordId: id,
+      })
+      .execute();
   }
 
-  try {
-    app.db()
-      .newQuery("DELETE FROM _mes_seed_registry WHERE migration = {:migration}")
-      .bind({ migration: MIGRATION_KEY })
-      .execute();
-  } catch (_) {
-    // ignore cleanup errors
+  if (firstDeleteError) {
+    throw firstDeleteError;
+  }
+
+  const remaining = new DynamicModel({ cnt: 0 });
+  app.db()
+    .newQuery("SELECT COUNT(*) AS cnt FROM _mes_seed_registry")
+    .one(remaining);
+  if (Number(remaining.cnt) === 0) {
+    app.db().newQuery("DROP TABLE IF EXISTS _mes_seed_registry").execute();
   }
 });

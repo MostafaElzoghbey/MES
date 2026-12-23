@@ -313,12 +313,16 @@ test("validateProductionBatchLines warns (not blocks) on low current stock & pos
   });
 
   assert.equal(result.createdRecords.length, 4);
-  // input + packaging share header -> share OP-20261216-001
+  // Original order preserved (input -> output -> output -> packaging), while
+  // input + packaging still share OP-20261216-001 across the outputs between them.
+  assert.equal(createdPayloads[0].item, "itm_milk");
+  assert.equal(createdPayloads[1].item, "itm_cheese");
+  assert.equal(createdPayloads[2].item, "itm_whey");
+  assert.equal(createdPayloads[3].item, "itm_bag");
   assert.equal(createdPayloads[0].transaction_number, "OP-20261216-001");
-  assert.equal(createdPayloads[1].transaction_number, "OP-20261216-001");
-  // both outputs share header -> share OP-20261216-002
+  assert.equal(createdPayloads[1].transaction_number, "OP-20261216-002");
   assert.equal(createdPayloads[2].transaction_number, "OP-20261216-002");
-  assert.equal(createdPayloads[3].transaction_number, "OP-20261216-002");
+  assert.equal(createdPayloads[3].transaction_number, "OP-20261216-001");
   // zero prices across every posted row
   assert.ok(createdPayloads.every((p) => p.price_list === "يدوي" && p.unit_price === 0));
 });

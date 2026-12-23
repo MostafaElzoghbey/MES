@@ -140,45 +140,45 @@ routerAdd("POST", "/api/production-batches", (e) => {
       const col = txApp.findCollectionByNameOrId("dailyTransactions");
       if (!col) throw new BadRequestError("جدول الحركات اليومية غير موجود.");
 
-      const groups = new Map();
+      // Preserve original request order (e.g. inputs -> outputs -> packaging)
+      // so later lines can consume stock credited by earlier lines, while
+      // still assigning one shared OP number per unique header tuple.
+      const txNumberByHeader = new Map();
+      const recordIds = [];
       for (const line of lines) {
-        const key = [
+        const headerKey = [
           text(line.transaction_date),
           text(line.transaction_type),
           text(line.from_account),
           text(line.to_account),
         ].join("::");
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(line);
-      }
+        const existingTxNumber = txNumberByHeader.get(headerKey);
+        const isFirstForHeader = !existingTxNumber;
 
-      const recordIds = [];
-      for (const groupLines of groups.values()) {
-        let groupTxNumber = "AUTO";
-        for (let i = 0; i < groupLines.length; i++) {
-          const line = groupLines[i];
-          const rec = new Record(col);
-          rec.set("transaction_date", text(line.transaction_date));
-          rec.set("transaction_number", i === 0 ? "AUTO" : groupTxNumber);
-          rec.set("transaction_type", text(line.transaction_type));
-          rec.set("from_account", text(line.from_account));
-          rec.set("to_account", text(line.to_account));
-          rec.set("item", text(line.item));
-          rec.set("unit", text(line.unit));
-          rec.set("quantity", line.quantity);
-          rec.set("price_list", text(line.price_list) || "يدوي");
-          rec.set("unit_price", line.unit_price === undefined ? 0 : line.unit_price);
-          rec.set("status", text(line.status) || "معتمد");
-          rec.set("notes", text(line.notes));
-          txApp.save(rec);
+        const rec = new Record(col);
+        rec.set("transaction_date", text(line.transaction_date));
+        rec.set("transaction_number", isFirstForHeader ? "AUTO" : existingTxNumber);
+        rec.set("transaction_type", text(line.transaction_type));
+        rec.set("from_account", text(line.from_account));
+        rec.set("to_account", text(line.to_account));
+        rec.set("item", text(line.item));
+        rec.set("unit", text(line.unit));
+        rec.set("quantity", line.quantity);
+        rec.set("price_list", text(line.price_list) || "يدوي");
+        rec.set("unit_price", line.unit_price === undefined ? 0 : line.unit_price);
+        rec.set("status", text(line.status) || "معتمد");
+        rec.set("notes", text(line.notes));
+        txApp.save(rec);
 
-          if (i === 0) {
-            groupTxNumber = text(rec.getString("transaction_number")) || "AUTO";
-            if (groupTxNumber !== "AUTO") transactionNumbers.push(groupTxNumber);
+        if (isFirstForHeader) {
+          const assigned = text(rec.getString("transaction_number"));
+          if (assigned && assigned !== "AUTO") {
+            txNumberByHeader.set(headerKey, assigned);
+            transactionNumbers.push(assigned);
           }
-          recordIds.push(rec.id);
-          created.push(rec.publicExport());
         }
+        recordIds.push(rec.id);
+        created.push(rec.publicExport());
       }
 
       if (idempotencyKey) {
@@ -186,12 +186,16 @@ routerAdd("POST", "/api/production-batches", (e) => {
         if (!reqCol) {
           throw new BadRequestError("جدول تتبع عدم التكرار (productionBatchRequests) غير موجود.");
         }
+        const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
+        const snapshotBytes = JSON.stringify(created).length;
         const reqRec = new Record(reqCol);
         reqRec.set("idempotency_key", idempotencyKey);
         reqRec.set("payload_hash", payloadHash);
         reqRec.set("transaction_numbers", transactionNumbers);
         reqRec.set("record_ids", recordIds);
-        reqRec.set("response_snapshot", created);
+        // Only store the inline snapshot when it fits the column cap;
+        // oversized batches still commit idempotently and replay via record_ids.
+        reqRec.set("response_snapshot", snapshotBytes <= MAX_SNAPSHOT_BYTES ? created : []);
         reqRec.set("group_count", transactionNumbers.length);
         txApp.save(reqRec);
       }

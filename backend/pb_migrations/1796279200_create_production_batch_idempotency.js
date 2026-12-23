@@ -50,19 +50,19 @@ migrate((app) => {
         name: "transaction_numbers",
         type: "json",
         required: false,
-        maxSize: 200000,
+        maxSize: 1000000,
       },
       {
         name: "record_ids",
         type: "json",
         required: false,
-        maxSize: 500000,
+        maxSize: 2000000,
       },
       {
         name: "response_snapshot",
         type: "json",
         required: false,
-        maxSize: 2000000,
+        maxSize: 10485760,
       },
       {
         name: "group_count",

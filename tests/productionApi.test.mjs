@@ -307,6 +307,110 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.equal(fixedJson.replayed, false);
   assert.equal(fixedJson.createdRecords.length, 1);
 
+  // 5e. Request ordering: input and packaging share the same header
+  // (صرف خامات للإنتاج, fgWh -> lineWh), with an output line between them
+  // that supplies the stock packaging consumes. Grouping all lines of the
+  // first header together would move packaging ahead of output and fail!
+  const fgWh = accountsJson.items.find((a) => a.name === "مخزن المنتج التام - ثلاجة التبريد");
+  const lineWh = accountsJson.items.find((a) => a.name === "مخزن تشغيل خط الجبن الأبيض");
+  const opAcc = accountsJson.items.find((a) => a.name === "حساب تشغيل خط الجبن الأبيض");
+  const newItemRes = await fetch(ITEMS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "صنف اختبار ترتيب الدفعة", is_active: true }),
+  });
+  assert.equal(newItemRes.status, 200);
+  const newItem = await newItemRes.json();
+  const unitRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=5`).then((r) => r.json());
+  const firstUnit = unitRes.items[0];
+  const relRes = await fetch(REL_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: newItem.id,
+      unit: firstUnit.id,
+      is_base: false,
+      conversion_factor: 1,
+    }),
+  });
+  assert.equal(relRes.status, 200);
+
+  const orderedInput = {
+    transaction_date: todayIso,
+    transaction_number: "AUTO",
+    transaction_type: "صرف خامات للإنتاج",
+    from_account: inputLine.from_account,
+    to_account: lineWh.id,
+    item: inputLine.item,
+    unit: inputLine.unit,
+    quantity: 1,
+    price_list: "يدوي",
+    unit_price: 0,
+    status: "معتمد",
+    notes: "[اختبار ترتيب: مدخل]",
+  };
+  const orderedOutput = {
+    transaction_date: todayIso,
+    transaction_number: "AUTO",
+    transaction_type: "إنتاج",
+    from_account: opAcc.id,
+    to_account: fgWh.id,
+    item: newItem.id,
+    unit: firstUnit.id,
+    quantity: 5,
+    price_list: "يدوي",
+    unit_price: 0,
+    status: "معتمد",
+    notes: "[اختبار ترتيب: مخرج]",
+  };
+  const orderedPkg = {
+    transaction_date: todayIso,
+    transaction_number: "AUTO",
+    transaction_type: "صرف خامات للإنتاج",
+    from_account: fgWh.id,
+    to_account: lineWh.id,
+    item: newItem.id,
+    unit: firstUnit.id,
+    quantity: 5,
+    price_list: "يدوي",
+    unit_price: 0,
+    status: "معتمد",
+    notes: "[اختبار ترتيب: تعبئة]",
+  };
+  const seedInputStockRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...orderedOutput,
+      item: newItem.id,
+      quantity: 1,
+      notes: "[اختبار ترتيب: رصيد أولي]",
+    }),
+  });
+  assert.equal(seedInputStockRes.status, 200);
+  const sharedInput = {
+    ...orderedInput,
+    from_account: fgWh.id,
+    item: newItem.id,
+    unit: firstUnit.id,
+    quantity: 1,
+  };
+  // fgWh starts with 1 newItem.
+  // Line 1 (input, header fgWh->lineWh) consumes 1 -> fgWh = 0.
+  // Line 2 (output, header opAcc->fgWh) credits 5 -> fgWh = 5.
+  // Line 3 (packaging, header fgWh->lineWh) consumes 5 -> fgWh = 0.
+  // If header grouping moved Line 3 ahead of Line 2, fgWh would go -5 and fail!
+  const orderedRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lines: [sharedInput, orderedOutput, orderedPkg] }),
+  });
+  assert.equal(orderedRes.status, 200, await orderedRes.clone().text().catch(() => ""));
+  const orderedJson = await orderedRes.json();
+  assert.equal(orderedJson.createdRecords.length, 3);
+  assert.equal(orderedJson.createdRecords[0].transaction_number, orderedJson.createdRecords[2].transaction_number);
+  assert.notEqual(orderedJson.createdRecords[0].transaction_number, orderedJson.createdRecords[1].transaction_number);
+
   const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(stockAfterBadBatchRow.current_stock), stockAfterFirstIdemp - 1);
 });

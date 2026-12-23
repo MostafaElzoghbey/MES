@@ -952,13 +952,14 @@ export function createProductionPage(container) {
         4500
       );
 
-      if (batch.draftGeneration === submittedGeneration) {
+      const draftWasEditedDuringSubmit = batch.draftGeneration !== submittedGeneration;
+      if (!draftWasEditedDuringSubmit) {
         batch.notes = "";
         loadRecipeIntoBatch(recipe.id, { multiplier: "1" });
       }
       state.submitting = false;
       state.activeTab = "ledger";
-      await loadData();
+      await loadData({ preserveDraft: draftWasEditedDuringSubmit });
       window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
       const sameDraft = batch.draftGeneration === submittedGeneration;
@@ -1424,7 +1425,7 @@ export function createProductionPage(container) {
     ]);
   }
 
-  async function loadData() {
+  async function loadData({ preserveDraft = false } = {}) {
     state.loading = true;
     state.error = null;
     render();
@@ -1481,7 +1482,7 @@ export function createProductionPage(container) {
         }
       }
 
-      if (batch.recipeId && !batch.partiallyPosted && !batch.unresolvedSubmission) {
+      if (batch.recipeId && !preserveDraft && !batch.partiallyPosted && !batch.unresolvedSubmission) {
         const currentRecipe = state.recipes.find((r) => r.id === batch.recipeId && r.is_active !== false);
         if (!currentRecipe) {
           loadRecipeIntoBatch("");
