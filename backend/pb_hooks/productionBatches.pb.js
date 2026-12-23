@@ -225,3 +225,14 @@ routerAdd("POST", "/api/production-batches", (e) => {
     replayed: false,
   });
 });
+
+onBootstrap((e) => {
+  e.next();
+  const { runProductionBatchRetention } = require(`${__hooks}/productionBatchRetention.js`);
+  runProductionBatchRetention($app);
+});
+
+cronAdd("mes_prune_production_batch_requests", "0 3 * * *", () => {
+  const { runProductionBatchRetention } = require(`${__hooks}/productionBatchRetention.js`);
+  runProductionBatchRetention($app);
+});

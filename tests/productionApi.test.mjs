@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
 import { pbClient } from "../frontend/js/api/pbClient.js";
 import { buildProductionDraftFromRecipe, postProductionBatch } from "../frontend/js/services/productionService.js";
@@ -413,4 +414,72 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(stockAfterBadBatchRow.current_stock), stockAfterFirstIdemp - 1);
+
+  // 6. Retention cleanup on bootstrap: snapshots >7d are compacted to [],
+  // receipts >30d are deleted completely, and fresh receipts stay intact.
+  const pbStop = new Promise((resolve) => pb.once("exit", resolve));
+  pb.kill("SIGTERM");
+  await pbStop;
+
+  const dbPath = path.join(TEST_DATA_DIR, "data.db");
+  const db = new DatabaseSync(dbPath);
+  const pbUtc = (daysAgo) =>
+    new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString().replace("T", " ");
+  try {
+    db.prepare(
+      "UPDATE productionBatchRequests SET created = ? WHERE idempotency_key = ?"
+    ).run(pbUtc(10), idempKey);
+    db.prepare(
+      "UPDATE productionBatchRequests SET created = ? WHERE idempotency_key = ?"
+    ).run(pbUtc(40), headerOnlyKey);
+  } finally {
+    db.close();
+  }
+
+  const pb2 = spawn(
+    pbBin,
+    [
+      "serve",
+      `--http=127.0.0.1:${TEST_PORT}`,
+      ...commonFlags,
+      `--publicDir=${path.join(ROOT, "frontend")}`,
+    ],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        DISPLAY: "",
+        WAYLAND_DISPLAY: "",
+        DBUS_SESSION_BUS_ADDRESS: "",
+        BROWSER: "true",
+      },
+    }
+  );
+  const readLog2 = attachLogTail(pb2);
+  t.after(() => {
+    pb2.kill("SIGTERM");
+  });
+  await waitForHealth(BASE_URL, 10000, readLog2);
+
+  const dbVerify = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const compactedRow = dbVerify
+      .prepare("SELECT response_snapshot FROM productionBatchRequests WHERE idempotency_key = ?")
+      .get(idempKey);
+    assert.ok(compactedRow, "10-day-old receipt should still exist for deduplication");
+    assert.equal(compactedRow.response_snapshot, "[]", "10-day-old snapshot should be compacted to []");
+
+    const expiredRow = dbVerify
+      .prepare("SELECT id FROM productionBatchRequests WHERE idempotency_key = ?")
+      .get(headerOnlyKey);
+    assert.equal(expiredRow, undefined, "40-day-old receipt should be pruned completely");
+
+    const freshRow = dbVerify
+      .prepare("SELECT response_snapshot FROM productionBatchRequests WHERE idempotency_key = ?")
+      .get(retryKey);
+    assert.ok(freshRow, "Fresh receipt should remain");
+    assert.notEqual(freshRow.response_snapshot, "[]", "Fresh receipt should keep its snapshot");
+  } finally {
+    dbVerify.close();
+  }
 });

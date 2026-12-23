@@ -30,6 +30,7 @@ migrate((app) => {
     deleteRule: null,
     indexes: [
       "CREATE UNIQUE INDEX idx_pbr_idempotency_key ON productionBatchRequests (idempotency_key)",
+      "CREATE INDEX idx_pbr_created ON productionBatchRequests (created)",
     ],
     fields: [
       {
