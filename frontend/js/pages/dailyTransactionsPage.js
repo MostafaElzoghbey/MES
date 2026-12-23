@@ -3061,7 +3061,7 @@ export function createDailyTransactionsPage(container) {
     onRetry: () => loadData(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const alertSlot = el("div");
   const presetsSlot = el("div");
   const tabsSlot = el("div");

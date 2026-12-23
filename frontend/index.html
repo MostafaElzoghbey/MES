@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="industrial-teal">
+<html lang="ar" dir="rtl" data-theme="industrial-teal" data-kpis-visible="false">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -23,6 +23,9 @@
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", allowed[saved]);
         }
+        if (localStorage.getItem("mes_kpis_visible") === "1") {
+          document.documentElement.setAttribute("data-kpis-visible", "true");
+        }
       } catch (_) {}
     })();
   </script>
@@ -32,7 +35,7 @@
   <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
   <link rel="stylesheet" href="./css/tokens.css?v=20261206_04" />
   <link rel="stylesheet" href="./css/base.css?v=20261206_03" />
-  <link rel="stylesheet" href="./css/layout.css?v=20261210_02" />
+  <link rel="stylesheet" href="./css/layout.css?v=20261224_01" />
   <link rel="stylesheet" href="./css/components.css?v=20261219_01" />
   <script type="importmap">
     {
@@ -57,6 +60,7 @@
         "/js/pages/productionLinesPage.js": "/js/pages/productionLinesPage.js?v=20261219_01",
         "/js/pages/productionPage.js": "/js/pages/productionPage.js?v=20261219_01",
         "/js/pages/unitsPage.js": "/js/pages/unitsPage.js?v=20261206_02",
+        "/js/services/kpiVisibilityService.js": "/js/services/kpiVisibilityService.js?v=20261224_01",
         "/js/services/themeService.js": "/js/services/themeService.js?v=20261206_04",
         "/js/services/accountsSetsService.js": "/js/services/accountsSetsService.js?v=20261206_01",
         "/js/services/itemsService.js": "/js/services/itemsService.js?v=20261207_01",
@@ -68,7 +72,7 @@
         "/js/utils/dom.js": "/js/utils/dom.js?v=20261205_11",
         "/js/utils/excelEngine.js": "/js/utils/excelEngine.js?v=20261205_11",
         "/js/utils/format.js": "/js/utils/format.js?v=20261219_01",
-        "/js/utils/icons.js": "/js/utils/icons.js?v=20261210_02",
+        "/js/utils/icons.js": "/js/utils/icons.js?v=20261224_01",
         "/js/utils/quickEntryEngine.js": "/js/utils/quickEntryEngine.js?v=20261219_01",
         "/js/utils/shortcuts.js": "/js/utils/shortcuts.js?v=20261210_02",
         "/js/utils/tableEngine.js": "/js/utils/tableEngine.js?v=20261205_11"
@@ -108,6 +112,23 @@
 
         <div class="topbar-actions">
           <button
+            id="kpi-toggle-btn"
+            type="button"
+            class="btn btn-secondary btn-compact-tool kpi-toggle-btn"
+            aria-label="إظهار مؤشرات الأداء"
+            aria-pressed="false"
+            data-tooltip="إظهار مؤشرات الأداء (KPIs)"
+            data-shortcut="M"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <path d="M3 3v18h18"></path>
+              <path d="M18 17V9"></path>
+              <path d="M13 17V5"></path>
+              <path d="M8 17v-3"></path>
+            </svg>
+            <span class="kpi-toggle-label">المؤشرات</span>
+          </button>
+          <button
             id="shortcuts-help-btn"
             type="button"
             class="btn btn-secondary btn-icon btn-compact-icon"
@@ -140,7 +161,7 @@
   <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="./vendor/exceljs.min.js?v=20261205_10"></script>
-  <script type="module" src="./js/app.js?v=20261219_01"></script>
+  <script type="module" src="./js/app.js?v=20261224_01"></script>
   <script>
     (function () {
       function showStartupError(title, detail) {

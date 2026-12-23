@@ -1329,7 +1329,7 @@ export function createReorderLevelsPage(container) {
     onRetry: () => loadData(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const alertSlot = el("div");
   const tableSlot = el("div");
   let slotsMounted = false;

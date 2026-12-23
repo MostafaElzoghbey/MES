@@ -17,6 +17,11 @@ import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { PENDING_PRODUCTION_RECIPE_KEY, createProductionPage } from "./pages/productionPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
+import {
+  applyKpisVisible,
+  getStoredKpisVisible,
+  toggleKpisVisible,
+} from "./services/kpiVisibilityService.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
 import { shortcutManager } from "./utils/shortcuts.js";
@@ -241,6 +246,38 @@ function initSidebarToggle() {
   return { closeSidebar, toggleSidebar };
 }
 
+function initKpiToggle() {
+  const getToggleBtn = () => document.getElementById("kpi-toggle-btn");
+
+  const syncKpiToggleUI = (visible) => {
+    const toggleBtn = getToggleBtn();
+    if (!toggleBtn) return;
+    toggleBtn.classList.toggle("is-active", visible);
+    toggleBtn.setAttribute("aria-pressed", String(visible));
+    const label = visible ? "إخفاء مؤشرات الأداء (KPIs)" : "إظهار مؤشرات الأداء (KPIs)";
+    toggleBtn.setAttribute("aria-label", label);
+    setTooltip(toggleBtn, label, "M");
+  };
+
+  const toggleKpis = () => {
+    const next = toggleKpisVisible({ persist: true });
+    syncKpiToggleUI(next);
+    return next;
+  };
+
+  const initialVisible = applyKpisVisible(getStoredKpisVisible(), { persist: false });
+  syncKpiToggleUI(initialVisible);
+
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.("#kpi-toggle-btn")) {
+      e.preventDefault();
+      toggleKpis();
+    }
+  });
+
+  return { toggleKpis };
+}
+
 async function resolveBackendHealth() {
   try {
     await pbClient.detectAndCheckHealth();
@@ -265,6 +302,7 @@ async function bootstrap() {
   const themeSlotEl = document.getElementById("theme-switcher-slot");
   const shortcutsBtn = document.getElementById("shortcuts-help-btn");
   const { closeSidebar, toggleSidebar } = initSidebarToggle();
+  const { toggleKpis } = initKpiToggle();
 
   let activeRoute = null;
   let activePage = null;
@@ -337,6 +375,15 @@ async function bootstrap() {
     category: "عام والتنقل",
     scope: "global",
     handler: () => toggleSidebar(),
+  });
+
+  shortcutManager.register("global.toggleKpis", {
+    keys: "M",
+    altKeys: ["Alt+M"],
+    label: "إظهار / إخفاء مؤشرات الأداء (KPIs)",
+    category: "عام والتنقل",
+    scope: "global",
+    handler: () => toggleKpis(),
   });
 
   shortcutManager.register("global.themeSwitcher", {

@@ -588,7 +588,7 @@ export function createAccountsSetsPage(container) {
     onRetry: () => loadAccountsSets(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

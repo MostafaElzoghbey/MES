@@ -975,7 +975,7 @@ export function createItemUnitsRelationsPage(container) {
     onRetry: () => loadRelations(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 
