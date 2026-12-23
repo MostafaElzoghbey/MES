@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
@@ -124,16 +124,6 @@ export function createOperationTypesPage(container) {
   function getAccountName(id, expandedObj = null) {
     if (!id) return "";
     return getAccountMap().get(id)?.name || expandedObj?.name || "";
-  }
-
-  function formatDateTime(value) {
-    if (!value) return "—";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
   }
 
   async function loadData() {

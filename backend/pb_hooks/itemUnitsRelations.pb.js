@@ -28,41 +28,13 @@ onRecordDelete((e) => {
   const unitId = String(record.getString("unit") || "").trim();
   if (!itemId || !unitId) return e.next();
 
-  try {
-    const pdCol = $app.findCollectionByNameOrId("productionDetails");
-    if (pdCol) {
-      const parseArr = (rec, field) => {
-        try {
-          const raw = String(rec.getString(field) || "").trim();
-          const parsed = raw ? JSON.parse(raw) : [];
-          return Array.isArray(parsed) ? parsed : [];
-        } catch (_) {
-          return [];
-        }
-      };
-      for (const pd of $app.findAllRecords(pdCol)) {
-        const lines = [
-          ...parseArr(pd, "input_items"),
-          ...parseArr(pd, "output_items"),
-          ...parseArr(pd, "packaging_items"),
-        ];
-        if (
-          lines.some(
-            (l) =>
-              l &&
-              String(l.item || "").trim() === itemId &&
-              String(l.unit || "").trim() === unitId
-          )
-        ) {
-          throw new BadRequestError(
-            `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${String(pd.getString("name") || "").trim()}".`
-          );
-        }
-      }
-    }
-  } catch (err) {
-    if (err instanceof BadRequestError) throw err;
-  }
+  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  assertNotReferencedInRecipes(
+    (l) =>
+      String(l.item || "").trim() === itemId
+      && String(l.unit || "").trim() === unitId,
+    (recipeName) => `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
+  );
 
   return e.next();
 }, "itemUnitsRelations");
@@ -136,41 +108,13 @@ onRecordValidate((e) => {
         throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
       }
       if (origUnitId && (itemId !== origItemId || unitId !== origUnitId)) {
-        try {
-          const pdCol = $app.findCollectionByNameOrId("productionDetails");
-          if (pdCol) {
-            const parseArr = (rec, field) => {
-              try {
-                const raw = String(rec.getString(field) || "").trim();
-                const parsed = raw ? JSON.parse(raw) : [];
-                return Array.isArray(parsed) ? parsed : [];
-              } catch (_) {
-                return [];
-              }
-            };
-            for (const pd of $app.findAllRecords(pdCol)) {
-              const lines = [
-                ...parseArr(pd, "input_items"),
-                ...parseArr(pd, "output_items"),
-                ...parseArr(pd, "packaging_items"),
-              ];
-              if (
-                lines.some(
-                  (l) =>
-                    l &&
-                    normalizeText(l.item) === origItemId &&
-                    normalizeText(l.unit) === origUnitId
-                )
-              ) {
-                throw new BadRequestError(
-                  `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${normalizeText(pd.getString("name"))}".`
-                );
-              }
-            }
-          }
-        } catch (err) {
-          if (err instanceof BadRequestError) throw err;
-        }
+        const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+        assertNotReferencedInRecipes(
+          (l) =>
+            normalizeText(l.item) === origItemId
+            && normalizeText(l.unit) === origUnitId,
+          (recipeName) => `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
+        );
       }
     }
   }

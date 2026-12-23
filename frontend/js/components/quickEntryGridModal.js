@@ -453,7 +453,8 @@ export function openQuickEntryGridModal({
       el("div", { className: "qe-lines-popover__head" }, [headerTitle, doneBtn]),
       contentEl,
     ]);
-    document.body.appendChild(popoverEl);
+    const popoverHost = triggerEl.closest?.(".modal-dialog") || document.body;
+    popoverHost.appendChild(popoverEl);
 
     const positionPopover = () => {
       if (!popoverEl.isConnected || !triggerEl.isConnected) return;
@@ -549,8 +550,17 @@ export function openQuickEntryGridModal({
       } catch (err) {
         closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
         showToast(err?.message || "تعذر فتح محرر الأسطر.", "error");
+        return;
       }
     }
+
+    requestAnimationFrame(() => {
+      if (!popoverEl.isConnected || popoverEl.contains(document.activeElement)) return;
+      const preferred = contentEl.querySelector(
+        'input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)'
+      ) || doneBtn;
+      preferred?.focus({ preventScroll: true });
+    });
   }
 
   function syncRowCellsInDom(rowIdx, changedColIdx = -1) {

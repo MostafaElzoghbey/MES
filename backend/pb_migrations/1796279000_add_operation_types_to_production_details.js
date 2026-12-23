@@ -33,12 +33,17 @@ migrate((app) => {
   const allOps = app.findAllRecords(opCol);
   const findDefaultOpId = (preferredName, fallbackTone) => {
     for (const op of allOps) {
-      if (String(op.getString("name") || "").trim() === preferredName) {
+      if (op.getBool("is_active") && String(op.getString("name") || "").trim() === preferredName) {
         return op.id;
       }
     }
     for (const op of allOps) {
       if (op.getBool("is_active") && String(op.getString("tone") || "").trim() === fallbackTone) {
+        return op.id;
+      }
+    }
+    for (const op of allOps) {
+      if (String(op.getString("name") || "").trim() === preferredName) {
         return op.id;
       }
     }

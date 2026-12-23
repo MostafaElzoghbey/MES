@@ -1,24 +1,26 @@
 /// <reference path="../pb_data/types.d.ts" />
 
 /**
- * Atomic production-batch posting.
+ * Atomic, idempotent production-batch posting.
  *
- * POST /api/production-batches  { lines: [dailyTransactionBody, ...] }
+ * POST /api/production-batches
+ *   Headers: optional `Idempotency-Key`
+ *   Body:    { idempotencyKey?: string, lines: [dailyTransactionBody, ...] }
  *
- * All lines are created inside a single DB transaction, so a batch either
- * posts completely or not at all (no partially-posted production runs).
- * Lines sharing the same header (date + type + from/to accounts) form one
- * transaction-number group: the first line is created with "AUTO" and the
- * server assigns the OP number, which the remaining group lines reuse —
- * the same grouping the frontend applied sequentially before.
+ * All lines (plus the optional `productionBatchRequests` idempotency record)
+ * are created inside a single DB transaction, so a batch either posts
+ * completely or rolls back completely.
  *
- * Each record still passes through the dailyTransactions validation hooks
- * inside the transaction, so stock/account-set rules are enforced by the
- * server exactly as for single-record creates.
+ * When `idempotencyKey` is supplied:
+ * - Repeating the same request (e.g. after a lost response or timeout) returns
+ *   the originally committed result with `replayed: true` and creates ZERO
+ *   duplicate ledger movements.
+ * - Reusing the same key with a different payload returns HTTP 409 Conflict.
  */
 routerAdd("POST", "/api/production-batches", (e) => {
   const info = typeof e.requestInfo === "function" ? e.requestInfo() : e.requestInfo;
   const body = info && info.body ? info.body : {};
+  const headers = info && info.headers ? info.headers : {};
   const lines = Array.isArray(body.lines) ? body.lines : [];
 
   if (!lines.length) {
@@ -26,19 +28,114 @@ routerAdd("POST", "/api/production-batches", (e) => {
   }
 
   const text = (v) => String(v === null || v === undefined ? "" : v).trim();
+  const headerKey =
+    headers["idempotency-key"]
+    || headers["Idempotency-Key"]
+    || headers["IDEMPOTENCY-KEY"]
+    || "";
+  const idempotencyKey = text(body.idempotencyKey || headerKey);
+
+  if (idempotencyKey.length > 120) {
+    return e.json(400, { message: "مفتاح عدم التكرار (idempotencyKey) طويل جداً (الحد الأقصى 120 حرفاً)." });
+  }
+
+  const canonicalLines = [];
+  for (const line of lines) {
+    if (!line || typeof line !== "object") {
+      return e.json(400, { message: "سطر غير صالح في دفعة الإنتاج." });
+    }
+    canonicalLines.push({
+      transaction_date: text(line.transaction_date),
+      transaction_type: text(line.transaction_type),
+      from_account: text(line.from_account),
+      to_account: text(line.to_account),
+      item: text(line.item),
+      unit: text(line.unit),
+      quantity: line.quantity === undefined || line.quantity === null ? "" : Number(line.quantity),
+      price_list: text(line.price_list) || "يدوي",
+      unit_price: line.unit_price === undefined || line.unit_price === null ? 0 : Number(line.unit_price),
+      status: text(line.status) || "معتمد",
+      notes: text(line.notes),
+    });
+  }
+  const payloadHash = idempotencyKey ? $security.sha256(JSON.stringify(canonicalLines)) : "";
+
+  const parseJsonList = (rec, field) => {
+    const raw = text(rec.getString(field));
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  };
+
+  const buildReplayResponse = (targetApp, existingReq) => {
+    if (existingReq.getString("payload_hash") !== payloadHash) {
+      return {
+        status: 409,
+        payload: {
+          message: "تم استخدام مفتاح عدم التكرار مسبقاً لدفعة إنتاج مختلفة. أعد تحميل الدفعة أو ابدأ دفعة جديدة.",
+          code: "IDEMPOTENCY_KEY_MISMATCH",
+        },
+      };
+    }
+
+    const recordIds = parseJsonList(existingReq, "record_ids");
+    const txNumbers = parseJsonList(existingReq, "transaction_numbers");
+    const replayedRecords = [];
+    for (const id of recordIds) {
+      const cleanId = text(id);
+      if (!cleanId) continue;
+      try {
+        const rec = targetApp.findRecordById("dailyTransactions", cleanId);
+        if (rec) replayedRecords.push(rec.publicExport());
+      } catch (_) {
+        // Record may have been removed later (e.g. a deleted draft).
+      }
+    }
+
+    return {
+      status: 200,
+      payload: {
+        createdRecords: replayedRecords,
+        transactionNumbers: txNumbers,
+        groupCount: Number(existingReq.get("group_count")) || txNumbers.length,
+        idempotencyKey,
+        replayed: true,
+      },
+    };
+  };
+
+  const findExistingRequest = (targetApp, key) => {
+    if (!key) return null;
+    try {
+      return targetApp.findFirstRecordByData("productionBatchRequests", "idempotency_key", key);
+    } catch (_) {
+      return null;
+    }
+  };
+
   const created = [];
   const transactionNumbers = [];
+  let replayResult = null;
 
   try {
     $app.runInTransaction((txApp) => {
+      if (idempotencyKey) {
+        const existingReq = findExistingRequest(txApp, idempotencyKey);
+        if (existingReq) {
+          replayResult = buildReplayResponse(txApp, existingReq);
+          return;
+        }
+      }
+
       const col = txApp.findCollectionByNameOrId("dailyTransactions");
       if (!col) throw new BadRequestError("جدول الحركات اليومية غير موجود.");
 
       const groups = new Map();
       for (const line of lines) {
-        if (!line || typeof line !== "object") {
-          throw new BadRequestError("سطر غير صالح في دفعة الإنتاج.");
-        }
         const key = [
           text(line.transaction_date),
           text(line.transaction_type),
@@ -49,6 +146,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
         groups.get(key).push(line);
       }
 
+      const recordIds = [];
       for (const groupLines of groups.values()) {
         let groupTxNumber = "AUTO";
         for (let i = 0; i < groupLines.length; i++) {
@@ -72,19 +170,47 @@ routerAdd("POST", "/api/production-batches", (e) => {
             groupTxNumber = text(rec.getString("transaction_number")) || "AUTO";
             if (groupTxNumber !== "AUTO") transactionNumbers.push(groupTxNumber);
           }
+          recordIds.push(rec.id);
           created.push(rec.publicExport());
         }
       }
+
+      if (idempotencyKey) {
+        const reqCol = txApp.findCollectionByNameOrId("productionBatchRequests");
+        if (!reqCol) {
+          throw new BadRequestError("جدول تتبع عدم التكرار (productionBatchRequests) غير موجود.");
+        }
+        const reqRec = new Record(reqCol);
+        reqRec.set("idempotency_key", idempotencyKey);
+        reqRec.set("payload_hash", payloadHash);
+        reqRec.set("transaction_numbers", transactionNumbers);
+        reqRec.set("record_ids", recordIds);
+        reqRec.set("group_count", transactionNumbers.length);
+        txApp.save(reqRec);
+      }
     });
   } catch (err) {
+    if (idempotencyKey) {
+      const winner = findExistingRequest($app, idempotencyKey);
+      if (winner) {
+        const res = buildReplayResponse($app, winner);
+        return e.json(res.status, res.payload);
+      }
+    }
     const message =
       err && err.message ? String(err.message) : "تعذر حفظ دفعة الإنتاج بسبب خطأ في الخادم.";
     return e.json(400, { message });
+  }
+
+  if (replayResult) {
+    return e.json(replayResult.status, replayResult.payload);
   }
 
   return e.json(200, {
     createdRecords: created,
     transactionNumbers,
     groupCount: transactionNumbers.length,
+    idempotencyKey: idempotencyKey || undefined,
+    replayed: false,
   });
 });

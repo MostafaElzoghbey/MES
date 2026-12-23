@@ -187,6 +187,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     initialLines = [],
     getOutputLines = null,
     onChange = null,
+    onOperationTypeChange = null,
     onOutputsChanged = null,
     compact = false,
   }) {
@@ -274,6 +275,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           }
         });
         renderRows();
+        onOperationTypeChange?.(selectedOperationTypeId);
         notifyChange();
       },
     }, [
@@ -295,6 +297,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       onClick: () => {
         lines.push(makeBlankLine());
         renderRows();
+        onOperationTypeChange?.(selectedOperationTypeId);
         notifyChange();
       },
     }, [createIcon("plus", { size: 13 }), el("span", { text: addBtnLabel })]);
@@ -828,16 +831,13 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       initialRecord: seed,
     });
 
-    // Dirty guard: first close attempt with unsaved edits warns inline
-    // (the shared modal is single-layer, so no nested confirm dialog);
-    // a second attempt within the window closes for real.
-    let formDirty = false;
+    // Dirty guard: compare the live payload against its initial snapshot so
+    // programmatic editor mutations (searchable item/account selects, line
+    // add/remove, switch toggles, operation changes) are always detected.
+    const initialSnapshot = JSON.stringify(editor.getPayload());
+    let savedSuccessfully = false;
     let dirtyCloseArmedUntil = 0;
-    const markDirty = () => {
-      formDirty = true;
-    };
-    editor.element.addEventListener("input", markDirty, true);
-    editor.element.addEventListener("change", markDirty, true);
+    const isFormDirty = () => !savedSuccessfully && JSON.stringify(editor.getPayload()) !== initialSnapshot;
 
     const cancelBtn = el("button", {
       type: "button",
@@ -877,7 +877,11 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       saveBtn.disabled = true;
 
       try {
-        const body = buildProductionDetailBody(payload, getValidationContext());
+        const body = buildProductionDetailBody(payload, {
+          ...getValidationContext(),
+          existingRecords: state.records,
+          currentId: isEdit ? record.id : "",
+        });
 
         if (isEdit) {
           await productionDetailsService.update(record.id, body);
@@ -887,7 +891,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           showToast(`تم إنشاء وصفة "${body.name}" بنجاح.`, "success");
         }
 
-        formDirty = false;
+        savedSuccessfully = true;
         closeModalFn?.();
         await loadData();
       } catch (err) {
@@ -906,7 +910,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           : "إضافة وصفة تصنيع جديدة",
       wide: true,
       onBeforeClose: () => {
-        if (!formDirty) return true;
+        if (!isFormDirty()) return true;
         const now = Date.now();
         if (now <= dirtyCloseArmedUntil) return true;
         dirtyCloseArmedUntil = now + 5000;
@@ -982,7 +986,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       ...visible.map((line) => {
         const itemLabel = getItemName(line.item);
         const unitLabel = getUnitName(line.unit);
-        const qtyLabel = formatNumber(line.default_quantity, 3);
+        const qtyLabel = formatNumber(line.default_quantity, 6);
 
         if (role === "output") {
           const outType = line.output_type || "منتج أساسي";
@@ -1050,7 +1054,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
             }
             tds.push(
               el("td", {}, [
-                el("span", { className: "ltr-num", text: formatNumber(line.default_quantity, 4) }),
+                el("span", { className: "ltr-num", text: formatNumber(line.default_quantity, 6) }),
               ])
             );
             if (role === "packaging") {
@@ -1159,6 +1163,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
   ];
 
   function createGridLinesField({ key, label, role, required = false, getRowOutputs = null }) {
+    const opFieldKey = `${role}_operation_type`;
     return {
       key,
       label,
@@ -1189,9 +1194,13 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
         const editor = createLinesSectionEditor({
           role,
           title: label,
+          initialOperationTypeId: rowData?.[opFieldKey] || "",
           initialLines: value,
           getOutputLines: typeof getRowOutputs === "function" ? () => getRowOutputs(rowData) : null,
           compact: true,
+          onOperationTypeChange: (nextOpId) => {
+            rowData[opFieldKey] = nextOpId;
+          },
           onChange: (nextLines) => {
             onUpdate(nextLines);
           },
@@ -1208,6 +1217,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       key: "input_items",
       label: "الأصناف المدخلة (الصنف | الوحدة | الكمية | من حساب -> إلى حساب)",
       type: "text",
+      preserveNewlines: true,
       exportValue: (r) =>
         formatRecipeLinesForExcel(r.input_items, "input", {
           items: state.items,
@@ -1219,6 +1229,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       key: "output_items",
       label: "الأصناف المخرجة (الصنف | الوحدة | الكمية | نوع المنتج | من حساب -> إلى حساب)",
       type: "text",
+      preserveNewlines: true,
       exportValue: (r) =>
         formatRecipeLinesForExcel(r.output_items, "output", {
           items: state.items,
@@ -1230,6 +1241,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       key: "packaging_items",
       label: "التعبئة للوحدة الواحدة (الصنف | الوحدة | الكمية | المخرج المرتبط | من حساب -> إلى حساب)",
       type: "text",
+      preserveNewlines: true,
       exportValue: (r) =>
         formatRecipeLinesForExcel(r.packaging_items, "packaging", {
           items: state.items,
@@ -1501,6 +1513,30 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           required: false,
           getRowOutputs: (rowData) => parseRecipeLines(rowData?.output_items, { role: "output" }),
         }),
+        {
+          key: "input_operation_type",
+          label: "نوع حركة المدخلات",
+          type: "enum",
+          getOptions: () => getOperationTypeOptionsForRole("input"),
+          defaultValue: () => resolveProductionOperationRoles(state.operationTypes).input.id || "",
+          carryOver: true,
+        },
+        {
+          key: "output_operation_type",
+          label: "نوع حركة المخرجات",
+          type: "enum",
+          getOptions: () => getOperationTypeOptionsForRole("output"),
+          defaultValue: () => resolveProductionOperationRoles(state.operationTypes).output.id || "",
+          carryOver: true,
+        },
+        {
+          key: "packaging_operation_type",
+          label: "نوع حركة التعبئة",
+          type: "enum",
+          getOptions: () => getOperationTypeOptionsForRole("packaging"),
+          defaultValue: () => resolveProductionOperationRoles(state.operationTypes).packaging.id || "",
+          carryOver: true,
+        },
         {
           key: "tone",
           label: "اللون",
@@ -1815,7 +1851,11 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       },
       onUpdateRow: (id, record) => {
         const hydrated = hydrateImportedRecipeRecord(record);
-        const body = buildProductionDetailBody(hydrated, getValidationContext());
+        const body = buildProductionDetailBody(hydrated, {
+          ...getValidationContext(),
+          existingRecords: state.records,
+          currentId: id,
+        });
         return productionDetailsService.update(id, body);
       },
       onImportComplete: () => loadData(),

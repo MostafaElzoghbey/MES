@@ -39,7 +39,8 @@ export function parsePositiveRecipeQuantity(value) {
   if (!cleaned || !Number.isFinite(num) || num <= 0) {
     return null;
   }
-  return roundRecipeMetric(num, 6);
+  const rounded = roundRecipeMetric(num, 6);
+  return rounded > 0 ? rounded : null;
 }
 
 export function getOutputTargetKey(itemId, unitId) {
@@ -490,6 +491,9 @@ export function validateProductionDetailPayload(
     (Array.isArray(items) ? items : []).map((it) => [normalizeText(it.id), it])
   );
 
+  const buildLineKey = (line) =>
+    `${normalizeText(line?.item)}::${normalizeText(line?.unit)}::${normalizeText(line?.from_account)}::${normalizeText(line?.to_account)}`;
+
   const validateSectionLines = (rawLines, role, sectionLabel, opTypeId, { required = false } = {}) => {
     const parsed = parseRecipeLines(rawLines, { role });
     if (required && parsed.length === 0) {
@@ -499,6 +503,15 @@ export function validateProductionDetailPayload(
       return [];
     }
 
+    const opFieldKey = `${role}_operation_type`;
+    const origSectionLines = currentRecord
+      ? parseRecipeLines(currentRecord[`${role}_items`], { role })
+      : [];
+    const origLineKeys = new Set(origSectionLines.map(buildLineKey));
+    const sectionOpChanged =
+      !currentRecord
+      || normalizeText(opTypeId) !== normalizeText(currentRecord[opFieldKey]);
+
     const { fromAccounts, toAccounts } = getAllowedAccountsForRecipeRole(
       accounts,
       accountSets,
@@ -506,8 +519,6 @@ export function validateProductionDetailPayload(
       role,
       {
         operationTypeId: opTypeId,
-        includeFromIds: currentId ? parsed.map((l) => l.from_account) : [],
-        includeToIds: currentId ? parsed.map((l) => l.to_account) : [],
       }
     );
     const hasAccountFilter = Array.isArray(accounts) && accounts.length > 0;
@@ -519,6 +530,8 @@ export function validateProductionDetailPayload(
     parsed.forEach((line, idx) => {
       const rowNum = idx + 1;
       const prefix = `${sectionLabel} (صف ${rowNum})`;
+      const lineChanged = !currentRecord || !origLineKeys.has(buildLineKey(line));
+      const checkAccountSets = lineChanged || sectionOpChanged;
 
       if (!line.item) {
         errors.push(`${prefix}: يرجى اختيار الصنف.`);
@@ -539,13 +552,13 @@ export function validateProductionDetailPayload(
 
       if (!line.from_account) {
         errors.push(`${prefix}: يرجى اختيار المخزن / الحساب المحول منه.`);
-      } else if (hasAccountFilter && !fromSet.has(line.from_account)) {
+      } else if (hasAccountFilter && checkAccountSets && !fromSet.has(line.from_account)) {
         errors.push(`${prefix}: الحساب المحول منه غير متاح لدور ${sectionLabel}.`);
       }
 
       if (!line.to_account) {
         errors.push(`${prefix}: يرجى اختيار المخزن / الحساب المحول إليه.`);
-      } else if (hasAccountFilter && !toSet.has(line.to_account)) {
+      } else if (hasAccountFilter && checkAccountSets && !toSet.has(line.to_account)) {
         errors.push(`${prefix}: الحساب المحول إليه غير متاح لدور ${sectionLabel}.`);
       }
 

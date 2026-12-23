@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ApiError, pbClient } from "../frontend/js/api/pbClient.js";
+import { dailyTransactionsService } from "../frontend/js/services/dailyTransactionsService.js";
 import {
   buildProductionDraftFromRecipe,
   buildStockAvailabilityLookup,
@@ -494,4 +496,134 @@ test("stock lookup honors conversion factors and ignores drafts/cancelled moveme
   });
   assert.equal(lookup.getBaseBalance("acc_fg", "itm_cheese"), 10);
   assert.equal(lookup.getAvailableInUnit("acc_fg", "itm_cheese", "u_pack"), 20);
+});
+
+test("formatProductionNote and extractProductionMeta safely round-trip delimiter characters", () => {
+  for (const name of ["جبن | [خاص] 100%", "وصفة %7C تجربة", "خلطة ] نهائية [", "جبن قريش"]) {
+    const note = formatProductionNote({
+      recipeName: name,
+      sectionLabel: "مدخلات",
+      userNotes: "ملاحظة اختبار",
+    });
+    const meta = extractProductionMeta(note);
+    assert.equal(meta.hasTag, true, `Tag should parse for "${name}"`);
+    assert.equal(meta.recipeName, name);
+    assert.equal(meta.sectionLabel, "مدخلات");
+    assert.equal(meta.userNotes, "ملاحظة اختبار");
+  }
+});
+
+test("validateProductionBatchLines rejects empty or invalid dates instead of falling back to today", () => {
+  const draft = buildProductionDraftFromRecipe(RECIPE, {
+    multiplier: 1,
+    operationTypes: OPERATION_TYPES,
+  });
+  for (const badDate of ["", "   ", "not-a-date"]) {
+    const res = validateProductionBatchLines({
+      recipe: RECIPE,
+      transactionDate: badDate,
+      status: "مسودة",
+      multiplier: 1,
+      inputs: draft.inputs,
+      outputs: draft.outputs,
+      packaging: draft.packaging,
+      accounts: ACCOUNTS,
+      accountSets: SETS,
+      items: ITEMS,
+      itemUnitsRelations: RELATIONS,
+      operationTypes: OPERATION_TYPES,
+      dailyTransactions: [],
+    });
+    assert.equal(res.valid, false, `Expected "${badDate}" to be rejected`);
+    assert.ok(res.errors.some((m) => /تاريخ/.test(m)), res.errors.join(" | "));
+  }
+});
+
+test("postProductionBatch atomic path falls back to sequential creates only on HTTP 404", async () => {
+  const draft = buildProductionDraftFromRecipe(RECIPE, {
+    multiplier: 1,
+    operationTypes: OPERATION_TYPES,
+  });
+  const baseArgs = {
+    recipe: RECIPE,
+    transactionDate: "2026-12-16",
+    status: "مسودة",
+    multiplier: 1,
+    inputs: draft.inputs,
+    outputs: draft.outputs,
+    packaging: draft.packaging,
+    accounts: ACCOUNTS,
+    accountSets: SETS,
+    items: ITEMS,
+    itemUnitsRelations: RELATIONS,
+    operationTypes: OPERATION_TYPES,
+    dailyTransactions: [],
+  };
+
+  const origBatch = pbClient.createProductionBatch;
+  const origCreate = dailyTransactionsService.create;
+  try {
+    // 1. Success via atomic endpoint (no sequential calls)
+    let seqCalls = 0;
+    dailyTransactionsService.create = async (body) => {
+      seqCalls += 1;
+      return { id: `seq_${seqCalls}`, ...body, transaction_number: "OP-20261216-001" };
+    };
+    pbClient.createProductionBatch = async (lines, opts) => ({
+      createdRecords: lines.map((l, i) => ({ id: `a_${i}`, ...l, transaction_number: "OP-20261216-001" })),
+      transactionNumbers: ["OP-20261216-001"],
+      groupCount: 1,
+      idempotencyKey: opts?.idempotencyKey,
+      replayed: true,
+    });
+    const okRes = await postProductionBatch({ ...baseArgs, idempotencyKey: "fixed-key-123" });
+    assert.equal(okRes.atomic, true);
+    assert.equal(okRes.idempotencyKey, "fixed-key-123");
+    assert.equal(okRes.replayed, true);
+    assert.equal(seqCalls, 0);
+
+    // 1b. Network error preserves the generated idempotency key on the thrown error
+    let capturedKey = "";
+    pbClient.createProductionBatch = async (_lines, opts) => {
+      capturedKey = opts?.idempotencyKey || "";
+      throw new ApiError("Timeout", 0);
+    };
+    await assert.rejects(
+      postProductionBatch(baseArgs),
+      (err) => {
+        assert.equal(err.status, 0);
+        assert.ok(capturedKey.length > 0);
+        assert.equal(err.idempotencyKey, capturedKey);
+        return true;
+      }
+    );
+
+    // 2. HTTP 404 falls back to sequential creates
+    seqCalls = 0;
+    pbClient.createProductionBatch = async () => {
+      throw new ApiError("Not Found", 404);
+    };
+    const fallbackRes = await postProductionBatch(baseArgs);
+    assert.equal(Boolean(fallbackRes.atomic), false);
+    assert.equal(seqCalls, 4);
+
+    // 3. HTTP 400 does NOT fall back
+    seqCalls = 0;
+    pbClient.createProductionBatch = async () => {
+      throw new ApiError("Bad Request", 400);
+    };
+    await assert.rejects(postProductionBatch(baseArgs), (err) => err.status === 400);
+    assert.equal(seqCalls, 0);
+
+    // 4. Network failure (status 0) does NOT fall back
+    seqCalls = 0;
+    pbClient.createProductionBatch = async () => {
+      throw new ApiError("Network Error", 0);
+    };
+    await assert.rejects(postProductionBatch(baseArgs), (err) => err.status === 0);
+    assert.equal(seqCalls, 0);
+  } finally {
+    pbClient.createProductionBatch = origBatch;
+    dailyTransactionsService.create = origCreate;
+  }
 });

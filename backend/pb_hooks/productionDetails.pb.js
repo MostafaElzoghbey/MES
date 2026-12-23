@@ -218,7 +218,17 @@ onRecordValidate((e) => {
   const relationFactorCache = new Map();
   const validateLinesSection = (
     rawLines,
-    { sectionLabel, requiredMin, opRule, origSets, isOutput = false, isPackaging = false, outputTargets = [] }
+    {
+      sectionLabel,
+      requiredMin,
+      opRule,
+      origOpId = "",
+      reqOpId = "",
+      origSets,
+      isOutput = false,
+      isPackaging = false,
+      outputTargets = [],
+    }
   ) => {
     if (!Array.isArray(rawLines)) {
       throw new BadRequestError(`قائمة ${sectionLabel} غير صالحة.`);
@@ -226,6 +236,11 @@ onRecordValidate((e) => {
     if (rawLines.length < requiredMin) {
       throw new BadRequestError(`يجب إضافة صنف واحد على الأقل في قسم ${sectionLabel}.`);
     }
+
+    const sectionOpChanged =
+      record.isNew()
+      || (reqOpId !== origOpId)
+      || (Boolean(origOpId) && Boolean(opRule) && opRule.id !== origOpId);
 
     const normalized = [];
     const seenKeys = new Set();
@@ -241,6 +256,8 @@ onRecordValidate((e) => {
       const fromAccountId = normalizeText(row.from_account);
       const toAccountId = normalizeText(row.to_account);
       const lineNum = i + 1;
+      const lineKey = `${itemId}::${unitId}::${fromAccountId}::${toAccountId}`;
+      const lineChanged = record.isNew() || !origSets.lineKeys.has(lineKey);
 
       if (!itemId) {
         throw new BadRequestError(`يرجى اختيار الصنف للبند رقم ${lineNum} في ${sectionLabel}.`);
@@ -256,8 +273,9 @@ onRecordValidate((e) => {
         throw new BadRequestError(`الصنف المحدد في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
       }
 
+      let unitRec = null;
       try {
-        findCachedRecord("units", unitId);
+        unitRec = findCachedRecord("units", unitId);
       } catch (_) {
         throw new BadRequestError(`الوحدة المحددة في البند رقم ${lineNum} (${sectionLabel}) غير موجودة.`);
       }
@@ -289,8 +307,7 @@ onRecordValidate((e) => {
         );
       }
 
-      const itemIntroduced = record.isNew() || !origSets.itemIds.has(itemId);
-      if (itemIntroduced) {
+      if (lineChanged) {
         const itemCol = itemRec.collection();
         if (itemCol && itemCol.fields.getByName("is_active") && !itemRec.getBool("is_active")) {
           throw new BadRequestError(
@@ -310,6 +327,12 @@ onRecordValidate((e) => {
           } catch (err) {
             if (err instanceof BadRequestError) throw err;
           }
+        }
+        const unitCol = unitRec.collection();
+        if (unitCol && unitCol.fields.getByName("is_active") && !unitRec.getBool("is_active")) {
+          throw new BadRequestError(
+            `الوحدة "${normalizeText(unitRec.getString("name"))}" معطّلة حالياً ولا يمكن إضافتها إلى الوصفة.`
+          );
         }
       }
 
@@ -385,33 +408,34 @@ onRecordValidate((e) => {
         throw new BadRequestError(`حساب الوجهة ("إلى مخزن") في البند رقم ${lineNum} (${sectionLabel}) غير موجود.`);
       }
 
-      if (record.isNew() || !origSets.fromIds.has(fromAccountId)) {
-        const col = fromAcc.collection();
-        if (col && col.fields.getByName("is_active") && !fromAcc.getBool("is_active")) {
+      if (lineChanged) {
+        const fromCol = fromAcc.collection();
+        if (fromCol && fromCol.fields.getByName("is_active") && !fromAcc.getBool("is_active")) {
           throw new BadRequestError(
             `الحساب "${normalizeText(fromAcc.getString("name"))}" معطّل حالياً؛ فعّله أو اختر حساباً آخر.`
           );
         }
-      }
-      if (record.isNew() || !origSets.toIds.has(toAccountId)) {
-        const col = toAcc.collection();
-        if (col && col.fields.getByName("is_active") && !toAcc.getBool("is_active")) {
+        const toCol = toAcc.collection();
+        if (toCol && toCol.fields.getByName("is_active") && !toAcc.getBool("is_active")) {
           throw new BadRequestError(
             `الحساب "${normalizeText(toAcc.getString("name"))}" معطّل حالياً؛ فعّله أو اختر حساباً آخر.`
           );
         }
       }
 
-      const lineKey = `${itemId}::${unitId}::${fromAccountId}::${toAccountId}`;
-      const lineChanged = record.isNew() || !origSets.lineKeys.has(lineKey);
-      // Fail closed for introduced/changed lines: a missing operation rule
-      // or an unconfigured rule (empty allowed sets on either side) must not
-      // silently accept any account — mirroring dailyTransactions. Lines
-      // kept exactly as stored are grandfathered.
-      if (lineChanged) {
+      // Fail closed for introduced/changed lines OR when the section's
+      // governing operation type changes: a missing, inactive, or
+      // unconfigured rule must not accept invalid accounts. Lines kept
+      // exactly as stored under the same section operation are grandfathered.
+      if (lineChanged || sectionOpChanged) {
         if (!opRule) {
           throw new BadRequestError(
             `نوع عملية قسم ${sectionLabel} غير مهيأ أو غير موجود؛ أكمل إعداد أنواع العمليات أولاً.`
+          );
+        }
+        if (!opRule.isActive) {
+          throw new BadRequestError(
+            `نوع عملية قسم ${sectionLabel} ("${opRule.name}") معطّل حالياً.`
           );
         }
         if (opRule.fromSets.length === 0 || opRule.toSets.length === 0) {
@@ -467,12 +491,16 @@ onRecordValidate((e) => {
     sectionLabel: "الأصناف المدخلة",
     requiredMin: 1,
     opRule: issueRule,
+    origOpId: origInputOpId,
+    reqOpId: reqInputOpId,
     origSets: buildOrigSectionSets("input_items"),
   });
   const normalizedOutputs = validateLinesSection(parseJsonArray("output_items"), {
     sectionLabel: "الأصناف المخرجة",
     requiredMin: 1,
     opRule: productionRule,
+    origOpId: origOutputOpId,
+    reqOpId: reqOutputOpId,
     origSets: buildOrigSectionSets("output_items"),
     isOutput: true,
   });
@@ -480,6 +508,8 @@ onRecordValidate((e) => {
     sectionLabel: "التعبئة والتغليف",
     requiredMin: 0,
     opRule: pkgRule || issueRule,
+    origOpId: origPkgOpId,
+    reqOpId: reqPkgOpId,
     origSets: buildOrigSectionSets("packaging_items"),
     isPackaging: true,
     outputTargets: normalizedOutputs,

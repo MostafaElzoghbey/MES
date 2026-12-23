@@ -1,6 +1,6 @@
 import { clearChildren, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatDateDmy, formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateDmy, formatDateTime, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { itemsService } from "../services/itemsService.js";
 import { unitsService } from "../services/unitsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
@@ -21,6 +21,7 @@ import {
   computeProductionSummaryCounts,
   extractProductionMeta,
   formatProductionNote,
+  generateIdempotencyKey,
   isProductionTransaction,
   postProductionBatch,
   recalculatePackagingFromOutputs,
@@ -56,6 +57,7 @@ export function createProductionPage(container) {
     loading: true,
     error: null,
     submitting: false,
+    partialPost: null,
   };
 
   const batch = {
@@ -67,11 +69,18 @@ export function createProductionPage(container) {
     inputs: [],
     outputs: [],
     packaging: [],
+    partiallyPosted: false,
+    idempotencyKey: generateIdempotencyKey(),
   };
+
+  function rotateBatchIdempotencyKey() {
+    batch.idempotencyKey = generateIdempotencyKey();
+  }
 
   let workbenchCleanups = [];
   let packagingDomBindings = [];
   let inputDomBindings = [];
+  let activeDateControl = null;
   let footerRefs = null;
   let workbenchErrorEl = null;
 
@@ -190,6 +199,9 @@ export function createProductionPage(container) {
   function loadRecipeIntoBatch(recipeId, { multiplier = "1" } = {}) {
     batch.recipeId = normalizeText(recipeId);
     batch.multiplier = String(multiplier ?? "1");
+    batch.partiallyPosted = false;
+    batch.idempotencyKey = generateIdempotencyKey();
+    state.partialPost = null;
     const recipe = getSelectedRecipe();
     if (!recipe) {
       batch.inputs = [];
@@ -219,6 +231,7 @@ export function createProductionPage(container) {
     packagingDomBindings = [];
     inputDomBindings = [];
     outputQtyInputRefs = [];
+    activeDateControl = null;
     footerRefs = null;
     workbenchErrorEl = null;
   }
@@ -284,6 +297,7 @@ export function createProductionPage(container) {
 
   function syncBatchFromMultiplierInput(rawValue) {
     batch.multiplier = String(rawValue ?? "");
+    rotateBatchIdempotencyKey();
     const num = Number(rawValue);
     const safeMult = Number.isFinite(num) && num >= 0 ? num : 0;
     const recipe = getSelectedRecipe();
@@ -326,6 +340,28 @@ export function createProductionPage(container) {
       hostEl.appendChild(
         el("div", { className: "prod-empty-card" }, [
           el("span", { className: "muted-cell", text: "جاري تحميل بيانات الإنتاج والوصفات..." }),
+        ])
+      );
+      return;
+    }
+
+    if (state.error && state.recipes.length === 0) {
+      hostEl.appendChild(
+        el("div", { className: "prod-empty-card" }, [
+          createIcon("alert", { size: 32 }),
+          el("h3", { text: "تعذر تحميل بيانات الإنتاج" }),
+          el("p", {
+            className: "muted-cell",
+            text: state.error,
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            onClick: () => loadData(),
+          }, [
+            createIcon("refresh", { size: 15 }),
+            el("span", { text: "إعادة المحاولة" }),
+          ]),
         ])
       );
       return;
@@ -378,10 +414,18 @@ export function createProductionPage(container) {
       value: batch.transactionDate,
       required: true,
       ariaLabel: "تاريخ العملية",
+      onInput: (val) => {
+        const nextDate = val ? (parseDateToIso(val) || val) : "";
+        if (nextDate !== batch.transactionDate) rotateBatchIdempotencyKey();
+        batch.transactionDate = nextDate;
+      },
       onChange: (iso) => {
-        batch.transactionDate = iso || getTodayIsoDate();
+        const nextDate = iso || "";
+        if (nextDate !== batch.transactionDate) rotateBatchIdempotencyKey();
+        batch.transactionDate = nextDate;
       },
     });
+    activeDateControl = dateControl;
 
     const multInput = el("input", {
       type: "number",
@@ -403,6 +447,7 @@ export function createProductionPage(container) {
       "aria-label": "حالة العملية",
       onChange: () => {
         batch.status = statusSelect.value || "معتمد";
+        rotateBatchIdempotencyKey();
         refreshLiveStockIndicators();
       },
     }, TRANSACTION_STATUSES.filter((s) => s.value !== "ملغى").map((st) =>
@@ -418,8 +463,8 @@ export function createProductionPage(container) {
           formatProductionNote({
             recipeName: selectedRecipeForNotes?.name || "",
             sectionLabel,
-            userNotes: "",
-          }).length
+            userNotes: "x",
+          }).length - 1
       ),
       0
     );
@@ -434,6 +479,7 @@ export function createProductionPage(container) {
       placeholder: "ملاحظات اختيارية حول التشغيلة أو الوردية...",
       onInput: () => {
         batch.notes = notesInput.value;
+        rotateBatchIdempotencyKey();
       },
     });
 
@@ -496,6 +542,35 @@ export function createProductionPage(container) {
       ])
     );
 
+    if (batch.partiallyPosted && state.partialPost) {
+      hostEl.appendChild(
+        el("div", { className: "form-error prod-workbench-error", role: "alert" }, [
+          el("strong", { text: "تنبيه: تم حفظ هذه الدفعة جزئياً!" }),
+          el("p", {
+            text: state.partialPost.message,
+          }),
+          el("div", { className: "prod-footer-actions", style: "margin-top: 8px;" }, [
+            el("button", {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              onClick: () => {
+                state.activeTab = "ledger";
+                render();
+              },
+            }, [el("span", { text: "مراجعة سجل الإنتاج" })]),
+            el("button", {
+              type: "button",
+              className: "btn btn-primary btn-sm",
+              onClick: () => {
+                loadRecipeIntoBatch(batch.recipeId, { multiplier: "1" });
+                renderWorkbench(hostEl);
+              },
+            }, [el("span", { text: "تأكيد المراجعة وبدء دفعة جديدة" })]),
+          ]),
+        ])
+      );
+    }
+
     hostEl.appendChild(errorEl);
 
     const stockLookup = getStockLookup();
@@ -520,6 +595,7 @@ export function createProductionPage(container) {
           "aria-label": `كمية ${getItemName(line.item)}`,
           onInput: () => {
             line.quantity = qtyInput.value;
+            rotateBatchIdempotencyKey();
             refreshLiveStockIndicators();
             refreshSummaryFooter();
           },
@@ -587,6 +663,7 @@ export function createProductionPage(container) {
           "aria-label": `كمية مخرج ${getItemName(line.item)}`,
           onInput: () => {
             line.quantity = qtyInput.value;
+            rotateBatchIdempotencyKey();
             syncPackagingDomFromOutputs();
           },
         });
@@ -737,11 +814,17 @@ export function createProductionPage(container) {
     const saveBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
-      disabled: state.submitting,
+      disabled: state.submitting || batch.partiallyPosted,
       onClick: () => handleSubmitProductionBatch(hostEl, saveBtn),
     }, [
       createIcon("check", { size: 15 }),
-      el("span", { text: state.submitting ? "جاري الحفظ والترحيل..." : "حفظ وترحيل عملية الإنتاج" }),
+      el("span", {
+        text: batch.partiallyPosted
+          ? "الحفظ موقوف (دفعة محفوظة جزئياً)"
+          : state.submitting
+            ? "جاري الحفظ والترحيل..."
+            : "حفظ وترحيل عملية الإنتاج",
+      }),
     ]);
 
     hostEl.appendChild(
@@ -759,11 +842,25 @@ export function createProductionPage(container) {
 
   async function handleSubmitProductionBatch(hostEl, saveBtn) {
     if (state.submitting) return;
+    if (batch.partiallyPosted) {
+      showToast(
+        "هذه الدفعة محفوظة جزئياً؛ راجع السجل ثم اضغط «تأكيد المراجعة وبدء دفعة جديدة» قبل التسجيل مرة أخرى.",
+        "warning",
+        6000
+      );
+      return;
+    }
     const recipe = getSelectedRecipe();
+
+    const rawDateVal = activeDateControl?.input
+      ? activeDateControl.input.value.trim()
+      : String(batch.transactionDate || "").trim();
+    const resolvedDate = rawDateVal ? parseDateToIso(rawDateVal) : "";
+    batch.transactionDate = resolvedDate;
 
     const validation = validateProductionBatchLines({
       recipe,
-      transactionDate: batch.transactionDate,
+      transactionDate: resolvedDate,
       status: batch.status,
       multiplier: batch.multiplier,
       inputs: batch.inputs,
@@ -812,6 +909,10 @@ export function createProductionPage(container) {
     if (saveBtn) saveBtn.disabled = true;
     if (saveBtnLabelEl) saveBtnLabelEl.textContent = "جاري الحفظ والترحيل...";
 
+    if (!batch.idempotencyKey) {
+      batch.idempotencyKey = generateIdempotencyKey();
+    }
+
     try {
       const result = await postProductionBatch({
         recipe,
@@ -829,13 +930,16 @@ export function createProductionPage(container) {
         operationTypes: state.operationTypes,
         dailyTransactions: state.dailyTransactions,
         enforceStockCheck: true,
+        idempotencyKey: batch.idempotencyKey,
       });
 
       const opsText = result.transactionNumbers.length > 0
         ? ` (${result.transactionNumbers.join("، ")})`
         : "";
       showToast(
-        `تم تسجيل عملية الإنتاج لوصفة "${recipe.name}" بعدد ${formatNumber(result.createdRecords.length, 0)} سطر حركة${opsText}.`,
+        result.replayed
+          ? `تم استرداد نتيجة عملية الإنتاج المسجلة مسبقاً لوصفة "${recipe.name}" دون إنشاء تكرار${opsText}.`
+          : `تم تسجيل عملية الإنتاج لوصفة "${recipe.name}" بعدد ${formatNumber(result.createdRecords.length, 0)} سطر حركة${opsText}.`,
         "success",
         4500
       );
@@ -847,21 +951,40 @@ export function createProductionPage(container) {
       await loadData();
       window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
+      if (err?.idempotencyKey) {
+        // Keep the same key across retries of an unchanged draft so a lost
+        // response / timeout replays the committed batch instead of duplicating.
+        batch.idempotencyKey = err.idempotencyKey;
+      }
       const partialCount = Array.isArray(err?.createdRecords) ? err.createdRecords.length : 0;
       if (partialCount > 0) {
-        // Sequential fallback committed part of the batch. Never invite a
-        // blind retry (it would duplicate the committed lines): refresh
-        // the ledger so the created rows are visible, and tell the user
+        // Sequential fallback committed part of the batch. Merge the committed
+        // rows into local state immediately so a failed reload cannot hide them,
+        // lock this draft against accidental resubmission, and tell the user
         // exactly which operations were posted.
+        const existingIds = new Set((state.dailyTransactions || []).map((r) => r?.id).filter(Boolean));
+        const newCommitted = err.createdRecords.filter((r) => r && (!r.id || !existingIds.has(r.id)));
+        if (newCommitted.length > 0) {
+          state.dailyTransactions = [...newCommitted, ...(state.dailyTransactions || [])];
+          state.productionRecords = state.dailyTransactions.filter((rec) =>
+            isProductionTransaction(rec, state.operationTypes, state.recipes)
+          );
+        }
         const ops = Array.isArray(err.transactionNumbers) && err.transactionNumbers.length
           ? err.transactionNumbers.join("، ")
           : "—";
-        showToast(
-          `حفظ جزئي: تم ترحيل ${formatNumber(partialCount, 0)} سطر ضمن (${ops}) قبل الفشل (${err?.message || "خطأ"}). لا تضغط «حفظ» مجددًا على نفس الدفعة حتى لا تُكرَّر الأسطر؛ راجع هذه العمليات في السجل وصحّح أو اعكس الحركة من شاشة الحركات اليومية.`,
-          "error",
-          12000
-        );
+        const partialMsg =
+          `حفظ جزئي: تم ترحيل ${formatNumber(partialCount, 0)} سطر ضمن (${ops}) قبل الفشل (${err?.message || "خطأ"}). تم إيقاف إعادة الحفظ لمنع تكرار الأسطر؛ راجع هذه العمليات في السجل وصحّح أو اعكس الحركة من شاشة الحركات اليومية ثم اضغط «تأكيد المراجعة وبدء دفعة جديدة».`;
+        batch.partiallyPosted = true;
+        state.partialPost = {
+          count: partialCount,
+          transactionNumbers: Array.isArray(err.transactionNumbers) ? [...err.transactionNumbers] : [],
+          message: partialMsg,
+          recipeId: recipe.id,
+        };
+        showToast(partialMsg, "error", 12000);
         state.activeTab = "ledger";
+        render();
         await loadData().catch(() => {});
       } else if (workbenchErrorEl) {
         const list = Array.isArray(err?.validationErrors) && err.validationErrors.length > 0
@@ -878,8 +1001,12 @@ export function createProductionPage(container) {
     } finally {
       state.submitting = false;
       if (saveBtn && saveBtn.isConnected) {
-        saveBtn.disabled = false;
-        if (saveBtnLabelEl) saveBtnLabelEl.textContent = "حفظ وترحيل عملية الإنتاج";
+        saveBtn.disabled = batch.partiallyPosted;
+        if (saveBtnLabelEl) {
+          saveBtnLabelEl.textContent = batch.partiallyPosted
+            ? "الحفظ موقوف (دفعة محفوظة جزئياً)"
+            : "حفظ وترحيل عملية الإنتاج";
+        }
       }
     }
   }
@@ -941,7 +1068,7 @@ export function createProductionPage(container) {
       label: "الوصفة",
       sortable: true,
       filterable: false,
-      searchValue: (r) => extractProductionMeta(r.notes).recipeName || "",
+      filterValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       sortValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       renderCell: (r) => {
         const meta = extractProductionMeta(r.notes);
@@ -970,7 +1097,7 @@ export function createProductionPage(container) {
       label: "من مخزن / حساب",
       sortable: true,
       filterable: false,
-      searchValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
+      filterValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       sortValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       renderCell: (r) =>
         el("span", { text: getAccountName(r.from_account, r.expand?.from_account) }),
@@ -980,7 +1107,7 @@ export function createProductionPage(container) {
       label: "إلى مخزن / حساب",
       sortable: true,
       filterable: false,
-      searchValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
+      filterValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       sortValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       renderCell: (r) =>
         el("span", { text: getAccountName(r.to_account, r.expand?.to_account) }),
@@ -990,7 +1117,7 @@ export function createProductionPage(container) {
       label: "الصنف",
       sortable: true,
       filterable: false,
-      searchValue: (r) => getItemName(r.item, r.expand?.item),
+      filterValue: (r) => getItemName(r.item, r.expand?.item),
       sortValue: (r) => getItemName(r.item, r.expand?.item),
       renderCell: (r) => el("strong", { text: getItemName(r.item, r.expand?.item) }),
     },
@@ -1002,7 +1129,7 @@ export function createProductionPage(container) {
       renderCell: (r) =>
         el("span", {
           className: "ltr-num",
-          text: `${formatNumber(r.quantity, 3)} ${getUnitName(r.unit, r.expand?.unit)}`,
+          text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
         }),
     },
     {
@@ -1018,8 +1145,8 @@ export function createProductionPage(container) {
       key: "notes",
       label: "الملاحظات",
       sortable: false,
-      defaultHidden: true,
-      searchValue: (r) => extractProductionMeta(r.notes).userNotes || "",
+      hideByDefault: true,
+      filterValue: (r) => extractProductionMeta(r.notes).userNotes || "",
       renderCell: (r) => el("span", { className: "muted-cell", text: extractProductionMeta(r.notes).userNotes || "—" }),
     },
   ];
@@ -1103,7 +1230,7 @@ export function createProductionPage(container) {
         { label: "الصنف", value: el("strong", { text: getItemName(r.item, r.expand?.item) }) },
         {
           label: "الكمية والوحدة",
-          value: `${formatNumber(r.quantity, 4)} ${getUnitName(r.unit, r.expand?.unit)}`,
+          value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
         },
         { label: "الحالة", value: r.status || "—" },
         { label: "الملاحظات", fullWidth: true, value: meta.userNotes || "—" },
@@ -1150,7 +1277,7 @@ export function createProductionPage(container) {
               el("strong", { text: getItemName(r.item, r.expand?.item) }),
               el("span", {
                 className: "ltr-num",
-                text: `${formatNumber(r.quantity, 3)} ${getUnitName(r.unit, r.expand?.unit)}`,
+                text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
               }),
             ]),
             el("div", { className: "tx-card-flow" }, [
@@ -1333,7 +1460,7 @@ export function createProductionPage(container) {
         }
       }
 
-      if (batch.recipeId) {
+      if (batch.recipeId && !batch.partiallyPosted) {
         const currentRecipe = state.recipes.find((r) => r.id === batch.recipeId && r.is_active !== false);
         if (!currentRecipe) {
           loadRecipeIntoBatch("");

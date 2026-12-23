@@ -5,6 +5,8 @@ import { hideTooltipImmediate, setTooltip } from "./tooltip.js";
 
 const modalRoot = () => document.getElementById("modal-root");
 let modalSeq = 0;
+let activeModalId = 0;
+let activeModalTeardown = null;
 
 function syncBodyOverlayLock() {
   const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
@@ -14,6 +16,10 @@ function syncBodyOverlayLock() {
 
 export function closeModal() {
   hideTooltipImmediate();
+  const teardown = activeModalTeardown;
+  activeModalTeardown = null;
+  activeModalId = 0;
+  if (typeof teardown === "function") teardown();
   const root = modalRoot();
   if (root) clearChildren(root);
   syncBodyOverlayLock();
@@ -32,14 +38,20 @@ export function openModal({ title, body, footer, small = false, wide = false, on
 
   hideTooltipImmediate();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (typeof activeModalTeardown === "function") {
+    activeModalTeardown();
+    activeModalTeardown = null;
+  }
   clearChildren(root);
 
-  const titleId = `modal-title-${++modalSeq}`;
+  const instanceId = ++modalSeq;
+  activeModalId = instanceId;
+  const titleId = `modal-title-${instanceId}`;
   let closed = false;
 
   let closeGuardInFlight = false;
   const handleClose = async () => {
-    if (closed || closeGuardInFlight) return;
+    if (closed || closeGuardInFlight || activeModalId !== instanceId) return;
     if (typeof onBeforeClose === "function") {
       closeGuardInFlight = true;
       let allowed = false;
@@ -49,9 +61,11 @@ export function openModal({ title, body, footer, small = false, wide = false, on
         allowed = false;
       }
       closeGuardInFlight = false;
-      if (!allowed || closed) return;
+      if (!allowed || closed || activeModalId !== instanceId) return;
     }
     closed = true;
+    activeModalTeardown = null;
+    activeModalId = 0;
     document.removeEventListener("keydown", onKeyDown);
     closeModal();
     if (previouslyFocused && document.contains(previouslyFocused)) {
@@ -59,6 +73,12 @@ export function openModal({ title, body, footer, small = false, wide = false, on
     }
     if (typeof onClose === "function") onClose();
   };
+
+  const teardownInstance = () => {
+    closed = true;
+    document.removeEventListener("keydown", onKeyDown);
+  };
+  activeModalTeardown = teardownInstance;
 
   const closeIconBtn = el("button", {
     type: "button",

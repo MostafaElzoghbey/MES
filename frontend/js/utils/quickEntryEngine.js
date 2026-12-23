@@ -274,15 +274,15 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
           targetRow[field.key] = [];
         } else if (typeof field.parsePastedText === "function") {
           let parsed = null;
+          let failed = false;
           try {
             parsed = field.parsePastedText(rawText, targetRow);
           } catch (_) {
-            parsed = null;
+            failed = true;
           }
-          if (Array.isArray(parsed)) {
+          if (!failed && Array.isArray(parsed)) {
             targetRow[field.key] = parsed;
           } else {
-            targetRow[field.key] = [];
             unmatched.push({
               rowNumber: startRow + r + 1,
               fieldKey: field.key,
@@ -291,9 +291,16 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
             });
           }
         } else if (rawText.startsWith("[")) {
-          const coerced = coerceQuickEntryValue(field, rawText, targetRow);
-          targetRow[field.key] = coerced;
-          if (!coerced.length) {
+          let parsed = null;
+          let failed = false;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch (_) {
+            failed = true;
+          }
+          if (!failed && Array.isArray(parsed)) {
+            targetRow[field.key] = cloneQuickEntryValue(parsed);
+          } else {
             unmatched.push({
               rowNumber: startRow + r + 1,
               fieldKey: field.key,
@@ -302,9 +309,8 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
             });
           }
         } else {
-          // Never store raw text into a lines cell: it would later be
-          // coerced to [] silently, losing the pasted data without a trace.
-          targetRow[field.key] = [];
+          // Never store raw text into a lines cell or silently clear existing
+          // data on an unparseable paste.
           unmatched.push({
             rowNumber: startRow + r + 1,
             fieldKey: field.key,
@@ -415,10 +421,10 @@ export function serializeQuickEntryRangeTsv(rows, fields, range) {
         cells.push(formatDateDmy(raw) || String(raw ?? ""));
       } else if (field.type === "boolean") {
         cells.push(raw ? (field.trueLabel || "نعم") : (field.falseLabel || "لا"));
+      } else if (field.type === "lines") {
+        cells.push(JSON.stringify(Array.isArray(raw) ? raw : []));
       } else if (typeof field.formatSummary === "function") {
         cells.push(String(field.formatSummary(raw, row) ?? ""));
-      } else if (field.type === "lines") {
-        cells.push(`${Array.isArray(raw) ? raw.length : 0} بنود`);
       } else {
         cells.push(String(raw ?? ""));
       }

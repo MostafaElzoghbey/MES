@@ -194,10 +194,14 @@ export class PocketBaseClient {
    * (all lines commit or all roll back). Throws ApiError; a 404 means the
    * running backend predates the endpoint and callers may fall back.
    */
-  async createProductionBatch(lines) {
+  async createProductionBatch(lines, { idempotencyKey = "" } = {}) {
+    const cleanKey = String(idempotencyKey || "").trim();
+    const headers = cleanKey ? { "Idempotency-Key": cleanKey } : undefined;
+    const body = cleanKey ? { lines, idempotencyKey: cleanKey } : { lines };
     return this.request("/api/production-batches", {
       method: "POST",
-      body: JSON.stringify({ lines }),
+      headers,
+      body: JSON.stringify(body),
     });
   }
 

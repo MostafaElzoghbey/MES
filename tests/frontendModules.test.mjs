@@ -44,6 +44,55 @@ function parseModuleExports(filePath, cache) {
   return exportsSet;
 }
 
+function stripComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+}
+
+function parseStaticImports(src) {
+  const cleaned = stripComments(src);
+  const imports = [];
+
+  // 1. Imports with a `from "..."` clause: default, named, namespace, or combinations.
+  const fromImportRe = /\bimport\s+([\s\S]*?)\s+from\s*["']([^"']+)["']/g;
+  for (const m of cleaned.matchAll(fromImportRe)) {
+    const clause = m[1].trim();
+    const specifier = m[2];
+    const requestedExports = [];
+
+    if (clause.startsWith("type ")) continue;
+
+    // Named imports `{ a, b as c }`
+    const namedMatch = clause.match(/\{([\s\S]*?)\}/);
+    if (namedMatch) {
+      for (const spec of namedMatch[1].split(",")) {
+        const importedName = spec.trim().split(/\s+as\s+/)[0]?.trim();
+        if (importedName) requestedExports.push(importedName);
+      }
+    }
+
+    // Default import (`foo` before `{`, `*`, or end of clause)
+    const withoutBraces = clause.replace(/\{[\s\S]*?\}/, "").trim();
+    if (withoutBraces && !withoutBraces.startsWith("*")) {
+      const defaultIdent = withoutBraces.split(",")[0]?.trim();
+      if (/^[A-Za-z0-9_$]+$/.test(defaultIdent)) {
+        requestedExports.push("default");
+      }
+    }
+
+    imports.push({ specifier, requestedExports });
+  }
+
+  // 2. Side-effect imports: `import "./module.js"`
+  const sideEffectRe = /(?:^|[;\n])\s*import\s*["']([^"']+)["']/g;
+  for (const m of cleaned.matchAll(sideEffectRe)) {
+    imports.push({ specifier: m[1], requestedExports: [] });
+  }
+
+  return imports;
+}
+
 test("all static ES module imports across frontend/js and index.html importmap resolve to valid exports", () => {
   const jsFiles = listJsFiles(FRONTEND_JS);
   const exportCache = new Map();
@@ -51,17 +100,17 @@ test("all static ES module imports across frontend/js and index.html importmap r
 
   for (const filePath of jsFiles) {
     const src = fs.readFileSync(filePath, "utf8");
-    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["']/g)) {
-      const specifier = m[2];
+    for (const { specifier, requestedExports } of parseStaticImports(src)) {
+      if (!specifier.startsWith(".")) continue;
       const targetPath = path.resolve(path.dirname(filePath), specifier);
       if (!fs.existsSync(targetPath)) {
         problems.push(`Missing file: ${path.relative(ROOT, filePath)} imports "${specifier}"`);
         continue;
       }
+      if (requestedExports.length === 0) continue;
       const targetExports = parseModuleExports(targetPath, exportCache);
-      for (const spec of m[1].split(",")) {
-        const importedName = spec.trim().split(/\s+as\s+/)[0]?.trim();
-        if (importedName && !targetExports.has(importedName)) {
+      for (const importedName of requestedExports) {
+        if (!targetExports.has(importedName)) {
           problems.push(
             `Missing export: "${importedName}" requested by ${path.relative(ROOT, filePath)} from "${specifier}"`
           );

@@ -43,9 +43,24 @@ export const PRODUCTION_SECTION_META = {
 const NOTE_TAG_REGEX = /^\[(?:تشغيلة:\s*[^|\]]+\s*\|\s*)?وصفة:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\]\s*(.*)$/s;
 const VALID_STATUS_VALUES = TRANSACTION_STATUSES.map((s) => s.value);
 
+function encodeNoteTagField(value) {
+  return String(value ?? "")
+    .replace(/%/g, "%25")
+    .replace(/\|/g, "%7C")
+    .replace(/\[/g, "%5B")
+    .replace(/\]/g, "%5D");
+}
+
+function decodeNoteTagField(value) {
+  return String(value ?? "").replace(
+    /%(25|5B|5D|7C)/gi,
+    (_, code) => ({ "25": "%", "5b": "[", "5d": "]", "7c": "|" })[code.toLowerCase()]
+  );
+}
+
 export function formatProductionNote({ recipeName = "", sectionLabel = "", userNotes = "" } = {}) {
-  const cleanRecipe = normalizeText(recipeName) || "وصفة غير محددة";
-  const cleanSection = normalizeText(sectionLabel) || "إنتاج";
+  const cleanRecipe = encodeNoteTagField(normalizeText(recipeName) || "وصفة غير محددة");
+  const cleanSection = encodeNoteTagField(normalizeText(sectionLabel) || "إنتاج");
   const cleanNotes = normalizeText(userNotes);
   const tag = `[وصفة: ${cleanRecipe} | ${cleanSection}]`;
   return cleanNotes ? `${tag} ${cleanNotes}` : tag;
@@ -64,8 +79,8 @@ export function extractProductionMeta(notes = "") {
   }
   return {
     hasTag: true,
-    recipeName: normalizeText(match[1]),
-    sectionLabel: normalizeText(match[2]),
+    recipeName: normalizeText(decodeNoteTagField(match[1])),
+    sectionLabel: normalizeText(decodeNoteTagField(match[2])),
     userNotes: normalizeText(match[3]),
   };
 }
@@ -427,7 +442,7 @@ export function validateProductionBatchLines({
   enforceStockCheck = true,
 } = {}) {
   const errors = [];
-  const cleanDate = toIsoDateString(transactionDate || getTodayIsoDate());
+  const cleanDate = toIsoDateString(transactionDate);
   if (!cleanDate) {
     errors.push("يرجى تحديد تاريخ عملية إنتاج صحيح.");
   }
@@ -587,6 +602,13 @@ export function validateProductionBatchLines({
   };
 }
 
+export function generateIdempotencyKey() {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `pbr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export async function postProductionBatch({
   recipe,
   transactionDate,
@@ -605,6 +627,7 @@ export async function postProductionBatch({
   dailyTransactions = [],
   enforceStockCheck = true,
   createRecordFn = null,
+  idempotencyKey = "",
 } = {}) {
   const validation = validateProductionBatchLines({
     recipe,
@@ -646,9 +669,10 @@ export async function postProductionBatch({
   // the request was sent) must NOT fall back, or a committed batch could
   // be posted twice.
   if (typeof createRecordFn !== "function") {
+    const batchKey = normalizeText(idempotencyKey) || generateIdempotencyKey();
     try {
       const lines = validation.payloadLines.map((entry) => entry.body);
-      const result = await pbClient.createProductionBatch(lines);
+      const result = await pbClient.createProductionBatch(lines, { idempotencyKey: batchKey });
       return {
         createdRecords: Array.isArray(result?.createdRecords) ? result.createdRecords : [],
         transactionNumbers: Array.isArray(result?.transactionNumbers) ? result.transactionNumbers : [],
@@ -656,8 +680,11 @@ export async function postProductionBatch({
         summary: validation.summary,
         warnings: validation.warnings,
         atomic: true,
+        idempotencyKey: result?.idempotencyKey || batchKey,
+        replayed: Boolean(result?.replayed),
       };
     } catch (err) {
+      err.idempotencyKey = batchKey;
       if (err?.status !== 404) throw attachPartial(err, [], []);
       // 404: endpoint absent on this backend — fall through to sequential.
     }
@@ -728,5 +755,6 @@ export const productionService = {
   buildProductionDraftFromRecipe,
   buildStockAvailabilityLookup,
   validateProductionBatchLines,
+  generateIdempotencyKey,
   postProductionBatch,
 };

@@ -11,8 +11,8 @@
 2. **الواجهة الأمامية (`frontend/js/`):**
    - `services/<entity>Service.js`: طبقة الاتصال عبر `api/pbClient.js`.
    - `pages/<entity>Page.js`: شاشة العرض باستخدام المكونات المشتركة (`dataTable.js`, `modal.js`, `quickEntryGridModal.js`, `excelModal.js`, `kpiGrid.js`) والمحركات (`tableEngine.js`, `quickEntryEngine.js`, `excelEngine.js`).
-   - شاشة وصفات التصنيع (`#boms` / `productionDetailsPage.js`) وشاشة الإنتاج (`#production` / `productionPage.js`) تقرأ من `productionDetails` وتصب الحركات المعتمدة أو المعلقة مباشرة في `dailyTransactions`.
-   - نشر دفعة الإنتاج يتم عبر endpoint ذرّي `POST /api/production-batches` (`productionBatches.pb.js`): كل الأسطر تُحفظ داخل DB transaction واحدة (تنجح كليًا أو تتراجع كليًا)، مع تجميع الأسطر متطابقة الترويسة تحت رقم عملية OP واحد. عند غياب الـendpoint (404) ترجع الواجهة للحفظ التسلسلي مع إرفاق ما تم إنشاؤه بأي خطأ.
+   - شاشة وصفات التصنيع (`#boms` / `productionDetailsPage.js`) تدير تعريف وصفات التصنيع في `productionDetails`؛ وشاشة الإنتاج (`#production` / `productionPage.js`) تقرأ الوصفات من `productionDetails` وتصب الحركات المعتمدة أو المسودة في `dailyTransactions`.
+   - نشر دفعة الإنتاج يتم عبر endpoint ذرّي ومضاد للتكرار `POST /api/production-batches` (`productionBatches.pb.js`): كل الأسطر تُحفظ مع سجل `productionBatchRequests` (`idempotency_key` فريد + `payload_hash`) داخل DB transaction واحدة (تنجح كليًا أو تتراجع كليًا). إعادة إرسال نفس المفتاح مع نفس البيانات ترجع نفس النتيجة (`replayed: true`) دون إنشاء حركات مكررة، بينما استخدامه مع بيانات مختلفة يرجع `409 Conflict`. عند غياب الـendpoint (404) ترجع الواجهة للحفظ التسلسلي مع إرفاق ما تم إنشاؤه بأي خطأ.
    - اختصارات تنقّل الأرقام (Shift+1..9) معطّلة عمدًا: ترقيم المواضع كان يعيد تعيين اختصارات الصفحات القائمة بصمت عند إدخال شاشات جديدة.
 
 3. **الاختبارات (`tests/`):**

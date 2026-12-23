@@ -80,6 +80,7 @@ migrate((app) => {
 
   const seeds = [
     {
+      id: "messeedpd000001",
       name: "جبن أبيض طازج 500 جم",
       lineId: whiteCheeseLine ? whiteCheeseLine.id : "",
       tone: "production",
@@ -90,6 +91,7 @@ migrate((app) => {
       complete: cheeseInputs.every(Boolean) && cheeseOutputs.every(Boolean),
     },
     {
+      id: "messeedpd000002",
       name: "سمن جاموسي صفيحة 16 كجم",
       lineId: gheeLine ? gheeLine.id : "",
       tone: "production",
@@ -101,11 +103,20 @@ migrate((app) => {
     },
   ];
 
+  const existsById = (id) => {
+    try {
+      return Boolean(app.findRecordById("productionDetails", id));
+    } catch (_) {
+      return false;
+    }
+  };
+
   for (const seed of seeds) {
     if (!seed.complete || seed.inputs.length === 0 || seed.outputs.length === 0) continue;
-    if (findByName("productionDetails", seed.name)) continue;
+    if (existsById(seed.id) || findByName("productionDetails", seed.name)) continue;
 
     const rec = new Record(pdCol);
+    rec.set("id", seed.id);
     rec.set("name", seed.name);
     rec.set("input_items", seed.inputs);
     rec.set("output_items", seed.outputs);
@@ -119,12 +130,13 @@ migrate((app) => {
 }, (app) => {
   const pdCol = app.findCollectionByNameOrId("productionDetails");
   if (!pdCol) return;
-  // Rollback removes only the records this seed planted (by name), never
-  // recipes the users created afterwards.
-  const seededNames = ["جبن أبيض طازج 500 جم", "سمن جاموسي صفيحة 16 كجم"];
-  for (const name of seededNames) {
+  // Rollback removes only records inserted by this migration (by stable ID),
+  // including renamed seeds, while preserving user-created recipes that share
+  // a stock name.
+  const seededIds = ["messeedpd000001", "messeedpd000002"];
+  for (const id of seededIds) {
     try {
-      const rec = app.findFirstRecordByData("productionDetails", "name", name);
+      const rec = app.findRecordById("productionDetails", id);
       if (rec) app.delete(rec);
     } catch (_) {
       // not seeded / already gone

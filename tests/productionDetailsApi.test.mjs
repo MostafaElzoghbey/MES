@@ -116,12 +116,27 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
 
   // Ensure unit relation exists for cheeseItem & pkgItem
   const cheeseBaseRel = relsJson.items.find((r) => r.item === cheeseItem.id && r.is_base);
-  const patchCheeseRel = await fetch(`${REL_URL}/${cheeseBaseRel.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ unit: kgUnit.id, wholesale_price: 90 }),
-  });
-  assert.equal(patchCheeseRel.status, 200);
+  if (cheeseBaseRel) {
+    const patchCheeseRel = await fetch(`${REL_URL}/${cheeseBaseRel.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ unit: kgUnit.id, wholesale_price: 90 }),
+    });
+    assert.equal(patchCheeseRel.status, 200);
+  } else {
+    const createCheeseRel = await fetch(REL_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item: cheeseItem.id,
+        unit: kgUnit.id,
+        is_base: false,
+        conversion_factor: 1,
+        wholesale_price: 90,
+      }),
+    });
+    assert.equal(createCheeseRel.status, 200);
+  }
 
   const pkgRelRes = await fetch(REL_URL, {
     method: "POST",
@@ -221,7 +236,65 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal((await fetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 400);
   assert.equal((await fetch(`${ACCOUNTS_URL}/${fgWh.id}`, { method: "DELETE" })).status, 400);
 
-  // 6. Clean up recipe and packaging relation
+  // 6. Changing section operation type must revalidate existing account pairs
+  const customOpRes = await fetch(opTypesUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "نوع عملية مقيد للاختبار",
+      tone: "issue",
+      allowed_from_sets: [cusSet.id],
+      allowed_to_sets: [cusSet.id],
+      is_active: true,
+    }),
+  });
+  assert.equal(customOpRes.status, 200);
+  const restrictedOp = await customOpRes.json();
+
+  const badOpSwapRes = await fetch(`${PD_URL}/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      input_operation_type: restrictedOp.id,
+    }),
+  });
+  assert.equal(badOpSwapRes.status, 400, "Changing input_operation_type must reject incompatible existing accounts");
+
+  // 7. Reject newly added line using an inactive unit
+  const inactiveUnitRes = await fetch(UNITS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "وحدة معطلة اختبار", is_active: false }),
+  });
+  assert.equal(inactiveUnitRes.status, 200);
+  const inactiveUnit = await inactiveUnitRes.json();
+  const inactiveUnitRelRes = await fetch(REL_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: pkgItem.id,
+      unit: inactiveUnit.id,
+      is_base: false,
+      conversion_factor: 1,
+    }),
+  });
+  assert.equal(inactiveUnitRelRes.status, 200);
+  const inactiveUnitRel = await inactiveUnitRelRes.json();
+  const badInactiveUnitRecipe = await fetch(PD_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "وصفة بوحدة معطلة",
+      input_items: [{ item: pkgItem.id, unit: inactiveUnit.id, default_quantity: 1, from_account: mainWh.id, to_account: lineWh.id }],
+      output_items: [{ item: cheeseItem.id, unit: kgUnit.id, default_quantity: 1, from_account: opAcc.id, to_account: fgWh.id }],
+    }),
+  });
+  assert.equal(badInactiveUnitRecipe.status, 400, "New recipe line using inactive unit must be rejected");
+
+  // 8. Clean up test fixtures
   assert.equal((await fetch(`${PD_URL}/${created.id}`, { method: "DELETE" })).status, 204);
   assert.equal((await fetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(`${REL_URL}/${inactiveUnitRel.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(`${UNITS_URL}/${inactiveUnit.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(`${opTypesUrl}/${restrictedOp.id}`, { method: "DELETE" })).status, 204);
 });

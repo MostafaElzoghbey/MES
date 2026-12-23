@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import { pbClient } from "../frontend/js/api/pbClient.js";
+import { buildProductionDraftFromRecipe, postProductionBatch } from "../frontend/js/services/productionService.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -14,7 +16,10 @@ const TEST_DATA_DIR = path.join(ROOT, "backend", "pb_data_production_test");
 const PD_URL = `${BASE_URL}/api/collections/productionDetails/records`;
 const TX_URL = `${BASE_URL}/api/collections/dailyTransactions/records`;
 const ACCOUNTS_URL = `${BASE_URL}/api/collections/accounts/records`;
+const SETS_URL = `${BASE_URL}/api/collections/accountsSets/records`;
+const OP_TYPES_URL = `${BASE_URL}/api/collections/operationTypes/records`;
 const ITEMS_URL = `${BASE_URL}/api/collections/items/records`;
+const REL_URL = `${BASE_URL}/api/collections/itemUnitsRelations/records`;
 const REORDER_URL = `${BASE_URL}/api/collections/reorderLevels/records`;
 
 test("PocketBase production flow posts zero-price movements from productionDetails into dailyTransactions and updates stock", async (t) => {
@@ -56,7 +61,10 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   const readLog = attachLogTail(pb);
 
+  const prevBaseUrl = pbClient.baseUrl;
+  pbClient.baseUrl = BASE_URL;
   t.after(() => {
+    pbClient.baseUrl = prevBaseUrl;
     pb.kill("SIGTERM");
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
@@ -73,10 +81,13 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   }
 
   // 2. Load seeded recipe and master data
-  const [pdJson, accountsJson, itemsJson, reorderJson] = await Promise.all([
+  const [pdJson, accountsJson, setsJson, opTypesJson, itemsJson, relsJson, reorderJson] = await Promise.all([
     fetch(`${PD_URL}?perPage=50`).then((r) => r.json()),
     fetch(`${ACCOUNTS_URL}?perPage=100`).then((r) => r.json()),
+    fetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
+    fetch(`${OP_TYPES_URL}?perPage=100`).then((r) => r.json()),
     fetch(`${ITEMS_URL}?perPage=50`).then((r) => r.json()),
+    fetch(`${REL_URL}?perPage=200`).then((r) => r.json()),
     fetch(`${REORDER_URL}?perPage=100`).then((r) => r.json()),
   ]);
 
@@ -95,52 +106,40 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   const today = new Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
-  // 3. Post input & output with price_list: "يدوي" and unit_price: 0 (no costing engine yet)
+  // 3. Exercise the real frontend production entry path (recipe -> draft -> postProductionBatch -> atomic endpoint)
   const inputLine = recipe.input_items[0];
-  const issueRes = await fetch(TX_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      transaction_date: todayIso,
-      transaction_number: "AUTO",
-      transaction_type: "صرف خامات للإنتاج",
-      from_account: inputLine.from_account,
-      to_account: inputLine.to_account,
-      item: inputLine.item,
-      unit: inputLine.unit,
-      quantity: inputLine.default_quantity,
-      price_list: "يدوي",
-      unit_price: 0,
-      status: "معتمد",
-      notes: "[وصفة: سمن جاموسي صفيحة 16 كجم | مدخلات]",
-    }),
-  });
-  assert.equal(issueRes.status, 200);
-  const issueTx = await issueRes.json();
-  assert.equal(issueTx.total_quantity, 25);
-  assert.equal(issueTx.total_price, 0);
-
   const outputLine = recipe.output_items[0];
-  const outputRes = await fetch(TX_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      transaction_date: todayIso,
-      transaction_number: "AUTO",
-      transaction_type: "إنتاج",
-      from_account: outputLine.from_account,
-      to_account: outputLine.to_account,
-      item: outputLine.item,
-      unit: outputLine.unit,
-      quantity: outputLine.default_quantity,
-      price_list: "يدوي",
-      unit_price: 0,
-      status: "معتمد",
-      notes: "[وصفة: سمن جاموسي صفيحة 16 كجم | مخرجات]",
-    }),
+  const draft = buildProductionDraftFromRecipe(recipe, {
+    multiplier: 1,
+    operationTypes: opTypesJson.items,
   });
-  assert.equal(outputRes.status, 200);
-  const outputTx = await outputRes.json();
+  const posted = await postProductionBatch({
+    recipe,
+    transactionDate: todayIso,
+    status: "معتمد",
+    multiplier: 1,
+    inputs: draft.inputs,
+    outputs: draft.outputs,
+    packaging: draft.packaging,
+    notes: "اختبار تكامل المسار الحقيقي",
+    accounts: accountsJson.items,
+    accountSets: setsJson.items,
+    items: itemsJson.items,
+    itemUnitsRelations: relsJson.items,
+    operationTypes: opTypesJson.items,
+    dailyTransactions: [],
+    enforceStockCheck: true,
+  });
+  assert.equal(posted.atomic, true, "postProductionBatch should use atomic /api/production-batches");
+  assert.equal(posted.createdRecords.length, 2);
+
+  const issueTx = posted.createdRecords.find((r) => r.item === inputLine.item && r.from_account === inputLine.from_account);
+  const outputTx = posted.createdRecords.find((r) => r.item === outputLine.item && r.to_account === outputLine.to_account);
+  assert.ok(issueTx, "Posted input transaction should exist");
+  assert.ok(outputTx, "Posted output transaction should exist");
+  assert.equal(issueTx.total_quantity, inputLine.default_quantity);
+  assert.equal(issueTx.total_price, 0);
+  assert.equal(outputTx.total_quantity, outputLine.default_quantity);
   assert.equal(outputTx.total_price, 0);
 
   // Verify raw milk reorderLevels.current_stock decreased by 25
@@ -201,6 +200,80 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   ).json();
   assert.equal(leftover.items.length, 0, "Rolled-back batch must not leave any records");
 
+  // 5b. Idempotency: replaying the exact same request with the same key returns
+  // the committed records (replayed: true) with ZERO duplicate ledger rows or
+  // extra stock movement; reusing the same key with a different payload returns 409.
+  const idempKey = "test-idemp-key-001";
+  const idempLine = atomicLine(1, "[اختبار عدم التكرار]");
+  const firstIdempRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
+    body: JSON.stringify({ idempotencyKey: idempKey, lines: [idempLine] }),
+  });
+  assert.equal(firstIdempRes.status, 200);
+  const firstIdempJson = await firstIdempRes.json();
+  assert.equal(firstIdempJson.replayed, false);
+  assert.equal(firstIdempJson.createdRecords.length, 1);
+
+  const stockAfterFirstIdemp = Number(
+    (await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
+  );
+  assert.equal(stockAfterFirstIdemp, stockBeforeBadBatch - 1);
+
+  const replayRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
+    body: JSON.stringify({ idempotencyKey: idempKey, lines: [idempLine] }),
+  });
+  assert.equal(replayRes.status, 200);
+  const replayJson = await replayRes.json();
+  assert.equal(replayJson.replayed, true);
+  assert.equal(replayJson.createdRecords.length, 1);
+  assert.equal(replayJson.createdRecords[0].id, firstIdempJson.createdRecords[0].id);
+  assert.deepEqual(replayJson.transactionNumbers, firstIdempJson.transactionNumbers);
+
+  const stockAfterReplay = Number(
+    (await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
+  );
+  assert.equal(stockAfterReplay, stockAfterFirstIdemp, "Replay must not move stock again");
+
+  const idempRows = await (
+    await fetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار عدم التكرار'")}`)
+  ).json();
+  assert.equal(idempRows.items.length, 1, "Replay must not create duplicate dailyTransactions");
+
+  const mismatchRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
+    body: JSON.stringify({ idempotencyKey: idempKey, lines: [atomicLine(2, "[اختبار عدم التكرار]")] }),
+  });
+  assert.equal(mismatchRes.status, 409, "Reusing an idempotency key with a different payload must return 409");
+
+  // 5c. Failed batch must roll back its idempotency key so a corrected retry can succeed.
+  const retryKey = "test-idemp-retry-after-fail";
+  const failedWithKey = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      idempotencyKey: retryKey,
+      lines: [{ ...atomicLine(1, "[اختبار استرداد مفتاح]"), item: "missingitem000" }],
+    }),
+  });
+  assert.equal(failedWithKey.status, 400);
+
+  const fixedWithSameKey = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      idempotencyKey: retryKey,
+      lines: [atomicLine(1, "[اختبار استرداد مفتاح]")],
+    }),
+  });
+  assert.equal(fixedWithSameKey.status, 200);
+  const fixedJson = await fixedWithSameKey.json();
+  assert.equal(fixedJson.replayed, false);
+  assert.equal(fixedJson.createdRecords.length, 1);
+
   const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
-  assert.equal(Number(stockAfterBadBatchRow.current_stock), stockBeforeBadBatch);
+  assert.equal(Number(stockAfterBadBatchRow.current_stock), stockAfterFirstIdemp - 1);
 });

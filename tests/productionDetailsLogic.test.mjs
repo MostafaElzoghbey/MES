@@ -96,8 +96,10 @@ test("productionDetails helpers parse lines, target keys, operation roles, and a
   );
 
   const outputAllowed = getAllowedAccountsForRecipeRole(ACCOUNTS, SETS, OPERATION_TYPES, "output");
-  assert.equal(outputAllowed.toAccounts.some((a) => a.id === "acc_cus"), false);
-  assert.equal(outputAllowed.toAccounts.some((a) => a.id === "acc_op"), false);
+  assert.deepEqual(
+    outputAllowed.toAccounts.map((a) => a.id),
+    ["acc_main", "acc_line_wh", "acc_fg"]
+  );
 
   const inputDefs = getDefaultAccountsForRecipeRole(ACCOUNTS, SETS, OPERATION_TYPES, "input");
   assert.deepEqual(inputDefs, { from_account: "acc_main", to_account: "acc_line_wh" });
@@ -302,6 +304,74 @@ test("validateProductionDetailPayload rejects a newly selected disabled operatio
   );
   assert.equal(res.valid, false);
   assert.ok(res.errors.some((m) => /معطّل/.test(m)), res.errors.join(" | "));
+});
+
+test("parsePositiveRecipeQuantity returns null when rounded value is zero", () => {
+  assert.equal(parsePositiveRecipeQuantity("0.0000001"), null);
+  assert.equal(parsePositiveRecipeQuantity("0.000001"), 0.000001);
+});
+
+test("validateProductionDetailPayload grandfathers only unchanged lines and revalidates changed lines and operation changes", () => {
+  const existing = {
+    id: "pd_legacy",
+    name: "وصفة قديمة",
+    input_operation_type: "op_issue",
+    output_operation_type: "op_prod",
+    packaging_operation_type: "op_issue",
+    input_items: [
+      { item: "itm_milk", unit: "unit_kg", default_quantity: 5, from_account: "acc_cus", to_account: "acc_line_wh" },
+    ],
+    output_items: [
+      { item: "itm_cheese", unit: "unit_kg", output_type: "منتج أساسي", default_quantity: 2, from_account: "acc_op", to_account: "acc_fg" },
+    ],
+    packaging_items: [],
+  };
+  const ctxWithLegacy = { ...CTX, existingRecords: [existing], currentId: "pd_legacy" };
+
+  // Unchanged legacy line stays valid
+  const unchangedRes = validateProductionDetailPayload(
+    { ...existing, notes: "تعديل ملاحظة فقط" },
+    ctxWithLegacy
+  );
+  assert.equal(unchangedRes.valid, true, unchangedRes.errors.join(" | "));
+
+  // Newly added/changed line reusing the legacy disallowed account must fail
+  const reuseDisallowedRes = validateProductionDetailPayload(
+    {
+      ...existing,
+      input_items: [
+        ...existing.input_items,
+        { item: "itm_whey", unit: "unit_kg", default_quantity: 1, from_account: "acc_cus", to_account: "acc_line_wh" },
+      ],
+    },
+    ctxWithLegacy
+  );
+  assert.equal(reuseDisallowedRes.valid, false);
+  assert.ok(reuseDisallowedRes.errors.some((m) => /غير متاح لدور/.test(m)), reuseDisallowedRes.errors.join(" | "));
+
+  // Changing section operation type must revalidate unchanged lines against the new op
+  const restrictedOpCtx = {
+    ...ctxWithLegacy,
+    operationTypes: [
+      ...OPERATION_TYPES,
+      {
+        id: "op_strict",
+        name: "عملية مقيدة",
+        tone: "issue",
+        allowed_from_sets: ["set_wh"],
+        allowed_to_sets: ["set_mfg"],
+        is_active: true,
+      },
+    ],
+  };
+  const changedOpRes = validateProductionDetailPayload(
+    {
+      ...existing,
+      input_operation_type: "op_strict",
+    },
+    restrictedOpCtx
+  );
+  assert.equal(changedOpRes.valid, false);
 });
 
 test("parseRecipeLinesFromExcel does not silently pick between duplicate names", () => {

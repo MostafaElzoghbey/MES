@@ -1761,10 +1761,7 @@ export function createDataTable(config) {
     }
 
     async function submitInlineRow() {
-      const record = {};
-      for (const field of quickEntryFields) {
-        record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
-      }
+      const record = { ...draft };
       if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
       await persistInlineRecord(record);
     }
@@ -2079,6 +2076,7 @@ export function createDataTable(config) {
       sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
     }
 
+    let clearedStaleFilter = false;
     for (const [colKey, selectEl] of quickSelectMap.entries()) {
       const col = columns.find((c) => c.key === colKey);
       const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
@@ -2096,8 +2094,20 @@ export function createDataTable(config) {
       if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
         selectEl.value = "__all__";
       } else {
-        selectEl.value = String(spec.values[0]);
+        const selectedVal = String(spec.values[0]);
+        const stillExists = options.some((opt) => String(opt.value) === selectedVal);
+        if (stillExists) {
+          selectEl.value = selectedVal;
+        } else {
+          delete state.filters[colKey];
+          selectEl.value = "__all__";
+          clearedStaleFilter = true;
+        }
       }
+    }
+    if (clearedStaleFilter) {
+      state.page = 1;
+      renderDataViews();
     }
 
     const activeCount = Object.entries(state.filters).filter(([k, spec]) => {
