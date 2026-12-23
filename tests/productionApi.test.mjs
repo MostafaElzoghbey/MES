@@ -463,6 +463,11 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   const dbVerify = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    const idxRow = dbVerify
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_pbr_created'")
+      .get();
+    assert.ok(idxRow, "idx_pbr_created index should exist on productionBatchRequests");
+
     const compactedRow = dbVerify
       .prepare("SELECT response_snapshot FROM productionBatchRequests WHERE idempotency_key = ?")
       .get(idempKey);
