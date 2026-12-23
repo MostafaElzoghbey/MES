@@ -103,6 +103,13 @@ migrate((app) => {
     },
   ];
 
+  const MIGRATION_KEY = "1796278800_seed_production_details";
+  app.db()
+    .newQuery(
+      "CREATE TABLE IF NOT EXISTS _mes_seed_registry (migration TEXT NOT NULL, collection TEXT NOT NULL, record_id TEXT NOT NULL, PRIMARY KEY (migration, collection, record_id))"
+    )
+    .execute();
+
   const existsById = (id) => {
     try {
       return Boolean(app.findRecordById("productionDetails", id));
@@ -126,20 +133,56 @@ migrate((app) => {
     rec.set("notes", seed.notes);
     rec.set("is_active", true);
     app.save(rec);
+
+    app.db()
+      .newQuery(
+        "INSERT OR IGNORE INTO _mes_seed_registry (migration, collection, record_id) VALUES ({:migration}, {:collection}, {:recordId})"
+      )
+      .bind({
+        migration: MIGRATION_KEY,
+        collection: "productionDetails",
+        recordId: rec.id,
+      })
+      .execute();
   }
 }, (app) => {
   const pdCol = app.findCollectionByNameOrId("productionDetails");
   if (!pdCol) return;
-  // Rollback removes only records inserted by this migration (by stable ID),
-  // including renamed seeds, while preserving user-created recipes that share
-  // a stock name.
-  const seededIds = ["messeedpd000001", "messeedpd000002"];
-  for (const id of seededIds) {
+  const MIGRATION_KEY = "1796278800_seed_production_details";
+
+  // Rollback deletes ONLY records recorded as inserted by this migration in
+  // `_mes_seed_registry`, so operator-created recipes (even if reusing a fixed
+  // ID or name after a skipped seed) are never deleted.
+  const rows = arrayOf(new DynamicModel({ record_id: "" }));
+  try {
+    app.db()
+      .newQuery(
+        "SELECT record_id FROM _mes_seed_registry WHERE migration = {:migration} AND collection = {:collection}"
+      )
+      .bind({ migration: MIGRATION_KEY, collection: "productionDetails" })
+      .all(rows);
+  } catch (_) {
+    // Registry absent means no ownership proof; delete nothing.
+    return;
+  }
+
+  for (const row of rows) {
+    const id = String(row.record_id || "").trim();
+    if (!id) continue;
     try {
       const rec = app.findRecordById("productionDetails", id);
       if (rec) app.delete(rec);
     } catch (_) {
-      // not seeded / already gone
+      // already gone
     }
+  }
+
+  try {
+    app.db()
+      .newQuery("DELETE FROM _mes_seed_registry WHERE migration = {:migration}")
+      .bind({ migration: MIGRATION_KEY })
+      .execute();
+  } catch (_) {
+    // ignore cleanup errors
   }
 });

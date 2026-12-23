@@ -29,7 +29,8 @@ routerAdd("POST", "/api/production-batches", (e) => {
 
   const text = (v) => String(v === null || v === undefined ? "" : v).trim();
   const headerKey =
-    headers["idempotency-key"]
+    headers.idempotency_key
+    || headers["idempotency-key"]
     || headers["Idempotency-Key"]
     || headers["IDEMPOTENCY-KEY"]
     || "";
@@ -82,17 +83,22 @@ routerAdd("POST", "/api/production-batches", (e) => {
       };
     }
 
-    const recordIds = parseJsonList(existingReq, "record_ids");
     const txNumbers = parseJsonList(existingReq, "transaction_numbers");
-    const replayedRecords = [];
-    for (const id of recordIds) {
-      const cleanId = text(id);
-      if (!cleanId) continue;
-      try {
-        const rec = targetApp.findRecordById("dailyTransactions", cleanId);
-        if (rec) replayedRecords.push(rec.publicExport());
-      } catch (_) {
-        // Record may have been removed later (e.g. a deleted draft).
+    const snapshotRecords = parseJsonList(existingReq, "response_snapshot");
+    let replayedRecords = snapshotRecords;
+
+    if (replayedRecords.length === 0) {
+      const recordIds = parseJsonList(existingReq, "record_ids");
+      replayedRecords = [];
+      for (const id of recordIds) {
+        const cleanId = text(id);
+        if (!cleanId) continue;
+        try {
+          const rec = targetApp.findRecordById("dailyTransactions", cleanId);
+          if (rec) replayedRecords.push(rec.publicExport());
+        } catch (_) {
+          // Legacy row without snapshot where the record was deleted later.
+        }
       }
     }
 
@@ -185,6 +191,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
         reqRec.set("payload_hash", payloadHash);
         reqRec.set("transaction_numbers", transactionNumbers);
         reqRec.set("record_ids", recordIds);
+        reqRec.set("response_snapshot", created);
         reqRec.set("group_count", transactionNumbers.length);
         txApp.save(reqRec);
       }

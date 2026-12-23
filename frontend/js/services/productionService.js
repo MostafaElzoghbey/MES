@@ -712,6 +712,7 @@ export async function postProductionBatch({
 
   const createdRecords = [];
   const transactionNumbers = [];
+  let attemptedCount = 0;
 
   try {
     for (const groupLines of headerGroups.values()) {
@@ -721,6 +722,7 @@ export async function postProductionBatch({
           ...groupLines[i],
           transaction_number: groupTxNumber,
         };
+        attemptedCount += 1;
         const created = await createFn(payload);
         createdRecords.push(created);
         if (i === 0 && created?.transaction_number) {
@@ -730,9 +732,18 @@ export async function postProductionBatch({
       }
     }
   } catch (err) {
-    // Sequential path is not atomic: surface exactly what was committed so
-    // the caller can warn about a partial batch instead of blindly retrying
-    // (a blind retry would duplicate the already-created lines).
+    // Sequential path is not atomic: surface both acknowledged records AND
+    // whether an attempted line had an ambiguous outcome (e.g. lost response
+    // or server 5xx on the very first line) so the caller locks the draft
+    // instead of inviting a duplicate retry.
+    const isAmbiguousStatus =
+      err?.status === 0
+      || err?.status === undefined
+      || err?.status === null
+      || Number(err?.status) >= 500;
+    err.sequentialFallback = true;
+    err.attemptedCount = attemptedCount;
+    err.ambiguousCommit = attemptedCount > 0 && isAmbiguousStatus;
     throw attachPartial(err, createdRecords, transactionNumbers);
   }
 

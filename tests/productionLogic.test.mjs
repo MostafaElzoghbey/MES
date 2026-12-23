@@ -607,6 +607,34 @@ test("postProductionBatch atomic path falls back to sequential creates only on H
     assert.equal(Boolean(fallbackRes.atomic), false);
     assert.equal(seqCalls, 4);
 
+    // 2b. Lost response (status 0) on the FIRST sequential create marks ambiguousCommit=true
+    dailyTransactionsService.create = async () => {
+      throw new ApiError("Timeout on line 1", 0);
+    };
+    await assert.rejects(
+      postProductionBatch(baseArgs),
+      (err) => {
+        assert.equal(err.sequentialFallback, true);
+        assert.equal(err.attemptedCount, 1);
+        assert.equal(err.partial, false);
+        assert.equal(err.ambiguousCommit, true);
+        return true;
+      }
+    );
+
+    // 2c. Clean 400 rejection on the first sequential create is NOT ambiguous
+    dailyTransactionsService.create = async () => {
+      throw new ApiError("Rejected", 400);
+    };
+    await assert.rejects(
+      postProductionBatch(baseArgs),
+      (err) => {
+        assert.equal(err.sequentialFallback, true);
+        assert.equal(err.ambiguousCommit, false);
+        return true;
+      }
+    );
+
     // 3. HTTP 400 does NOT fall back
     seqCalls = 0;
     pbClient.createProductionBatch = async () => {

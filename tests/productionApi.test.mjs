@@ -249,7 +249,40 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   });
   assert.equal(mismatchRes.status, 409, "Reusing an idempotency key with a different payload must return 409");
 
-  // 5c. Failed batch must roll back its idempotency key so a corrected retry can succeed.
+  // 5c. Header-only Idempotency-Key (PocketBase normalizes headers to snake_case
+  // `idempotency_key`), AND replay returns the original response snapshot even
+  // after a draft record is later edited or deleted.
+  const headerOnlyKey = "test-header-only-idemp-002";
+  const headerDraftLine = {
+    ...atomicLine(1, "[اختبار ترويسة فقط]"),
+    status: "مسودة",
+  };
+  const headerFirstRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": headerOnlyKey },
+    body: JSON.stringify({ lines: [headerDraftLine] }),
+  });
+  assert.equal(headerFirstRes.status, 200);
+  const headerFirstJson = await headerFirstRes.json();
+  assert.equal(headerFirstJson.replayed, false);
+  assert.equal(headerFirstJson.createdRecords.length, 1);
+  const createdDraftId = headerFirstJson.createdRecords[0].id;
+
+  // Delete the draft via dailyTransactions, then replay using header-only key.
+  assert.equal((await fetch(`${TX_URL}/${createdDraftId}`, { method: "DELETE" })).status, 204);
+
+  const headerReplayRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": headerOnlyKey },
+    body: JSON.stringify({ lines: [headerDraftLine] }),
+  });
+  assert.equal(headerReplayRes.status, 200);
+  const headerReplayJson = await headerReplayRes.json();
+  assert.equal(headerReplayJson.replayed, true);
+  assert.equal(headerReplayJson.createdRecords.length, 1, "Replay must return original snapshot even after draft deletion");
+  assert.equal(headerReplayJson.createdRecords[0].id, createdDraftId);
+
+  // 5d. Failed batch must roll back its idempotency key so a corrected retry can succeed.
   const retryKey = "test-idemp-retry-after-fail";
   const failedWithKey = await fetch(batchUrl, {
     method: "POST",

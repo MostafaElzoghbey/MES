@@ -59,6 +59,12 @@ migrate((app) => {
         maxSize: 500000,
       },
       {
+        name: "response_snapshot",
+        type: "json",
+        required: false,
+        maxSize: 2000000,
+      },
+      {
         name: "group_count",
         type: "number",
         required: false,

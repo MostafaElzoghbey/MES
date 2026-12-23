@@ -70,10 +70,14 @@ export function createProductionPage(container) {
     outputs: [],
     packaging: [],
     partiallyPosted: false,
+    unresolvedSubmission: false,
+    draftGeneration: 0,
     idempotencyKey: generateIdempotencyKey(),
   };
 
   function rotateBatchIdempotencyKey() {
+    batch.draftGeneration += 1;
+    batch.unresolvedSubmission = false;
     batch.idempotencyKey = generateIdempotencyKey();
   }
 
@@ -199,7 +203,9 @@ export function createProductionPage(container) {
   function loadRecipeIntoBatch(recipeId, { multiplier = "1" } = {}) {
     batch.recipeId = normalizeText(recipeId);
     batch.multiplier = String(multiplier ?? "1");
+    batch.draftGeneration += 1;
     batch.partiallyPosted = false;
+    batch.unresolvedSubmission = false;
     batch.idempotencyKey = generateIdempotencyKey();
     state.partialPost = null;
     const recipe = getSelectedRecipe();
@@ -912,6 +918,8 @@ export function createProductionPage(container) {
     if (!batch.idempotencyKey) {
       batch.idempotencyKey = generateIdempotencyKey();
     }
+    const submittedGeneration = batch.draftGeneration;
+    const submittedKey = batch.idempotencyKey;
 
     try {
       const result = await postProductionBatch({
@@ -930,7 +938,7 @@ export function createProductionPage(container) {
         operationTypes: state.operationTypes,
         dailyTransactions: state.dailyTransactions,
         enforceStockCheck: true,
-        idempotencyKey: batch.idempotencyKey,
+        idempotencyKey: submittedKey,
       });
 
       const opsText = result.transactionNumbers.length > 0
@@ -944,38 +952,51 @@ export function createProductionPage(container) {
         4500
       );
 
-      batch.notes = "";
-      loadRecipeIntoBatch(recipe.id, { multiplier: "1" });
+      if (batch.draftGeneration === submittedGeneration) {
+        batch.notes = "";
+        loadRecipeIntoBatch(recipe.id, { multiplier: "1" });
+      }
       state.submitting = false;
       state.activeTab = "ledger";
       await loadData();
       window.scrollTo?.({ top: 0, behavior: "smooth" });
     } catch (err) {
-      if (err?.idempotencyKey) {
-        // Keep the same key across retries of an unchanged draft so a lost
-        // response / timeout replays the committed batch instead of duplicating.
+      const sameDraft = batch.draftGeneration === submittedGeneration;
+      if (sameDraft && err?.idempotencyKey) {
+        // Keep the same key across retries ONLY if the user has not modified
+        // the draft while this request was in flight.
         batch.idempotencyKey = err.idempotencyKey;
       }
+      const isAmbiguousAtomic =
+        !err?.sequentialFallback
+        && (err?.status === 0 || Number(err?.status) >= 500);
+      if (sameDraft && isAmbiguousAtomic) {
+        batch.unresolvedSubmission = true;
+      }
       const partialCount = Array.isArray(err?.createdRecords) ? err.createdRecords.length : 0;
-      if (partialCount > 0) {
-        // Sequential fallback committed part of the batch. Merge the committed
-        // rows into local state immediately so a failed reload cannot hide them,
-        // lock this draft against accidental resubmission, and tell the user
-        // exactly which operations were posted.
-        const existingIds = new Set((state.dailyTransactions || []).map((r) => r?.id).filter(Boolean));
-        const newCommitted = err.createdRecords.filter((r) => r && (!r.id || !existingIds.has(r.id)));
-        if (newCommitted.length > 0) {
-          state.dailyTransactions = [...newCommitted, ...(state.dailyTransactions || [])];
-          state.productionRecords = state.dailyTransactions.filter((rec) =>
-            isProductionTransaction(rec, state.operationTypes, state.recipes)
-          );
+      if (partialCount > 0 || err?.ambiguousCommit) {
+        // Sequential fallback committed part of the batch OR lost the response
+        // to an attempted line without a durable receipt. Merge any acknowledged
+        // rows into local state immediately, lock this draft against duplicate
+        // resubmission, and tell the user to reconcile before starting again.
+        if (partialCount > 0) {
+          const existingIds = new Set((state.dailyTransactions || []).map((r) => r?.id).filter(Boolean));
+          const newCommitted = err.createdRecords.filter((r) => r && (!r.id || !existingIds.has(r.id)));
+          if (newCommitted.length > 0) {
+            state.dailyTransactions = [...newCommitted, ...(state.dailyTransactions || [])];
+            state.productionRecords = state.dailyTransactions.filter((rec) =>
+              isProductionTransaction(rec, state.operationTypes, state.recipes)
+            );
+          }
         }
         const ops = Array.isArray(err.transactionNumbers) && err.transactionNumbers.length
           ? err.transactionNumbers.join("، ")
           : "—";
-        const partialMsg =
-          `حفظ جزئي: تم ترحيل ${formatNumber(partialCount, 0)} سطر ضمن (${ops}) قبل الفشل (${err?.message || "خطأ"}). تم إيقاف إعادة الحفظ لمنع تكرار الأسطر؛ راجع هذه العمليات في السجل وصحّح أو اعكس الحركة من شاشة الحركات اليومية ثم اضغط «تأكيد المراجعة وبدء دفعة جديدة».`;
+        const partialMsg = partialCount > 0
+          ? `حفظ جزئي: تم ترحيل ${formatNumber(partialCount, 0)} سطر ضمن (${ops}) قبل الفشل (${err?.message || "خطأ"}). تم إيقاف إعادة الحفظ لمنع تكرار الأسطر؛ راجع هذه العمليات في السجل وصحّح أو اعكس الحركة من شاشة الحركات اليومية ثم اضغط «تأكيد المراجعة وبدء دفعة جديدة».`
+          : `تعذر تأكيد نتيجة حفظ السطر الأول عبر المسار التسلسلي (${err?.message || "فقدان الاستجابة"}). تم إيقاف إعادة الحفظ احترازياً لمنع تكرار الحركة؛ راجع سجل الإنتاج/الحركات اليومية أولاً ثم اضغط «تأكيد المراجعة وبدء دفعة جديدة».`;
         batch.partiallyPosted = true;
+        batch.unresolvedSubmission = true;
         state.partialPost = {
           count: partialCount,
           transactionNumbers: Array.isArray(err.transactionNumbers) ? [...err.transactionNumbers] : [],
@@ -1460,7 +1481,7 @@ export function createProductionPage(container) {
         }
       }
 
-      if (batch.recipeId && !batch.partiallyPosted) {
+      if (batch.recipeId && !batch.partiallyPosted && !batch.unresolvedSubmission) {
         const currentRecipe = state.recipes.find((r) => r.id === batch.recipeId && r.is_active !== false);
         if (!currentRecipe) {
           loadRecipeIntoBatch("");
