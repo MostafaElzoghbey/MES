@@ -92,5 +92,11 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  assertNotReferencedInRecipes(
+    (l) => String(l.item || "").trim() === record.id,
+    (recipeName) => `لا يمكن حذف الصنف لأنه مستخدم في وصفة التصنيع "${recipeName}".`
+  );
+
   return e.next();
 }, "items");

@@ -19,8 +19,8 @@ export const NAV_SECTIONS = [
   {
     title: "التصنيع والإنتاج",
     items: [
-      { id: "production", label: "أوامر الإنتاج والهالك", icon: "factory", status: "soon" },
-      { id: "boms", label: "وصفات التصنيع", icon: "layers", status: "soon" },
+      { id: "production", label: "الإنتاج", icon: "factory", status: "live" },
+      { id: "boms", label: "وصفات التصنيع", icon: "layers", status: "live" },
       { id: "quality-control", label: "جودة الخامات والإنتاج", icon: "checkCircle", status: "soon" },
       { id: "production-lines", label: "خطوط الإنتاج", icon: "cog", status: "live" },
     ],
@@ -63,19 +63,18 @@ export const NAV_SECTIONS = [
 ];
 
 /**
- * Returns all live (active) navigation items in sidebar order, assigning
- * single-digit shortcuts (1-9) to the first nine screens to avoid browser-reserved Alt+Number keys.
+ * Returns all live (active) navigation items in sidebar order.
+ * Numeric (Shift+1..9) navigation shortcuts are intentionally disabled:
+ * positional numbering silently reassigns shortcuts whenever a screen is
+ * inserted, which broke users' muscle memory. `shortcutKey` is kept as
+ * null for API compatibility with renderers that read it.
  */
 export function getLiveNavItems() {
   const live = [];
   for (const section of NAV_SECTIONS) {
     for (const item of section.items) {
       if (item.status === "live") {
-        const index = live.length + 1;
-        live.push({
-          ...item,
-          shortcutKey: index <= 9 ? String(index) : null,
-        });
+        live.push({ ...item, shortcutKey: null });
       }
     }
   }

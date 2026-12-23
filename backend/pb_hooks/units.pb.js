@@ -86,5 +86,11 @@ onRecordDelete((e) => {
     if (err instanceof BadRequestError) throw err;
   }
 
+  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  assertNotReferencedInRecipes(
+    (l) => String(l.unit || "").trim() === record.id,
+    (recipeName) => `لا يمكن حذف وحدة القياس لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
+  );
+
   return e.next();
 }, "units");

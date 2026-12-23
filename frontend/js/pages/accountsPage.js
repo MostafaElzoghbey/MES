@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
 import { accountsService, validateAccountPayload } from "../services/accountsService.js";
@@ -42,16 +42,6 @@ export function createAccountsPage(container) {
         accountSetSelectOptions.push({ value: accountSet.id, label: accountSet.name });
       }
     }
-  }
-
-  function formatDateTime(value) {
-    if (!value) return "—";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
   }
 
   async function loadAccounts() {

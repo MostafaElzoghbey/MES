@@ -20,6 +20,25 @@ onRecordDeleteRequest((e) => {
   return e.next();
 }, "itemUnitsRelations");
 
+onRecordDelete((e) => {
+  const record = e.record;
+  if (!record) return e.next();
+
+  const itemId = String(record.getString("item") || "").trim();
+  const unitId = String(record.getString("unit") || "").trim();
+  if (!itemId || !unitId) return e.next();
+
+  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  assertNotReferencedInRecipes(
+    (l) =>
+      String(l.item || "").trim() === itemId
+      && String(l.unit || "").trim() === unitId,
+    (recipeName) => `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
+  );
+
+  return e.next();
+}, "itemUnitsRelations");
+
 onRecordValidate((e) => {
   const record = e.record;
   if (!record) return e.next();
@@ -73,11 +92,13 @@ onRecordValidate((e) => {
     const orig = record.original();
     if (orig) {
       const origIsBase = Boolean(orig.getBool("is_base"));
+      const origItemId = normalizeText(orig.getString("item"));
+      const origUnitId = normalizeText(orig.getString("unit"));
       if (origIsBase) {
         if (!isBase) {
           throw new BadRequestError("لا يمكن تغيير الوحدة الأساسية إلى فرعية.");
         }
-        if (itemId !== normalizeText(orig.getString("item"))) {
+        if (itemId !== origItemId) {
           throw new BadRequestError("لا يمكن تغيير الصنف للوحدة الأساسية.");
         }
         if (conversionFactor !== 1) {
@@ -85,6 +106,15 @@ onRecordValidate((e) => {
         }
       } else if (isBase) {
         throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
+      }
+      if (origUnitId && (itemId !== origItemId || unitId !== origUnitId)) {
+        const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+        assertNotReferencedInRecipes(
+          (l) =>
+            normalizeText(l.item) === origItemId
+            && normalizeText(l.unit) === origUnitId,
+          (recipeName) => `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
+        );
       }
     }
   }

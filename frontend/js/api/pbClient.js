@@ -18,6 +18,12 @@ const FIELD_LABELS_AR = {
   current_stock: "الرصيد الحالي",
   max_stock: "الحد الأقصى",
   source_warehouse: "المخزن الممول",
+  input_items: "الأصناف المدخلة",
+  output_items: "الأصناف المخرجة",
+  packaging_items: "التعبئة والتغليف",
+  input_operation_type: "نوع عملية المدخلات",
+  output_operation_type: "نوع عملية المخرجات",
+  packaging_operation_type: "نوع عملية التعبئة",
   is_active: "الحالة",
   notes: "الملاحظات",
 };
@@ -179,6 +185,22 @@ export class PocketBaseClient {
   async create(collection, body) {
     return this.request(`/api/collections/${encodeURIComponent(collection)}/records`, {
       method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Post a whole production batch atomically via the server endpoint
+   * (all lines commit or all roll back). Throws ApiError; a 404 means the
+   * running backend predates the endpoint and callers may fall back.
+   */
+  async createProductionBatch(lines, { idempotencyKey = "" } = {}) {
+    const cleanKey = String(idempotencyKey || "").trim();
+    const headers = cleanKey ? { "Idempotency-Key": cleanKey } : undefined;
+    const body = cleanKey ? { lines, idempotencyKey: cleanKey } : { lines };
+    return this.request("/api/production-batches", {
+      method: "POST",
+      headers,
       body: JSON.stringify(body),
     });
   }

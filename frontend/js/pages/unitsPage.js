@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { unitsService, validateUnitPayload } from "../services/unitsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
@@ -19,16 +19,6 @@ export function createUnitsPage(container) {
     loading: true,
     error: null,
   };
-
-  function formatDateTime(value) {
-    if (!value) return "—";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
-  }
 
   async function loadUnits() {
     const savedY = window.scrollY;

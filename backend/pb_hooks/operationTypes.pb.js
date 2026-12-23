@@ -193,6 +193,28 @@ onRecordDelete((e) => {
   if (!record) return e.next();
 
   const name = String(record.getString("name") || "").trim();
+
+  // The recipes guard keys on the record id, not the name, so it must run
+  // even when the name is empty/legacy — before the early return below.
+  try {
+    const pdCol = $app.findCollectionByNameOrId("productionDetails");
+    if (pdCol) {
+      const linkedRecipes = $app.findRecordsByFilter(
+        "productionDetails",
+        "input_operation_type = {:id} || output_operation_type = {:id} || packaging_operation_type = {:id}",
+        "",
+        1,
+        0,
+        { id: record.id }
+      );
+      if (linkedRecipes.length > 0) {
+        throw new BadRequestError("لا يمكن حذف نوع العملية لأنه مرتبط بإحدى وصفات التصنيع.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   if (!name) return e.next();
 
   try {

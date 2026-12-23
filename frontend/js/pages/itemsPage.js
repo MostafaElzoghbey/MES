@@ -1,6 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { itemsSetsService } from "../services/itemsSetsService.js";
 import { itemFamiliesService } from "../services/itemFamiliesService.js";
@@ -71,16 +71,6 @@ export function createItemsPage(container) {
         itemFamilySelectOptions.push({ value: family.id, label: family.name });
       }
     }
-  }
-
-  function formatDateTime(value) {
-    if (!value) return "—";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
   }
 
   async function loadItems() {

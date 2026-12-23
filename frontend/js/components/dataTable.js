@@ -1559,6 +1559,19 @@ export function createDataTable(config) {
   /* High-Speed Inline Quick-Entry Bar & Multi-Row Grid                       */
   /* ------------------------------------------------------------------------ */
 
+  let quickEntryInlineCleanup = null;
+
+  function clearQuickEntryInlineCleanup() {
+    if (typeof quickEntryInlineCleanup === "function") {
+      try {
+        quickEntryInlineCleanup();
+      } catch {
+        // ignore cleanup error
+      }
+      quickEntryInlineCleanup = null;
+    }
+  }
+
   function openBatchQuickEntryGrid() {
     if (!quickEntryEnabled) return;
     openQuickEntryGridModal({
@@ -1583,6 +1596,7 @@ export function createDataTable(config) {
 
   function renderQuickEntryBar({ focusFirst = false } = {}) {
     if (!quickEntrySlot) return;
+    clearQuickEntryInlineCleanup();
     clearChildren(quickEntrySlot);
 
     if (!quickEntryEnabled || !state.quickEntryOpen) {
@@ -1642,20 +1656,23 @@ export function createDataTable(config) {
     }, [createIcon("plus", { size: 14 }), el("span", { text: "حفظ وإضافة آخر" })]);
     setTooltip(submitBtn, "حفظ السطر والبقاء هنا لإدخال التالي فوراً", "Enter");
 
-    async function submitInlineRow() {
+    async function persistInlineRecord(initialRecord) {
       if (submitting) return;
-      const record = {};
+      // One normalization path for both the default field bar and custom
+      // inline editors: coerce known fields and default is_active.
+      const record = { ...(initialRecord || {}) };
       for (const field of quickEntryFields) {
-        record[field.key] = coerceQuickEntryValue(field, draft[field.key], draft);
+        if (field.key in record) {
+          record[field.key] = coerceQuickEntryValue(field, record[field.key], record);
+        }
       }
       if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
-
       if (typeof quickEntry.validate === "function") {
         const err = quickEntry.validate(record, state.rows, null);
         if (err) {
           errorEl.textContent = err;
           errorEl.hidden = false;
-          return;
+          return false;
         }
       }
 
@@ -1676,12 +1693,77 @@ export function createDataTable(config) {
           renderDataViews();
         }
         renderQuickEntryBar({ focusFirst: true });
+        return true;
       } catch (err) {
         errorEl.textContent = err?.message || "تعذر حفظ السجل.";
         errorEl.hidden = false;
         submitting = false;
         submitBtn.disabled = false;
+        return false;
       }
+    }
+
+    if (typeof quickEntry.renderInlineBar === "function") {
+      const customBodyEl = el("div", { className: "qe-inline-bar__custom-body" });
+      const headEl = el("div", { className: "qe-inline-bar__head" }, [
+        el("div", { className: "qe-inline-bar__title" }, [
+          createIcon("plus", { size: 15 }),
+          el("span", { text: "الإدخال السريع" }),
+          counterBadge,
+        ]),
+        el("div", { className: "qe-inline-bar__actions" }, [
+          carryToggleBtn,
+          gridBtn,
+          closeBtn,
+        ]),
+      ]);
+      const footerActionsEl = el("div", { className: "qe-inline-bar__custom-foot" }, [
+        submitBtn,
+      ]);
+      const inlineBar = el("div", { className: "qe-inline-bar qe-inline-bar--custom" }, [
+        headEl,
+        errorEl,
+        customBodyEl,
+        footerActionsEl,
+      ]);
+      quickEntrySlot.appendChild(inlineBar);
+      let customCleanup = null;
+      let customFailed = false;
+      try {
+        customCleanup = quickEntry.renderInlineBar({
+          container: customBodyEl,
+          draft,
+          lastRecord: state.quickEntryLastRecord,
+          carryOver: state.quickEntryCarryOver,
+          focusFirst,
+          submitBtn,
+          errorEl,
+          onClose: () => toggleQuickEntryBar(false),
+          onToggleCarryOver: () => carryToggleBtn.click(),
+          onSubmit: persistInlineRecord,
+        });
+      } catch (err) {
+        // A broken custom editor must not leave a half-built bar with a
+        // dead submit button: tear it down and fall back to the default
+        // field-based bar below.
+        customFailed = true;
+        inlineBar.remove();
+        clearChildren(quickEntrySlot);
+        errorEl.textContent = err?.message || "تعذر فتح محرر الإدخال المخصص.";
+        errorEl.hidden = false;
+      }
+      if (!customFailed) {
+        if (typeof customCleanup === "function") {
+          quickEntryInlineCleanup = customCleanup;
+        }
+        return;
+      }
+    }
+
+    async function submitInlineRow() {
+      const record = { ...draft };
+      if (quickEntrySupportsActiveField && !("is_active" in record)) record.is_active = true;
+      await persistInlineRecord(record);
     }
 
     submitBtn.addEventListener("click", submitInlineRow);
@@ -1994,13 +2076,38 @@ export function createDataTable(config) {
       sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
     }
 
+    let clearedStaleFilter = false;
     for (const [colKey, selectEl] of quickSelectMap.entries()) {
+      const col = columns.find((c) => c.key === colKey);
+      const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
+      // Compare against the signature stored at last build instead of
+      // re-reading the DOM options on every toolbar sync (per keystroke).
+      const nextSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
+      if (selectEl.__optsSig !== nextSig) {
+        selectEl.__optsSig = nextSig;
+        selectEl.replaceChildren(
+          el("option", { value: "__all__", text: col?.quickFilterAllLabel || `كل ${col?.label || ""}` }),
+          ...options.map((opt) => el("option", { value: String(opt.value), text: opt.label }))
+        );
+      }
       const spec = state.filters[colKey];
       if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
         selectEl.value = "__all__";
       } else {
-        selectEl.value = String(spec.values[0]);
+        const selectedVal = String(spec.values[0]);
+        const stillExists = options.some((opt) => String(opt.value) === selectedVal);
+        if (stillExists) {
+          selectEl.value = selectedVal;
+        } else {
+          delete state.filters[colKey];
+          selectEl.value = "__all__";
+          clearedStaleFilter = true;
+        }
       }
+    }
+    if (clearedStaleFilter) {
+      state.page = 1;
+      renderDataViews();
     }
 
     const activeCount = Object.entries(state.filters).filter(([k, spec]) => {
@@ -3001,11 +3108,16 @@ export function createDataTable(config) {
         ),
       ]);
 
+      selectEl.__optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
       selectEl.addEventListener("change", () => {
         if (selectEl.value === "__all__") {
           setColumnFilter(col.key, null);
         } else {
-          const matchedOpt = options.find((o) => String(o.value) === selectEl.value);
+          // Read fresh options: the page may have replaced the array since
+          // this handler was bound, and the captured list would be stale.
+          const freshOptions = columns.find((c) => c.key === col.key)?.filterOptions;
+          const matchedOpt = (Array.isArray(freshOptions) ? freshOptions : options)
+            .find((o) => String(o.value) === selectEl.value);
           setColumnFilter(col.key, {
             operator: "in",
             values: [matchedOpt ? matchedOpt.value : selectEl.value],
@@ -3444,6 +3556,7 @@ export function createDataTable(config) {
       while (shortcutCleanups.length > 0) {
         shortcutCleanups.pop()?.();
       }
+      clearQuickEntryInlineCleanup();
       closeFilterPopover();
       closeColumnsPopover();
       closeActiveActionMenu();

@@ -275,3 +275,116 @@ test("Excel-like range helpers support normalization, fill-down, TSV copy, clear
   assert.equal(rows.length, 1);
   assert.equal(rows[0].name, "");
 });
+
+test("lines fields deep-clone nested row objects on defaults/carryOver/fillDown and serialize cleanly", () => {
+  const fields = [
+    { key: "name", label: "الاسم", type: "text", unique: true, required: true },
+    {
+      key: "input_items",
+      label: "المدخلات",
+      type: "lines",
+      carryOver: true,
+      defaultValue: () => [],
+      isEmpty: (raw) => !Array.isArray(raw) || raw.length === 0,
+      formatSummary: (raw) => `${Array.isArray(raw) ? raw.length : 0} خامات`,
+    },
+  ];
+
+  const prev = {
+    name: "جبن أبيض",
+    input_items: [{ item: "milk", unit: "kg", default_quantity: 10 }],
+  };
+  const carried = buildQuickEntryDefaults(fields, prev, { carryOver: true });
+  assert.equal(carried.name, "");
+  assert.deepEqual(carried.input_items, prev.input_items);
+  assert.notEqual(carried.input_items, prev.input_items);
+  assert.notEqual(carried.input_items[0], prev.input_items[0]);
+
+  carried.input_items[0].default_quantity = 20;
+  assert.equal(prev.input_items[0].default_quantity, 10);
+
+  assert.equal(isQuickEntryRowEmpty({ name: "", input_items: [] }, fields), true);
+  assert.equal(isQuickEntryRowEmpty(prev, fields), false);
+
+  const gridRows = [
+    { name: "وصفة 1", input_items: [{ item: "a", default_quantity: 5 }] },
+    buildQuickEntryDefaults(fields),
+  ];
+  const filled = fillDownQuickEntryRange(gridRows, fields, { r1: 0, r2: 1, c1: 1, c2: 1 });
+  assert.equal(filled, 1);
+  assert.deepEqual(gridRows[1].input_items, [{ item: "a", default_quantity: 5 }]);
+  assert.notEqual(gridRows[1].input_items[0], gridRows[0].input_items[0]);
+
+  const tsv = serializeQuickEntryRangeTsv(gridRows, fields, { r1: 0, r2: 0, c1: 0, c2: 1 });
+  assert.equal(tsv, 'وصفة 1\t[{"item":"a","default_quantity":5}]');
+
+  const cleared = clearQuickEntryRange(gridRows, fields, { r1: 1, r2: 1, c1: 1, c2: 1 });
+  assert.equal(cleared, 1);
+  assert.deepEqual(gridRows[1].input_items, []);
+});
+
+test("lines cells paste via parsePastedText and report unmatched instead of storing raw text", () => {
+  const fields = [
+    {
+      key: "input_items",
+      label: "المدخلات",
+      type: "lines",
+      parsePastedText: (raw) =>
+        raw.startsWith("[")
+          ? JSON.parse(raw)
+          : (() => { throw new Error("bad"); })(),
+    },
+  ];
+
+  const rows = [{ input_items: [] }];
+  const ok = applyQuickEntryPasteMatrix(rows, fields, [['[{"item":"a","default_quantity":2}]']]);
+  assert.deepEqual(ok.unmatched, []);
+  assert.deepEqual(rows[0].input_items, [{ item: "a", default_quantity: 2 }]);
+
+  const rows2 = [{ input_items: [{ item: "keep", default_quantity: 9 }] }];
+  const bad = applyQuickEntryPasteMatrix(rows2, fields, [["نص حر لا يُفهم"]]);
+  assert.equal(bad.unmatched.length, 1);
+  assert.equal(bad.unmatched[0].fieldKey, "input_items");
+  assert.deepEqual(rows2[0].input_items, [{ item: "keep", default_quantity: 9 }]);
+
+  // Explicit "[]" is accepted as a deliberate clear
+  const clearedByJson = applyQuickEntryPasteMatrix(rows2, fields, [["[]"]]);
+  assert.deepEqual(clearedByJson.unmatched, []);
+  assert.deepEqual(rows2[0].input_items, []);
+
+  // Without a parser, non-JSON text is reported unmatched and leaves existing value intact.
+  const plainFields = [{ key: "input_items", label: "المدخلات", type: "lines" }];
+  const rows3 = [{ input_items: [{ item: "keep", default_quantity: 3 }] }];
+  const plain = applyQuickEntryPasteMatrix(rows3, plainFields, [["جبن | كيلو | 2"]]);
+  assert.equal(plain.unmatched.length, 1);
+  assert.deepEqual(rows3[0].input_items, [{ item: "keep", default_quantity: 3 }]);
+
+  // Invalid JSON starting with "[" also leaves existing value intact
+  const badJson = applyQuickEntryPasteMatrix(rows3, plainFields, [["[broken"]]);
+  assert.equal(badJson.unmatched.length, 1);
+  assert.deepEqual(rows3[0].input_items, [{ item: "keep", default_quantity: 3 }]);
+
+  // Deliberate valid "[]" clears the cell even without a custom parser
+  const plainClear = applyQuickEntryPasteMatrix(rows3, plainFields, [["[]"]]);
+  assert.deepEqual(plainClear.unmatched, []);
+  assert.deepEqual(rows3[0].input_items, []);
+});
+
+test("carry-over deep-clones nested line data and normalizes null sources", () => {
+  const fields = [
+    { key: "input_items", label: "المدخلات", type: "lines", carryOver: true },
+    { key: "notes", label: "ملاحظات", type: "text", carryOver: true },
+  ];
+  const prev = { input_items: [{ meta: { tags: ["x"], qty: { n: 1 } } }], notes: null };
+  const carried = buildQuickEntryDefaults(fields, prev, { carryOver: true });
+  carried.input_items[0].meta.tags.push("y");
+  carried.input_items[0].meta.qty.n = 99;
+  assert.deepEqual(prev.input_items[0].meta.tags, ["x"]);
+  assert.equal(prev.input_items[0].meta.qty.n, 1);
+  assert.equal(carried.notes, "");
+
+  const gridRows = [{ input_items: null, notes: null }, { input_items: [], notes: "" }];
+  fillDownQuickEntryRange(gridRows, fields, { r1: 0, r2: 1, c1: 0, c2: 1 });
+  assert.deepEqual(gridRows[1].input_items, []);
+  assert.equal(gridRows[1].notes, "");
+});

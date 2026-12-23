@@ -717,6 +717,16 @@ export function coerceImportedValue(raw, col) {
     return matched ? matched.value : normalizeText(raw);
   }
 
+  if (col?.preserveNewlines) {
+    return String(raw ?? "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .join("\n")
+      .trim();
+  }
+
   return normalizeText(raw);
 }
 

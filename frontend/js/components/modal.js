@@ -5,6 +5,8 @@ import { hideTooltipImmediate, setTooltip } from "./tooltip.js";
 
 const modalRoot = () => document.getElementById("modal-root");
 let modalSeq = 0;
+let activeModalId = 0;
+let activeModalTeardown = null;
 
 function syncBodyOverlayLock() {
   const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
@@ -14,6 +16,10 @@ function syncBodyOverlayLock() {
 
 export function closeModal() {
   hideTooltipImmediate();
+  const teardown = activeModalTeardown;
+  activeModalTeardown = null;
+  activeModalId = 0;
+  if (typeof teardown === "function") teardown();
   const root = modalRoot();
   if (root) clearChildren(root);
   syncBodyOverlayLock();
@@ -26,20 +32,40 @@ function getFocusableElements(container) {
   )].filter((node) => node.offsetParent !== null || node === document.activeElement);
 }
 
-export function openModal({ title, body, footer, small = false, wide = false, onClose = null, onSubmitShortcut = null }) {
+export function openModal({ title, body, footer, small = false, wide = false, onClose = null, onBeforeClose = null, onSubmitShortcut = null }) {
   const root = modalRoot();
   if (!root) return () => {};
 
   hideTooltipImmediate();
   const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (typeof activeModalTeardown === "function") {
+    activeModalTeardown();
+    activeModalTeardown = null;
+  }
   clearChildren(root);
 
-  const titleId = `modal-title-${++modalSeq}`;
+  const instanceId = ++modalSeq;
+  activeModalId = instanceId;
+  const titleId = `modal-title-${instanceId}`;
   let closed = false;
 
-  const handleClose = () => {
-    if (closed) return;
+  let closeGuardInFlight = false;
+  const handleClose = async () => {
+    if (closed || closeGuardInFlight || activeModalId !== instanceId) return;
+    if (typeof onBeforeClose === "function") {
+      closeGuardInFlight = true;
+      let allowed = false;
+      try {
+        allowed = await onBeforeClose();
+      } catch (_) {
+        allowed = false;
+      }
+      closeGuardInFlight = false;
+      if (!allowed || closed || activeModalId !== instanceId) return;
+    }
     closed = true;
+    activeModalTeardown = null;
+    activeModalId = 0;
     document.removeEventListener("keydown", onKeyDown);
     closeModal();
     if (previouslyFocused && document.contains(previouslyFocused)) {
@@ -47,6 +73,12 @@ export function openModal({ title, body, footer, small = false, wide = false, on
     }
     if (typeof onClose === "function") onClose();
   };
+
+  const teardownInstance = () => {
+    closed = true;
+    document.removeEventListener("keydown", onKeyDown);
+  };
+  activeModalTeardown = teardownInstance;
 
   const closeIconBtn = el("button", {
     type: "button",

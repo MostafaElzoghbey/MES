@@ -359,7 +359,12 @@ export function openQuickEntryGridModal({
     const isSingleCell = matrix.length === 1 && matrix[0].length === 1;
     // Single-cell paste into text/number inputs: let native paste happen normally;
     // for select/boolean cells or multi-cell pastes, resolve & apply via matrix helper.
-    if (isSingleCell && startField?.type !== "enum" && startField?.type !== "boolean") {
+    if (
+      isSingleCell
+      && startField?.type !== "enum"
+      && startField?.type !== "boolean"
+      && startField?.type !== "lines"
+    ) {
       return false;
     }
 
@@ -392,6 +397,170 @@ export function openQuickEntryGridModal({
       showToast(`تم لصق ${formatNumber(matrix.length, 0)} سطر في جدول الإدخال السريع.`, "info", 2200);
     }
     return true;
+  }
+
+  let activeLinesPopover = null;
+
+  function closeActiveLinesPopover({ restoreFocus = false, appendPendingRow = true } = {}) {
+    if (!activeLinesPopover) return;
+    const state = activeLinesPopover;
+    activeLinesPopover = null;
+    try {
+      state.cleanup?.();
+    } catch {
+      // ignore editor cleanup errors
+    }
+    state.popover?.remove();
+    if (
+      appendPendingRow
+      && state.rowIdx === rows.length - 1
+      && !isQuickEntryRowEmpty(state.rowData, fields)
+    ) {
+      rows.push(buildQuickEntryDefaults(fields));
+      renderBody();
+    } else {
+      runValidationAndSyncSummary();
+    }
+    if (restoreFocus) {
+      const targetBtn = getCellInput(state.rowIdx, state.colIdx);
+      targetBtn?.focus({ preventScroll: true });
+    }
+  }
+
+  function openLinesPopover({ triggerEl, field, rowData, rowIdx, colIdx }) {
+    if (isQuickEntryFieldReadOnly(field, rowData)) return;
+    if (activeLinesPopover && activeLinesPopover.triggerEl === triggerEl) {
+      closeActiveLinesPopover({ restoreFocus: true });
+      return;
+    }
+    closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
+
+    const headerTitle = el("span", {
+      className: "qe-lines-popover__title",
+      text: `${field.label} — صف ${formatNumber(rowIdx + 1, 0)}`,
+    });
+    const doneBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary btn-sm",
+      text: "تم",
+      onClick: () => closeActiveLinesPopover({ restoreFocus: true }),
+    });
+    const contentEl = el("div", { className: "qe-lines-popover__body" });
+    const popoverEl = el("div", {
+      className: "qe-lines-popover",
+      dir: "rtl",
+    }, [
+      el("div", { className: "qe-lines-popover__head" }, [headerTitle, doneBtn]),
+      contentEl,
+    ]);
+    const popoverHost = triggerEl.closest?.(".modal-dialog") || document.body;
+    popoverHost.appendChild(popoverEl);
+
+    const positionPopover = () => {
+      if (!popoverEl.isConnected || !triggerEl.isConnected) return;
+      const rect = triggerEl.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const popWidth = Math.min(880, vw - 24);
+      popoverEl.style.width = `${popWidth}px`;
+
+      const rightAlignedLeft = rect.right - popWidth;
+      const clampedLeft = Math.max(12, Math.min(rightAlignedLeft, vw - popWidth - 12));
+      popoverEl.style.left = `${clampedLeft}px`;
+
+      const spaceBelow = vh - rect.bottom - 14;
+      const spaceAbove = rect.top - 14;
+      if (spaceBelow >= 260 || spaceBelow >= spaceAbove) {
+        popoverEl.style.top = `${Math.min(rect.bottom + 6, vh - 160)}px`;
+        popoverEl.style.bottom = "";
+        popoverEl.style.maxHeight = `${Math.max(220, Math.min(540, spaceBelow))}px`;
+      } else {
+        popoverEl.style.bottom = `${Math.max(12, vh - rect.top + 6)}px`;
+        popoverEl.style.top = "";
+        popoverEl.style.maxHeight = `${Math.max(220, Math.min(540, spaceAbove))}px`;
+      }
+    };
+
+    positionPopover();
+
+    const onOutsidePointerDown = (e) => {
+      if (!popoverEl.isConnected) return;
+      if (popoverEl.contains(e.target) || triggerEl.contains(e.target)) return;
+      if (e.target.closest?.(".searchable-select__popover, .multi-select__popover")) return;
+      closeActiveLinesPopover({ restoreFocus: false });
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".searchable-select__popover, .multi-select__popover")) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      closeActiveLinesPopover({ restoreFocus: true });
+    };
+
+    window.addEventListener("resize", positionPopover);
+    document.addEventListener("pointerdown", onOutsidePointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+
+    // Register the popover (and its cleanup) BEFORE invoking the editor, so
+    // an editor that throws cannot leak the popover element and listeners
+    // with no handle to close them.
+    let editorCleanup = null;
+    activeLinesPopover = {
+      popover: popoverEl,
+      triggerEl,
+      rowData,
+      rowIdx,
+      colIdx,
+      cleanup: () => {
+        try {
+          editorCleanup?.();
+        } catch {
+          // ignore
+        }
+        window.removeEventListener("resize", positionPopover);
+        document.removeEventListener("pointerdown", onOutsidePointerDown, true);
+        document.removeEventListener("keydown", onKeyDown, true);
+      },
+    };
+
+    if (typeof field.renderPopoverContent === "function") {
+      try {
+        editorCleanup = field.renderPopoverContent({
+        container: contentEl,
+        value: Array.isArray(rowData[field.key]) ? rowData[field.key] : [],
+        rowData,
+        rowIdx,
+        allRows: rows,
+        reposition: positionPopover,
+        onUpdate: (nextLines) => {
+          rowData[field.key] = Array.isArray(nextLines) ? nextLines : [];
+          triggerEl.__syncSummary?.();
+          if (typeof onFieldChange === "function") {
+            onFieldChange(rowData, field.key, rows, rowIdx);
+            syncRowCellsInDom(rowIdx, colIdx);
+          }
+          runValidationAndSyncSummary();
+          positionPopover();
+        },
+        close: () => closeActiveLinesPopover({ restoreFocus: true }),
+        });
+      } catch (err) {
+        closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
+        showToast(err?.message || "تعذر فتح محرر الأسطر.", "error");
+        return;
+      }
+    }
+
+    requestAnimationFrame(() => {
+      if (!popoverEl.isConnected || popoverEl.contains(document.activeElement)) return;
+      const preferred = contentEl.querySelector(
+        'input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), button:not(:disabled)'
+      ) || doneBtn;
+      preferred?.focus({ preventScroll: true });
+    });
   }
 
   function syncRowCellsInDom(rowIdx, changedColIdx = -1) {
@@ -429,6 +598,10 @@ export function openQuickEntryGridModal({
           cellEl.__multiSelect.setDisabled(isRO);
         }
         cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+      } else if (f.type === "lines") {
+        cellEl.__syncSummary?.();
+        cellEl.disabled = isRO;
+        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
       } else if (cellEl.tagName === "INPUT") {
         cellEl.value = f.type === "date" ? (formatDateDmy(val) || String(val)) : String(val);
         cellEl.readOnly = isRO;
@@ -439,6 +612,7 @@ export function openQuickEntryGridModal({
   }
 
   function renderBody({ forceRevealAll = false } = {}) {
+    closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
     clearChildren(tbody);
 
     rows.forEach((rowData, rowIdx) => {
@@ -568,6 +742,31 @@ export function openQuickEntryGridModal({
               }
             }
           });
+        } else if (field.type === "lines") {
+          const isRO = isQuickEntryFieldReadOnly(field, rowData);
+          const summarySpan = el("span", { className: "qe-lines-trigger__label" });
+          const caretSpan = el("span", { className: "qe-lines-trigger__badge", text: "تعديل ▾" });
+          const updateTriggerSummary = () => {
+            const curVal = Array.isArray(rowData[field.key]) ? rowData[field.key] : [];
+            const txt = typeof field.renderSummary === "function"
+              ? field.renderSummary(curVal, rowData)
+              : `${formatNumber(curVal.length, 0)} بنود`;
+            summarySpan.textContent = txt;
+            summarySpan.title = txt;
+          };
+          inputEl = el("button", {
+            type: "button",
+            className: `qe-cell-input qe-cell-input--lines ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+            disabled: isRO,
+            dataset: { row: String(rowIdx), col: String(colIdx) },
+            "aria-label": `${field.label} - صف ${rowIdx + 1}`,
+          }, [summarySpan, caretSpan]);
+          inputEl.__syncSummary = updateTriggerSummary;
+          updateTriggerSummary();
+          inputEl.addEventListener("click", (e) => {
+            if (e.shiftKey || hasMultiSelection()) return;
+            openLinesPopover({ triggerEl: inputEl, field, rowData, rowIdx, colIdx });
+          });
         } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
           const enumOptions = getQuickEntryFieldOptions(field, rowData);
           const isRO = isQuickEntryFieldReadOnly(field, rowData);
@@ -693,15 +892,21 @@ export function openQuickEntryGridModal({
             }
           }
           if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C" || e.code === "KeyC")) {
-            if (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean") {
+            if (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean" || field.type === "lines") {
               e.preventDefault();
               handleCopySelectedRange();
               return;
             }
           }
-          if ((e.key === "Delete" || e.key === "Backspace") && (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean")) {
+          if ((e.key === "Delete" || e.key === "Backspace") && (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean" || field.type === "lines")) {
             e.preventDefault();
             handleClearSelectedRange();
+            return;
+          }
+          if (field.type === "lines" && (e.key === "Enter" || e.key === " " || e.code === "Space") && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            openLinesPopover({ triggerEl: inputEl, field, rowData, rowIdx, colIdx });
             return;
           }
           if (matchesShortcutEvent(e, "Ctrl+D")) {
@@ -1048,6 +1253,7 @@ export function openQuickEntryGridModal({
   const close = openModal({
     title,
     wide: true,
+    onClose: () => closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false }),
     body: [
       tipBanner,
       toolbarRow,

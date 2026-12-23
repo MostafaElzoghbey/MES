@@ -62,25 +62,34 @@ onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
 
+  const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
+
+  assertNotReferencedInRecipes(
+    (l) =>
+      String(l.from_account || "").trim() === record.id
+      || String(l.to_account || "").trim() === record.id,
+    (recipeName) => `لا يمكن حذف الحساب لأنه مستخدم في وصفة التصنيع "${recipeName}".`
+  );
+
   let reorderCol = null;
   try {
     reorderCol = $app.findCollectionByNameOrId("reorderLevels");
-  } catch (_) {
-    return e.next();
+  } catch (err) {
+    if (!isNotFoundError(err)) throw err;
   }
-  if (!reorderCol) return e.next();
+  if (reorderCol) {
+    const linkedReorders = $app.findRecordsByFilter(
+      "reorderLevels",
+      "warehouse = {:accId} || source_warehouse = {:accId}",
+      "",
+      1,
+      0,
+      { accId: record.id }
+    );
 
-  const linkedReorders = $app.findRecordsByFilter(
-    "reorderLevels",
-    "warehouse = {:accId} || source_warehouse = {:accId}",
-    "",
-    1,
-    0,
-    { accId: record.id }
-  );
-
-  if (linkedReorders.length > 0) {
-    throw new BadRequestError("لا يمكن حذف الحساب لأنه مستخدم كمخزن في جدول حدود الطلب.");
+    if (linkedReorders.length > 0) {
+      throw new BadRequestError("لا يمكن حذف الحساب لأنه مستخدم كمخزن في جدول حدود الطلب.");
+    }
   }
 
   try {
@@ -100,6 +109,7 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) throw err;
   }
 
   try {
@@ -119,6 +129,7 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) throw err;
   }
 
   return e.next();

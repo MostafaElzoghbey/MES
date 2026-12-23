@@ -1,7 +1,7 @@
 import { el } from "../utils/dom.js";
 import { applyFieldLabels } from "../utils/formLabels.js";
 import { createIcon } from "../utils/icons.js";
-import { formatCurrency, formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
+import { formatCurrency, formatDateDmy, formatDateTime, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService, isStockHoldingAccountSet } from "../services/accountsSetsService.js";
@@ -160,16 +160,6 @@ export function createDailyTransactionsPage(container) {
     return state.records.some(
       (r) => r.reversed_transaction === recordId && r.status !== "ملغى"
     );
-  }
-
-  function formatDateTime(value) {
-    if (!value) return "—";
-    const d = new Date(value);
-    if (Number.isNaN(d.getTime())) return String(value);
-    return new Intl.DateTimeFormat("ar-EG", {
-      dateStyle: "medium",
-      timeStyle: "short",
-    }).format(d);
   }
 
   function syncOptions() {
