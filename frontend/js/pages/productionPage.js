@@ -1090,6 +1090,7 @@ export function createProductionPage(container) {
       label: "الوصفة",
       sortable: true,
       filterable: false,
+      accessor: (r) => extractProductionMeta(r.notes).recipeName || "",
       filterValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       sortValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       renderCell: (r) => {
@@ -1119,6 +1120,7 @@ export function createProductionPage(container) {
       label: "من مخزن / حساب",
       sortable: true,
       filterable: false,
+      accessor: (r) => getAccountName(r.from_account, r.expand?.from_account),
       filterValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       sortValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       renderCell: (r) =>
@@ -1129,6 +1131,7 @@ export function createProductionPage(container) {
       label: "إلى مخزن / حساب",
       sortable: true,
       filterable: false,
+      accessor: (r) => getAccountName(r.to_account, r.expand?.to_account),
       filterValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       sortValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       renderCell: (r) =>
@@ -1139,6 +1142,7 @@ export function createProductionPage(container) {
       label: "الصنف",
       sortable: true,
       filterable: false,
+      accessor: (r) => getItemName(r.item, r.expand?.item),
       filterValue: (r) => getItemName(r.item, r.expand?.item),
       sortValue: (r) => getItemName(r.item, r.expand?.item),
       renderCell: (r) => el("strong", { text: getItemName(r.item, r.expand?.item) }),
@@ -1168,6 +1172,7 @@ export function createProductionPage(container) {
       label: "الملاحظات",
       sortable: false,
       hideByDefault: true,
+      accessor: (r) => extractProductionMeta(r.notes).userNotes || "",
       filterValue: (r) => extractProductionMeta(r.notes).userNotes || "",
       renderCell: (r) => el("span", { className: "muted-cell", text: extractProductionMeta(r.notes).userNotes || "—" }),
     },

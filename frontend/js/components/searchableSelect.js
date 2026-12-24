@@ -1,13 +1,9 @@
 import { clearChildren, el } from "../utils/dom.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 
 function normalizeSearchKey(val) {
-  return normalizeText(toWesternDigits(val))
-    .toLowerCase()
-    .replace(/[أإآ]/g, "ا")
-    .replace(/ى/g, "ي")
-    .replace(/ة/g, "ه");
+  return normalizeSearchText(val);
 }
 
 function normalizeOptions(options = []) {

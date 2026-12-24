@@ -234,3 +234,83 @@ test("buildDuplicateDraft copies non-unique fields and clears unique fields with
     { key: "symbol", label: "الرمز", originalValue: "كجم" },
   ]);
 });
+
+test("matchesGlobalSearch handles accessor/getValue/searchValue, enum labels, Arabic normalization, dates, multi-word, and avoids ID leaks", () => {
+  const cols = [
+    {
+      key: "account_set",
+      label: "فئة الحساب",
+      type: "enum",
+      accessor: (r) => r.account_set_name,
+      filterValue: (r) => r.account_set, // raw PocketBase ID
+      filterOptions: [
+        { value: "id_xyz999", label: "عملاء جملة" },
+      ],
+      searchable: true,
+    },
+    {
+      key: "allowed_sets_text",
+      label: "الفئات المسموحة",
+      type: "text",
+      getValue: (r) => r.sets_summary,
+      searchable: true,
+    },
+    {
+      key: "input_items",
+      label: "المدخلات",
+      type: "text",
+      searchValue: (r) => r.input_names.join(" "),
+      searchable: true,
+    },
+    {
+      key: "tx_date",
+      label: "التاريخ",
+      type: "date",
+      accessor: (r) => r.tx_date_dmy,
+      filterValue: (r) => r.tx_date,
+      searchable: true,
+    },
+    {
+      key: "hidden_id_col",
+      label: "المخزن",
+      type: "enum",
+      filterValue: (r) => r.warehouse_id,
+      filterOptions: [{ value: "wh_secret777", label: "مخزن الخامات" }],
+      searchable: true,
+    },
+  ];
+
+  const rows = [
+    {
+      id: "r1",
+      account_set: "id_xyz999",
+      account_set_name: "أحمد للنقل",
+      sets_summary: "موردو التعبئة",
+      input_names: ["شيكارة دقيق", "سكر أبيض"],
+      input_items: [{ item: "nested_id" }],
+      tx_date: "2026-12-24",
+      tx_date_dmy: "24/12/2026",
+      hidden_id_col: "مخزن الخامات",
+      warehouse_id: "wh_secret777",
+    },
+  ];
+
+  // Accessor display name works (and normalizes hamza / taa marbuta / diacritics)
+  assert.equal(processTableData(rows, { columns: cols, search: "احمد" }).filteredCount, 1);
+  // getValue works (operationTypesPage pattern)
+  assert.equal(processTableData(rows, { columns: cols, search: "التعبئه" }).filteredCount, 1);
+  // searchValue works (productionDetailsPage pattern)
+  assert.equal(processTableData(rows, { columns: cols, search: "سكر ابيض" }).filteredCount, 1);
+  // Enum filterOptions label works
+  assert.equal(processTableData(rows, { columns: cols, search: "عملاء جملة" }).filteredCount, 1);
+  // Date works in both DMY (including Arabic digits) and ISO
+  assert.equal(processTableData(rows, { columns: cols, search: "٢٤/١٢/٢٠٢٦" }).filteredCount, 1);
+  assert.equal(processTableData(rows, { columns: cols, search: "2026-12-24" }).filteredCount, 1);
+  // Multi-word cross-column search works
+  assert.equal(processTableData(rows, { columns: cols, search: "احمد دقيق" }).filteredCount, 1);
+  // Does NOT leak raw PocketBase IDs from enum filterValue
+  assert.equal(processTableData(rows, { columns: cols, search: "xyz999" }).filteredCount, 0);
+  assert.equal(processTableData(rows, { columns: cols, search: "secret777" }).filteredCount, 0);
+  // Does NOT falsely match [object Object]
+  assert.equal(processTableData(rows, { columns: cols, search: "object" }).filteredCount, 0);
+});

@@ -1,5 +1,5 @@
 import { clearChildren, el } from "../utils/dom.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 
 function normalizeOptions(options = []) {
@@ -182,10 +182,10 @@ export function createMultiSelect({
 
   function renderList() {
     clearChildren(listEl);
-    const query = normalizeText(searchInput.value).toLowerCase();
+    const query = normalizeSearchText(searchInput.value);
     const filtered = normalizedOptions.filter((opt) => {
       if (!query) return true;
-      return normalizeText(`${opt.label} ${opt.value}`).toLowerCase().includes(query);
+      return normalizeSearchText(`${opt.label} ${opt.value}`).includes(query);
     });
 
     if (filtered.length === 0) {

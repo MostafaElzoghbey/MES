@@ -1,6 +1,6 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
+import { formatDateDmy, formatNumber, normalizeSearchText, parseDateToIso } from "../utils/format.js";
 import { applyFieldLabels } from "../utils/formLabels.js";
 import {
   buildQuickEntryDefaults,
@@ -1418,10 +1418,10 @@ export function createDataTable(config) {
 
           const renderChecklist = () => {
             clearChildren(list);
-            const normalizedQ = normalizeText(searchQuery).toLowerCase();
+            const normalizedQ = normalizeSearchText(searchQuery);
             const visibleOptions = normalizedQ
               ? distinct.filter((opt) =>
-                  normalizeText(`${opt.label} ${opt.value}`).toLowerCase().includes(normalizedQ)
+                  normalizeSearchText(`${opt.label} ${opt.value}`).includes(normalizedQ)
                 )
               : distinct;
 
