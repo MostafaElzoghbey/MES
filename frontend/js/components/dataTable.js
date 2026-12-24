@@ -1,6 +1,6 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
+import { formatDateDmy, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
 import { applyFieldLabels } from "../utils/formLabels.js";
 import {
   buildQuickEntryDefaults,
@@ -223,6 +223,7 @@ export function createDataTable(config) {
   const quickFilterColumns = columns.filter((c) => c.quickFilter === true && c.filterable !== false);
 
   let rootEl = null;
+  let toolbarEl = null;
   let countSubtitleEl = null;
   let searchInputEl = null;
   let searchClearBtn = null;
@@ -230,6 +231,7 @@ export function createDataTable(config) {
   let sortTriggerLabel = null;
   let sortDirBtn = null;
   let filterBtnEl = null;
+  let clearFiltersBtnEl = null;
   let columnsBtnEl = null;
   let filterBadgeEl = null;
   let cardsSelectAllWrap = null;
@@ -249,6 +251,12 @@ export function createDataTable(config) {
 
   let activeFilterPopoverCleanup = null;
 
+  function closeQuickFilterPopovers() {
+    for (const entry of quickSelectMap.values()) {
+      entry.control?.close?.();
+    }
+  }
+
   function closeFilterPopover({ restoreFocus = false } = {}) {
     if (typeof activeFilterPopoverCleanup === "function") {
       activeFilterPopoverCleanup({ restoreFocus });
@@ -264,6 +272,7 @@ export function createDataTable(config) {
   }
 
   function onExternalPopoverClose() {
+    closeQuickFilterPopovers();
     closeFilterPopover({ restoreFocus: false });
     closeColumnsPopover({ restoreFocus: false });
   }
@@ -391,6 +400,14 @@ export function createDataTable(config) {
     renderDataViews();
   }
 
+  function setSearch(query = "") {
+    state.search = String(query ?? "");
+    state.page = 1;
+    if (searchInputEl) searchInputEl.value = state.search;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
   function clearAllFilters() {
     state.search = "";
     state.filters = {};
@@ -427,7 +444,14 @@ export function createDataTable(config) {
   /* ------------------------------------------------------------------------ */
 
   function openSortMenu() {
-    if (!sortTriggerBtn || sortableColumns.length === 0) return;
+    if (sortableColumns.length === 0) return;
+    const anchor =
+      sortTriggerBtn && sortTriggerBtn.getBoundingClientRect().width > 0
+        ? sortTriggerBtn
+        : (filterBtnEl && filterBtnEl.getBoundingClientRect().width > 0
+            ? filterBtnEl
+            : (columnsBtnEl && columnsBtnEl.getBoundingClientRect().width > 0 ? columnsBtnEl : rootEl));
+    if (!anchor) return;
 
     const items = [
       {
@@ -448,8 +472,9 @@ export function createDataTable(config) {
       }),
     ];
 
-    // Reuse clean portal action menu positioning directly under sortTriggerBtn
+    // Reuse clean portal action menu positioning directly under anchor
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
     closeFilterPopover();
 
     const backdrop = el("div", {
@@ -494,44 +519,71 @@ export function createDataTable(config) {
     }, menuNodes);
 
     function position() {
-      const rect = sortTriggerBtn.getBoundingClientRect();
+      const margin = 12;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rect = anchor.getBoundingClientRect();
+
+      // Measure natural size before clamping so we can show the full menu whenever it fits the viewport
+      popover.style.maxHeight = "";
+      popover.style.maxWidth = `${Math.max(180, vw - margin * 2)}px`;
+      popover.style.minWidth = `${Math.round(Math.min(Math.max(196, rect.width), Math.max(180, vw - margin * 2)))}px`;
+
       const menuRect = popover.getBoundingClientRect();
-      const menuW = Math.max(rect.width, menuRect.width || 190);
-      const menuH = menuRect.height || 200;
+      const menuW = menuRect.width || 200;
+      const naturalH = popover.scrollHeight || menuRect.height || 200;
+      const maxViewportH = Math.max(160, vh - margin * 2);
+      const renderedH = Math.min(naturalH, maxViewportH);
+
       let left = rect.right - menuW;
-      if (left < 10) left = rect.left;
-      left = Math.max(10, Math.min(left, window.innerWidth - menuW - 10));
+      if (left < margin) left = rect.left;
+      left = Math.max(margin, Math.min(left, vw - menuW - margin));
+
       let top = rect.bottom + 6;
-      if (top + menuH > window.innerHeight - 10 && rect.top - menuH - 6 >= 10) {
-        top = rect.top - menuH - 6;
+      if (top + renderedH > vh - margin) {
+        if (rect.top - renderedH - 6 >= margin) {
+          top = rect.top - renderedH - 6;
+        } else {
+          // Shift cleanly into viewport so the entire menu stays visible instead of clipping
+          top = Math.max(margin, vh - margin - renderedH);
+        }
       }
+
+      popover.style.maxHeight = `${maxViewportH}px`;
       popover.style.left = `${Math.round(left)}px`;
       popover.style.top = `${Math.round(top)}px`;
-      popover.style.minWidth = `${Math.round(Math.max(180, rect.width))}px`;
     }
 
     function onKey(e) {
       if (e.key === "Escape") {
         e.preventDefault();
         closeMenu();
-        sortTriggerBtn.focus({ preventScroll: true });
+        anchor.focus?.({ preventScroll: true });
       }
+    }
+
+    function onScroll(e) {
+      if (e.target === popover || popover.contains(e.target)) return;
+      closeMenu();
     }
 
     function closeMenu() {
       document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", onScroll, true);
       popover.remove();
       backdrop.remove();
-      sortTriggerBtn.setAttribute("aria-expanded", "false");
+      sortTriggerBtn?.setAttribute("aria-expanded", "false");
     }
 
-    sortTriggerBtn.setAttribute("aria-expanded", "true");
+    sortTriggerBtn?.setAttribute("aria-expanded", "true");
     document.body.appendChild(backdrop);
     document.body.appendChild(popover);
     position();
+    popover.querySelector(".action-menu-item--active")?.scrollIntoView({ block: "nearest" });
     document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", closeMenu);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", onScroll, true);
   }
 
   /* ------------------------------------------------------------------------ */
@@ -545,6 +597,7 @@ export function createDataTable(config) {
       return;
     }
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
     closeFilterPopover();
 
     const toggleableColumns = columns.filter((c) => !c.hideInTable);
@@ -1178,6 +1231,8 @@ export function createDataTable(config) {
 
   function openColumnFilterPopover(anchorEl, initialColKey = null) {
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
+    closeColumnsPopover();
     closeFilterPopover();
 
     const targetCols = initialColKey
@@ -1303,42 +1358,6 @@ export function createDataTable(config) {
         );
       }
 
-      if (col.sortable !== false) {
-        const isAsc = state.sort?.key === col.key && state.sort?.direction === "asc";
-        const isDesc = state.sort?.key === col.key && state.sort?.direction === "desc";
-        body.appendChild(
-          el("div", { className: "col-filter-sort-row" }, [
-            el("button", {
-              type: "button",
-              className: `btn btn-sm ${isAsc ? "btn-primary" : "btn-secondary"}`,
-              onClick: () => {
-                setSort(col.key, "asc");
-                renderPopoverContent();
-              },
-            }, [createIcon("arrowUp", { size: 13 }), el("span", { text: "تصاعدي" })]),
-            el("button", {
-              type: "button",
-              className: `btn btn-sm ${isDesc ? "btn-primary" : "btn-secondary"}`,
-              onClick: () => {
-                setSort(col.key, "desc");
-                renderPopoverContent();
-              },
-            }, [createIcon("arrowDown", { size: 13 }), el("span", { text: "تنازلي" })]),
-            state.sort?.key === col.key
-              ? el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm",
-                  text: "إلغاء",
-                  onClick: () => {
-                    setSort(null, null);
-                    renderPopoverContent();
-                  },
-                })
-              : null,
-          ])
-        );
-      }
-
       const controlsSlot = el("div", { className: "col-filter-controls" });
 
       function applyDraft() {
@@ -1362,32 +1381,75 @@ export function createDataTable(config) {
           controlsSlot.appendChild(el("div", { className: "col-filter-label", text: "اختر القيم المطلوبة" }));
           const list = el("div", { className: "col-filter-checklist" });
 
-          for (const opt of distinct) {
-            const isChecked = draftValues.some((v) => String(v) === String(opt.value));
-            const checkbox = el("input", {
-              type: "checkbox",
-              checked: isChecked,
-            });
-            checkbox.addEventListener("change", () => {
-              if (checkbox.checked) {
-                if (!draftValues.some((v) => String(v) === String(opt.value))) {
-                  draftValues.push(opt.value);
+          const showOptionSearch = distinct.length > 6;
+          let searchQuery = "";
+
+          const renderChecklist = () => {
+            clearChildren(list);
+            const normalizedQ = normalizeText(searchQuery).toLowerCase();
+            const visibleOptions = normalizedQ
+              ? distinct.filter((opt) =>
+                  normalizeText(`${opt.label} ${opt.value}`).toLowerCase().includes(normalizedQ)
+                )
+              : distinct;
+
+            for (const opt of visibleOptions) {
+              const isChecked = draftValues.some((v) => String(v) === String(opt.value));
+              const checkbox = el("input", {
+                type: "checkbox",
+                checked: isChecked,
+              });
+              checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                  if (!draftValues.some((v) => String(v) === String(opt.value))) {
+                    draftValues.push(opt.value);
+                  }
+                } else {
+                  draftValues = draftValues.filter((v) => String(v) !== String(opt.value));
                 }
-              } else {
-                draftValues = draftValues.filter((v) => String(v) !== String(opt.value));
+              });
+              list.appendChild(
+                el("label", { className: "col-filter-check-item" }, [
+                  checkbox,
+                  el("span", { text: opt.label }),
+                ])
+              );
+            }
+
+            if (distinct.length === 0) {
+              list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد قيم متاحة" }));
+            } else if (visibleOptions.length === 0) {
+              list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد نتائج مطابقة للبحث" }));
+            }
+          };
+
+          if (showOptionSearch) {
+            const optSearchInput = el("input", {
+              type: "text",
+              className: "col-filter-search-input",
+              placeholder: `ابحث في ${col.label}...`,
+              autocomplete: "off",
+              "aria-label": `بحث في خيارات ${col.label}`,
+            });
+            optSearchInput.addEventListener("input", () => {
+              searchQuery = optSearchInput.value;
+              renderChecklist();
+            });
+            optSearchInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                applyDraft();
               }
             });
-            list.appendChild(
-              el("label", { className: "col-filter-check-item" }, [
-                checkbox,
-                el("span", { text: opt.label }),
+            controlsSlot.appendChild(
+              el("div", { className: "col-filter-search-wrap" }, [
+                el("span", { className: "col-filter-search-icon" }, [createIcon("search", { size: 14 })]),
+                optSearchInput,
               ])
             );
           }
 
-          if (distinct.length === 0) {
-            list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد قيم متاحة" }));
-          }
+          renderChecklist();
           controlsSlot.appendChild(list);
           return;
         }
@@ -2076,33 +2138,50 @@ export function createDataTable(config) {
       sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
     }
 
+    if (toolbarEl) {
+      toolbarEl.classList.toggle("toolbar--table", state.viewMode === "table");
+      toolbarEl.classList.toggle("toolbar--cards", state.viewMode === "cards");
+    }
+
     let clearedStaleFilter = false;
-    for (const [colKey, selectEl] of quickSelectMap.entries()) {
+    for (const [colKey, entry] of quickSelectMap.entries()) {
       const col = columns.find((c) => c.key === colKey);
       const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
-      // Compare against the signature stored at last build instead of
-      // re-reading the DOM options on every toolbar sync (per keystroke).
       const nextSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
-      if (selectEl.__optsSig !== nextSig) {
-        selectEl.__optsSig = nextSig;
-        selectEl.replaceChildren(
-          el("option", { value: "__all__", text: col?.quickFilterAllLabel || `كل ${col?.label || ""}` }),
-          ...options.map((opt) => el("option", { value: String(opt.value), text: opt.label }))
-        );
-      }
       const spec = state.filters[colKey];
-      if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
-        selectEl.value = "__all__";
-      } else {
-        const selectedVal = String(spec.values[0]);
-        const stillExists = options.some((opt) => String(opt.value) === selectedVal);
-        if (stillExists) {
-          selectEl.value = selectedVal;
-        } else {
-          delete state.filters[colKey];
-          selectEl.value = "__all__";
+      const op = spec?.operator || getDefaultOperator(col?.type);
+      const isInSpec = Boolean(spec && op === "in" && Array.isArray(spec.values) && spec.values.length > 0);
+      let nextValues = isInSpec ? spec.values.map((v) => String(v)) : [];
+
+      if (isInSpec && options.length > 0) {
+        const optionKeys = new Set(options.map((opt) => String(opt.value)));
+        const validValues = spec.values.filter((v) => optionKeys.has(String(v)));
+        if (validValues.length !== spec.values.length) {
+          if (validValues.length === 0) {
+            delete state.filters[colKey];
+          } else {
+            state.filters[colKey] = { ...spec, values: validValues };
+          }
+          nextValues = validValues.map((v) => String(v));
           clearedStaleFilter = true;
         }
+      }
+
+      if (entry.optsSig !== nextSig) {
+        entry.optsSig = nextSig;
+        entry.control.setOptions(options, { values: nextValues });
+      } else {
+        entry.control.setValue(nextValues);
+      }
+
+      if (nextValues.length > 0) {
+        const selectedLabels = options
+          .filter((opt) => nextValues.includes(String(opt.value)))
+          .map((opt) => opt.label);
+        const summary = selectedLabels.length > 0 ? selectedLabels.join("، ") : nextValues.join("، ");
+        setTooltip(entry.control.element, `${col?.label || ""}: ${summary}`);
+      } else {
+        setTooltip(entry.control.element, `تصفية حسب ${col?.label || ""}`);
       }
     }
     if (clearedStaleFilter) {
@@ -2110,17 +2189,21 @@ export function createDataTable(config) {
       renderDataViews();
     }
 
-    const activeCount = Object.entries(state.filters).filter(([k, spec]) => {
+    const activeFilterCount = Object.entries(state.filters).filter(([k, spec]) => {
       const col = columns.find((c) => c.key === k);
       return col && isFilterSpecActive(col, spec);
     }).length;
 
     if (filterBtnEl) {
-      filterBtnEl.classList.toggle("has-active-filters", activeCount > 0);
+      filterBtnEl.hidden = filterableColumns.length === 0;
+      filterBtnEl.classList.toggle("has-active-filters", activeFilterCount > 0);
     }
     if (filterBadgeEl) {
-      filterBadgeEl.textContent = formatNumber(activeCount, 0);
-      filterBadgeEl.hidden = activeCount === 0;
+      filterBadgeEl.textContent = formatNumber(activeFilterCount, 0);
+      filterBadgeEl.hidden = activeFilterCount === 0;
+    }
+    if (clearFiltersBtnEl) {
+      clearFiltersBtnEl.hidden = activeFilterCount === 0;
     }
 
     if (tableViewBtn && cardsViewBtn) {
@@ -2158,32 +2241,28 @@ export function createDataTable(config) {
 
     const chips = [];
 
-    if (state.search) {
-      chips.push(
-        el("span", { className: "filter-chip" }, [
-          el("span", { text: `بحث: "${state.search}"` }),
-          el("button", {
-            type: "button",
-            className: "filter-chip-remove",
-            "aria-label": "إزالة نص البحث",
-            onClick: () => {
-              state.search = "";
-              state.page = 1;
-              if (searchInputEl) searchInputEl.value = "";
-              syncToolbarControls();
-              renderDataViews();
-            },
-          }, [createIcon("close", { size: 12 })]),
-        ])
-      );
-    }
-
     for (const [colKey, spec] of Object.entries(state.filters)) {
       const col = columns.find((c) => c.key === colKey);
       if (!col || !isFilterSpecActive(col, spec)) continue;
+      // Avoid duplicating quick-filter pills already highlighted in the toolbar above
+      const op = spec.operator || getDefaultOperator(col.type);
+      if (quickSelectMap.has(colKey) && op === "in") continue;
+
+      const editBtn = el("button", {
+        type: "button",
+        className: "filter-chip-edit",
+        "aria-label": `تعديل فلتر ${col.label}`,
+        text: formatFilterChipLabel(col, spec),
+        onClick: (e) => {
+          e.stopPropagation();
+          openColumnFilterPopover(e.currentTarget, colKey);
+        },
+      });
+      setTooltip(editBtn, `اضغط لتعديل فلتر ${col.label}`);
+
       chips.push(
         el("span", { className: "filter-chip" }, [
-          el("span", { text: formatFilterChipLabel(col, spec) }),
+          editBtn,
           el("button", {
             type: "button",
             className: "filter-chip-remove",
@@ -2202,14 +2281,8 @@ export function createDataTable(config) {
     activeFiltersSlot.hidden = false;
     activeFiltersSlot.appendChild(
       el("div", { className: "active-filters-bar" }, [
-        el("span", { className: "active-filters-label", text: "الفلاتر النشطة:" }),
+        el("span", { className: "active-filters-label", text: "فلاتر نشطة:" }),
         el("div", { className: "active-filters-list" }, chips),
-        el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-sm active-filters-clear",
-          text: "مسح الكل",
-          onClick: clearAllFilters,
-        }),
       ])
     );
   }
@@ -2223,6 +2296,7 @@ export function createDataTable(config) {
       return;
     }
 
+    const selectedRows = getSelectedRows();
     const selectedCount = state.selectedIds.size;
     const allPageSelected = pageInfo.pageItems.length > 0 && pageInfo.pageItems.every((r) => state.selectedIds.has(getRowId(r)));
     const canSelectAllFiltered = allPageSelected && processed.items.length > pageInfo.pageItems.length && selectedCount < processed.items.length;
@@ -3095,38 +3169,48 @@ export function createDataTable(config) {
 
     const quickFilterNodes = quickFilterColumns.map((col) => {
       const options = Array.isArray(col.filterOptions) ? col.filterOptions : [];
-      const selectEl = el("select", {
-        className: "select select-compact",
-        "aria-label": `تصفية حسب ${col.label}`,
-      }, [
-        el("option", { value: "__all__", text: col.quickFilterAllLabel || `كل ${col.label}` }),
-        ...options.map((opt) =>
-          el("option", {
-            value: String(opt.value),
-            text: opt.label,
-          })
-        ),
-      ]);
-
-      selectEl.__optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
-      selectEl.addEventListener("change", () => {
-        if (selectEl.value === "__all__") {
-          setColumnFilter(col.key, null);
-        } else {
-          // Read fresh options: the page may have replaced the array since
-          // this handler was bound, and the captured list would be stale.
+      const placeholder = col.quickFilterAllLabel || `كل ${col.label}`;
+      const multi = createMultiSelect({
+        options,
+        values: [],
+        placeholder,
+        searchPlaceholder: `ابحث في ${col.label}...`,
+        selectAllLabel: "تحديد الكل",
+        clearLabel: "إلغاء الكل",
+        showSearch: "auto",
+        className: "toolbar-quick-filter",
+        ariaLabel: `تصفية حسب ${col.label}`,
+        onOpen: () => {
+          closeActiveActionMenu();
+          closeFilterPopover();
+          closeColumnsPopover();
+          for (const [otherKey, otherEntry] of quickSelectMap.entries()) {
+            if (otherKey !== col.key) otherEntry.control?.close?.();
+          }
+        },
+        onChange: (rawValues) => {
+          if (!Array.isArray(rawValues) || rawValues.length === 0) {
+            setColumnFilter(col.key, null);
+            return;
+          }
+          // Read fresh options so dynamic option updates preserve typed values (e.g. booleans)
           const freshOptions = columns.find((c) => c.key === col.key)?.filterOptions;
-          const matchedOpt = (Array.isArray(freshOptions) ? freshOptions : options)
-            .find((o) => String(o.value) === selectEl.value);
+          const optList = Array.isArray(freshOptions) ? freshOptions : options;
+          const typedValues = rawValues.map((val) => {
+            const matched = optList.find((o) => String(o.value) === String(val));
+            return matched ? matched.value : val;
+          });
           setColumnFilter(col.key, {
             operator: "in",
-            values: [matchedOpt ? matchedOpt.value : selectEl.value],
+            values: typedValues,
           });
-        }
+        },
       });
 
-      quickSelectMap.set(col.key, selectEl);
-      return selectEl;
+      const optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
+      quickSelectMap.set(col.key, { control: multi, optsSig });
+      setTooltip(multi.element, `تصفية حسب ${col.label}`);
+      return multi.element;
     });
 
     let sortControlWrap = null;
@@ -3206,13 +3290,25 @@ export function createDataTable(config) {
     filterBtnEl = el("button", {
       type: "button",
       className: "btn btn-secondary toolbar-filter-btn",
+      hidden: filterableColumns.length === 0,
       onClick: (e) => openColumnFilterPopover(e.currentTarget, null),
     }, [
       createIcon("slidersHorizontal", { size: 15 }),
       el("span", { text: "تصفية" }),
       filterBadgeEl,
     ]);
-    setTooltip(filterBtnEl, "تصفية متقدمة لكل الأعمدة", "F");
+    setTooltip(filterBtnEl, "تصفية لكل الأعمدة", "F");
+
+    clearFiltersBtnEl = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm toolbar-clear-filters-btn",
+      hidden: true,
+      onClick: clearAllFilters,
+    }, [
+      createIcon("close", { size: 13 }),
+      el("span", { text: "إلغاء التصفية" }),
+    ]);
+    setTooltip(clearFiltersBtnEl, "إلغاء التصفية والبحث", "X");
 
     columnsBtnEl = el("button", {
       type: "button",
@@ -3229,19 +3325,20 @@ export function createDataTable(config) {
     ]);
     setTooltip(columnsBtnEl, "إظهار أو إخفاء الأعمدة");
 
-    const toolbar = el("div", { className: "toolbar" }, [
+    toolbarEl = el("div", { className: `toolbar toolbar--${state.viewMode}` }, [
       el("div", { className: "search-field-wrap" }, [
         el("span", { className: "search-field-icon" }, [createIcon("search", { size: 16 })]),
         searchInputEl,
         searchClearBtn,
       ]),
       el("div", { className: "toolbar-controls" }, [
+        clearFiltersBtnEl,
         cardsSelectAllWrap,
         cardsColsSelect,
         ...quickFilterNodes,
-        sortControlWrap,
-        filterableColumns.length > 0 ? filterBtnEl : null,
+        filterBtnEl,
         columnsBtnEl,
+        sortControlWrap,
         ...toolbarActions,
       ]),
     ]);
@@ -3271,7 +3368,7 @@ export function createDataTable(config) {
           ]),
         ]),
       ]),
-      toolbar,
+      toolbarEl,
       activeFiltersSlot,
       bulkBarSlot,
       quickEntrySlot,
@@ -3380,7 +3477,7 @@ export function createDataTable(config) {
       reg("filter", {
         keys: "F",
         altKeys: ["Alt+F"],
-        label: "فتح نافذة التصفية المتقدمة",
+        label: "فتح نافذة التصفية",
         category: "الجدول والبيانات",
         handler: () => openColumnFilterPopover(filterBtnEl, null),
       });
@@ -3546,6 +3643,7 @@ export function createDataTable(config) {
       if (rootEl) renderDataViews();
     },
     setViewMode,
+    setSearch,
     setColumnFilter,
     clearAllFilters,
     clearSelection,
@@ -3556,6 +3654,10 @@ export function createDataTable(config) {
       while (shortcutCleanups.length > 0) {
         shortcutCleanups.pop()?.();
       }
+      for (const entry of quickSelectMap.values()) {
+        entry.control?.destroy?.();
+      }
+      quickSelectMap.clear();
       clearQuickEntryInlineCleanup();
       closeFilterPopover();
       closeColumnsPopover();

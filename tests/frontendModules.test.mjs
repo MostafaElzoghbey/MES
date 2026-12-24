@@ -142,3 +142,45 @@ test("every frontend JS file parses as a valid ES module (node --check)", () => 
   }
   assert.deepEqual(problems, []);
 });
+
+test("dataTable enforces unified filter/sort/search contract and fixes setSearch & renderBulkBar", () => {
+  const dtSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "dataTable.js"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(ROOT, "frontend", "css", "components.css"), "utf8");
+  const msSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "multiSelect.js"), "utf8");
+
+  // Bug fix #1: setSearch is defined and exported for callers like dailyTransactionsPage.js
+  assert.match(dtSrc, /function\s+setSearch\s*\(/);
+  assert.match(dtSrc, /return\s*\{[\s\S]*\bsetSearch\b[\s\S]*\};/);
+
+  // Bug fix #2: renderBulkBar defines selectedRows before calling canEdit/canBulkDelete
+  const bulkBarMatch = dtSrc.match(/function renderBulkBar\([\s\S]*?\n  function renderPaginationBar/);
+  assert.ok(bulkBarMatch, "renderBulkBar must exist");
+  assert.match(bulkBarMatch[0], /const selectedRows = getSelectedRows\(\);/);
+
+  // Unified Solution 1 contract checks
+  assert.doesNotMatch(dtSrc, /col-filter-sort-row/, "sort row must not be duplicated inside column filter popover");
+  assert.doesNotMatch(cssSrc, /\.col-filter-sort-row/, "dead col-filter-sort-row CSS must be removed");
+  assert.doesNotMatch(dtSrc, /بحث:\s*"\$\{state\.search\}"/, "search text must not be duplicated as an active filter chip");
+  assert.match(dtSrc, /toolbar-quick-filter/, "quick filters must use unified multi-select pill triggers");
+  assert.match(dtSrc, /clearLabel:\s*"إلغاء الكل"/, "quick filters must label clear action as إلغاء الكل");
+  assert.doesNotMatch(dtSrc, /الكل \(مسح\)/, "old clear label must be removed");
+  assert.doesNotMatch(dtSrc, /advancedFilterableColumns/, "toolbar filter popover must include all filterable columns");
+  assert.doesNotMatch(dtSrc, /advancedActiveCount/, "filter badge and clear button must count all active filters uniformly");
+  assert.doesNotMatch(dtSrc, /active-filters-clear/, "clear-all button must not be duplicated inside active-filters bar");
+  assert.doesNotMatch(dtSrc, /مسح الفلاتر/, "unified clear label must be إلغاء التصفية");
+  assert.match(dtSrc, /text:\s*"إلغاء التصفية"/, "toolbar must provide unified إلغاء التصفية button");
+  assert.match(dtSrc, /"toolbar-controls"[\s\S]*?clearFiltersBtnEl,\s*cardsSelectAllWrap/, "clear button must sit between search and filters");
+  assert.match(dtSrc, /filterBtnEl,\s*columnsBtnEl,\s*sortControlWrap/, "sort control must sit after filter button in cards view");
+  assert.match(cssSrc, /\.toolbar-controls\s*>\s*\.toolbar-clear-filters-btn\s*\{\s*order:\s*0;/, "mobile clear button must sit between search and filters");
+  assert.match(dtSrc, /distinct\.length\s*>\s*6/, "column filter checklist must show search input when options exceed 6");
+  assert.match(dtSrc, /col-filter-search-input/, "column filter checklist search input must exist");
+  assert.match(dtSrc, /naturalH\s*=\s*popover\.scrollHeight/, "sort menu positioning must clamp using full height");
+  assert.match(cssSrc, /\.sort-menu-popover\s*\{[^}]*overflow-y:\s*auto/, "sort menu must scroll if taller than viewport");
+  assert.match(dtSrc, /filter-chip-edit/, "active filter chips must be clickable to edit directly");
+  assert.match(dtSrc, /toolbar--table|toolbar--\$\{state\.viewMode\}/, "toolbar must expose viewMode class for adaptive sort");
+  assert.match(cssSrc, /\.toolbar--table\s+\.joined-sort-control\s*\{\s*display:\s*none;/, "desktop table view must hide redundant toolbar sort control");
+  assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
+  assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
+  assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");
+  assert.match(cssSrc, /\.multi-select__search-wrap\[hidden\]\s*\{\s*display:\s*none;/, "hidden multiSelect search wrap must stay hidden");
+});

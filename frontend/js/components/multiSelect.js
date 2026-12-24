@@ -28,10 +28,12 @@ export function createMultiSelect({
   selectAllLabel = "تحديد الكل",
   clearLabel = "تفريغ",
   allSelectedLabel = "",
+  showSearch = true,
   disabled = false,
   className = "",
   ariaLabel = "",
   onChange = null,
+  onOpen = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
   let selected = new Set(
@@ -77,18 +79,31 @@ export function createMultiSelect({
     text: clearLabel,
   });
 
+  const searchWrap = el("div", { className: "multi-select__search-wrap" }, [
+    el("span", { className: "multi-select__search-icon" }, [createIcon("search", { size: 14 })]),
+    searchInput,
+  ]);
+
+  function shouldShowSearch() {
+    if (showSearch === "auto") return normalizedOptions.length > 6;
+    return Boolean(showSearch);
+  }
+
+  function syncSearchVisibility() {
+    searchWrap.hidden = !shouldShowSearch();
+  }
+
   const popover = el(
     "div",
     { className: "multi-select__popover", dir: "rtl" },
     [
-      el("div", { className: "multi-select__search-wrap" }, [
-        el("span", { className: "multi-select__search-icon" }, [createIcon("search", { size: 14 })]),
-        searchInput,
-      ]),
+      searchWrap,
       el("div", { className: "multi-select__actions" }, [selectAllBtn, clearBtn]),
       listEl,
     ]
   );
+
+  syncSearchVisibility();
 
   const root = el(
     "div",
@@ -142,7 +157,8 @@ export function createMultiSelect({
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(150, Math.min(290, openAbove ? spaceAbove - 88 : spaceBelow - 88));
+    const chromeHeight = shouldShowSearch() ? 88 : 48;
+    const maxHeight = Math.max(150, Math.min(290, (openAbove ? spaceAbove : spaceBelow) - chromeHeight));
 
     listEl.style.maxHeight = `${maxHeight}px`;
     popover.style.width = `${Math.min(width, vw - 24)}px`;
@@ -169,7 +185,7 @@ export function createMultiSelect({
     const query = normalizeText(searchInput.value).toLowerCase();
     const filtered = normalizedOptions.filter((opt) => {
       if (!query) return true;
-      return `${opt.label} ${opt.value}`.toLowerCase().includes(query);
+      return normalizeText(`${opt.label} ${opt.value}`).toLowerCase().includes(query);
     });
 
     if (filtered.length === 0) {
@@ -210,8 +226,10 @@ export function createMultiSelect({
 
   function open() {
     if (isDisabled || isOpen) return;
+    if (typeof onOpen === "function") onOpen();
     isOpen = true;
     searchInput.value = "";
+    syncSearchVisibility();
     document.body.appendChild(popover);
     syncTriggerUi();
     renderList();
@@ -219,7 +237,10 @@ export function createMultiSelect({
     document.addEventListener("pointerdown", handleOutsidePointerDown, true);
     window.addEventListener("resize", handleViewportChange);
     window.addEventListener("scroll", handleViewportChange, true);
-    requestAnimationFrame(() => searchInput.focus());
+    requestAnimationFrame(() => {
+      if (shouldShowSearch()) searchInput.focus();
+      else (listEl.querySelector("input[type='checkbox']") || clearBtn).focus({ preventScroll: true });
+    });
   }
 
   function close({ restoreFocus = false } = {}) {
@@ -276,6 +297,14 @@ export function createMultiSelect({
     }
   });
 
+  listEl.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+    }
+  });
+
   selectAllBtn.addEventListener("click", (e) => {
     e.preventDefault();
     for (const opt of normalizedOptions) {
@@ -313,8 +342,15 @@ export function createMultiSelect({
       if (Array.isArray(values)) {
         selected = new Set(values.map((v) => String(v ?? "")).filter(Boolean));
       }
+      syncSearchVisibility();
       syncTriggerUi();
-      if (isOpen) renderList();
+      if (isOpen) {
+        renderList();
+        positionPopover();
+      }
+    },
+    close() {
+      close({ restoreFocus: false });
     },
     setDisabled(nextDisabled) {
       isDisabled = Boolean(nextDisabled);
