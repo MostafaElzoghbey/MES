@@ -189,6 +189,13 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.match(cssSrc, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{\s*\.header-util-btn:hover/, "header utility hover must be scoped to fine pointers to avoid sticky mobile states");
   const tooltipSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "tooltip.js"), "utf8");
   assert.match(tooltipSrc, /if\s*\(lastPointerType === "touch"\)\s*return;/, "tooltips must not stick on touch focus");
+
+  // Print integration contract checks
+  assert.match(dtSrc, /openPrintPreviewModal/, "dataTable must integrate printModal for all screens");
+  assert.match(dtSrc, /getSelectedRowsOrdered/, "selected rows must print in current sort order");
+  assert.match(dtSrc, /text:\s*"طباعة المحدد"/, "bulk action bar must offer طباعة المحدد");
+  assert.match(dtSrc, /keys:\s*"P"/, "dataTable must register P print shortcut");
+  assert.match(dtSrc, /openPrintModal/, "dataTable must expose openPrintModal");
   assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");

@@ -27,6 +27,7 @@ import { createDateInput } from "./dateInput.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
+import { openPrintPreviewModal } from "./printModal.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
@@ -149,6 +150,7 @@ export function createDataTable(config) {
     canBulkDelete = null,
     pagination = { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50, 100] },
     excel = null,
+    print = null,
     quickEntry = null,
     primaryAction = null,
     onRefresh = null,
@@ -2337,6 +2339,58 @@ export function createDataTable(config) {
     );
   }
 
+  function getSelectedRowsOrdered(processedItems) {
+    if (state.selectedIds.size === 0) return [];
+    const ordered = [];
+    const seen = new Set();
+    for (const row of processedItems || []) {
+      const rId = getRowId(row);
+      if (state.selectedIds.has(rId)) {
+        ordered.push(row);
+        seen.add(rId);
+      }
+    }
+    for (const row of state.rows) {
+      const rId = getRowId(row);
+      if (state.selectedIds.has(rId) && !seen.has(rId)) {
+        ordered.push(row);
+      }
+    }
+    return ordered;
+  }
+
+  function openPrintModal() {
+    if (print === false) return;
+    closeActiveActionMenu();
+    closeQuickFilterPopovers();
+    closeFilterPopover();
+    closeColumnsPopover();
+
+    const { processed, pageInfo } = getPagedData();
+    const selectedOrdered = getSelectedRowsOrdered(processed.items);
+    const printableCols = Array.isArray(print?.columns) && print.columns.length > 0
+      ? print.columns
+      : columns.filter((c) => c.printable !== false && !c.hideInTable);
+    const visibleKeys = visibleTableColumns().map((c) => c.key);
+
+    openPrintPreviewModal({
+      title: print?.title || title || "تقرير البيانات",
+      subtitle: print?.subtitle || "",
+      systemName: print?.systemName || "نظام إدارة التصنيع الذكي (MES)",
+      columns: printableCols,
+      allColumns: columns,
+      visibleColumnKeys: visibleKeys,
+      selectedRows: selectedOrdered,
+      filteredRows: processed.items,
+      pageRows: pageInfo.pageItems,
+      filters: state.filters,
+      search: state.search,
+      sort: state.sort,
+      defaultOrientation: print?.orientation || null,
+      defaultShowSignatures: typeof print?.showSignatures === "boolean" ? print.showSignatures : null,
+    });
+  }
+
   function renderBulkBar(processed, pageInfo) {
     if (!bulkBarSlot) return;
     clearChildren(bulkBarSlot);
@@ -2372,6 +2426,20 @@ export function createDataTable(config) {
           }),
         ]),
         el("div", { className: "bulk-action-buttons" }, [
+          print !== false
+            ? (() => {
+                const btn = el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  onClick: openPrintModal,
+                }, [
+                  createIcon("printer", { size: 14 }),
+                  el("span", { text: "طباعة المحدد" }),
+                ]);
+                setTooltip(btn, "معاينة وطباعة الصفوف المحددة فقط", "P");
+                return btn;
+              })()
+            : null,
           bulkEdit
             ? (() => {
                 const editGuard = typeof bulkEdit.canEdit === "function" ? bulkEdit.canEdit(selectedRows) : null;
@@ -3127,6 +3195,18 @@ export function createDataTable(config) {
 
     const excelMenuBtn = buildExcelMenuTrigger();
 
+    const printBtnEl = print !== false
+      ? el("button", {
+          type: "button",
+          className: "header-util-btn",
+          "aria-label": "طباعة البيانات",
+          onClick: () => openPrintModal(),
+        }, [createIcon("printer", { size: 16 })])
+      : null;
+    if (printBtnEl) {
+      setTooltip(printBtnEl, "معاينة وطباعة التقرير", "P");
+    }
+
     refreshBtnEl = typeof onRefresh === "function"
       ? el("button", {
           type: "button",
@@ -3165,6 +3245,7 @@ export function createDataTable(config) {
       viewToggleBtnEl,
       refreshBtnEl,
       excelMenuBtn,
+      printBtnEl,
     ]);
 
     quickEntryGridBtnEl = quickEntryEnabled
@@ -3574,6 +3655,16 @@ export function createDataTable(config) {
       });
     }
 
+    if (print !== false) {
+      reg("print", {
+        keys: "P",
+        altKeys: ["Alt+P"],
+        label: "معاينة وطباعة البيانات",
+        category: "الطباعة والتصدير",
+        handler: () => openPrintModal(),
+      });
+    }
+
     if (excel) {
       reg("export", {
         keys: "E",
@@ -3729,6 +3820,7 @@ export function createDataTable(config) {
     clearAllFilters,
     clearSelection,
     openRowDetailsModal,
+    openPrintModal,
     toggleQuickEntryBar,
     openBatchQuickEntryGrid,
     destroy() {
