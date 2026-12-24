@@ -6251,9 +6251,8 @@ select.qe-cell-input.qe-cell-input--readonly {
   overscroll-behavior-y: auto;
 }
 
-.print-preview-canvas.is-shift-pan-ready {
+.print-preview-canvas.is-pannable {
   cursor: grab;
-  user-select: none;
 }
 
 .print-preview-canvas.is-panning {

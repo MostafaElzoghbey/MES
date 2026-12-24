@@ -153,7 +153,7 @@ export function openPrintPreviewModal({
   ]);
   const previewWrap = el("div", { className: "print-preview-canvas" }, [previewHost]);
 
-  // Smooth horizontal scrolling on desktop: Shift + MouseWheel and Shift + Mouse Drag-to-Pan
+  // Smooth horizontal scrolling on desktop: direct Mouse Drag-to-Pan (no Shift needed) + Shift + MouseWheel
   let panState = null;
 
   const onPreviewWheel = (e) => {
@@ -164,24 +164,29 @@ export function openPrintPreviewModal({
   };
 
   const onPreviewPointerDown = (e) => {
-    if (e.button !== 0 || e.pointerType !== "mouse" || !e.shiftKey) return;
+    if (e.button !== 0 || e.pointerType !== "mouse") return;
     if (previewWrap.scrollWidth <= previewWrap.clientWidth) return;
-    e.preventDefault();
     panState = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startScrollLeft: previewWrap.scrollLeft,
+      moved: false,
     };
-    previewWrap.classList.add("is-panning");
-    try {
-      previewWrap.setPointerCapture(e.pointerId);
-    } catch (_) {}
   };
 
   const onPreviewPointerMove = (e) => {
     if (!panState || e.pointerId !== panState.pointerId) return;
     const dx = e.clientX - panState.startX;
-    previewWrap.scrollLeft = panState.startScrollLeft - dx;
+    if (!panState.moved && Math.abs(dx) > 4) {
+      panState.moved = true;
+      previewWrap.classList.add("is-panning");
+      try {
+        previewWrap.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    }
+    if (panState.moved) {
+      previewWrap.scrollLeft = panState.startScrollLeft - dx;
+    }
   };
 
   const endPreviewPan = (e) => {
@@ -195,23 +200,11 @@ export function openPrintPreviewModal({
     previewWrap.classList.remove("is-panning");
   };
 
-  const syncShiftPanCursor = (e) => {
-    const canPan = previewWrap.scrollWidth > previewWrap.clientWidth;
-    previewWrap.classList.toggle("is-shift-pan-ready", Boolean(e.shiftKey && canPan));
-  };
-
-  const clearShiftPanCursor = () => {
-    previewWrap.classList.remove("is-shift-pan-ready");
-  };
-
   previewWrap.addEventListener("wheel", onPreviewWheel, { passive: false });
   previewWrap.addEventListener("pointerdown", onPreviewPointerDown);
   previewWrap.addEventListener("pointermove", onPreviewPointerMove);
   previewWrap.addEventListener("pointerup", endPreviewPan);
   previewWrap.addEventListener("pointercancel", endPreviewPan);
-  window.addEventListener("keydown", syncShiftPanCursor);
-  window.addEventListener("keyup", syncShiftPanCursor);
-  window.addEventListener("blur", clearShiftPanCursor);
 
   function getPreviewRowLimit() {
     if (typeof window !== "undefined" && window.innerWidth <= 960) return 20;
@@ -234,6 +227,9 @@ export function openPrintPreviewModal({
         document.createTextNode(" عمود")
       );
       previewWrap.classList.toggle("is-landscape", state.orientation === "landscape");
+      requestAnimationFrame(() => {
+        previewWrap.classList.toggle("is-pannable", previewWrap.scrollWidth > previewWrap.clientWidth + 4);
+      });
 
       const previewLimit = getPreviewRowLimit();
       const previewRows = rows.length > previewLimit ? rows.slice(0, previewLimit) : rows;
@@ -576,12 +572,7 @@ export function openPrintPreviewModal({
       printNowBtn,
     ],
     onSubmitShortcut: executePrint,
-    onClose: () => {
-      clearTimeout(previewTimer);
-      window.removeEventListener("keydown", syncShiftPanCursor);
-      window.removeEventListener("keyup", syncShiftPanCursor);
-      window.removeEventListener("blur", clearShiftPanCursor);
-    },
+    onClose: () => clearTimeout(previewTimer),
   });
 
   refreshPreview({ immediate: true });
