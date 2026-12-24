@@ -196,6 +196,8 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.match(dtSrc, /text:\s*"طباعة المحدد"/, "bulk action bar must offer طباعة المحدد");
   assert.match(dtSrc, /keys:\s*"P"/, "dataTable must register P print shortcut");
   assert.match(dtSrc, /openPrintModal/, "dataTable must expose openPrintModal");
+  const pmSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "printModal.js"), "utf8");
+  assert.doesNotMatch(pmSrc, /print-preview-badge ltr-num/, "print preview badge must stay RTL with isolated numbers");
   assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");

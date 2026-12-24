@@ -1,4 +1,4 @@
-import { el } from "../utils/dom.js";
+import { clearChildren, el } from "../utils/dom.js";
 import { formatNumber } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 import {
@@ -130,7 +130,7 @@ export function openPrintPreviewModal({
     sandbox: "allow-same-origin allow-modals",
   });
 
-  const previewCountBadge = el("span", { className: "print-preview-badge ltr-num" });
+  const previewCountBadge = el("span", { className: "print-preview-badge", dir: "rtl" });
   const orientHintSwitchBtn = el("button", {
     type: "button",
     className: "print-orient-hint-btn",
@@ -158,7 +158,13 @@ export function openPrintPreviewModal({
       const cols = getActiveColumns();
       const effectiveCols = cols.length + (state.showRowNumbers ? 1 : 0);
       orientHintBanner.hidden = !(state.orientation === "portrait" && effectiveCols > 6);
-      previewCountBadge.textContent = `${formatNumber(rows.length, 0)} سجل • ${formatNumber(cols.length, 0)} عمود`;
+      clearChildren(previewCountBadge);
+      previewCountBadge.append(
+        el("span", { className: "ltr-num", text: formatNumber(rows.length, 0) }),
+        document.createTextNode(" سجل • "),
+        el("span", { className: "ltr-num", text: formatNumber(cols.length, 0) }),
+        document.createTextNode(" عمود")
+      );
       previewWrap.classList.toggle("is-landscape", state.orientation === "landscape");
       previewFrame.srcdoc = generateHtml();
     };
