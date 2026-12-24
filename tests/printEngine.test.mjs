@@ -168,6 +168,10 @@ test("portrait wide tables auto-fit using fixed layout, wrapping headers, and sc
   assert.match(html, /size:\s*A4 portrait;/);
   assert.match(html, /table-layout:\s*fixed;/);
   assert.doesNotMatch(html, /\.print-table th\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(html, /@media screen\s*\{[\s\S]*?min-width:\s*700px;/, "screen preview must preserve readable A4 width on mobile");
+  assert.match(html, /@media print\s*\{[\s\S]*?min-width:\s*0;/, "print media must reset preview min-width for real paper");
+  assert.match(html, /touch-action:\s*pan-x pan-y;/, "screen preview must enable smooth 2D touch scrolling");
+  assert.doesNotMatch(html, /word-break:\s*break-word;/, "Arabic words must not break mid-letter");
 });
 
 test("print preferences default showMeta to false and persist/degrade safely when storage fails", () => {

@@ -2,6 +2,7 @@ import { clearChildren, el } from "../utils/dom.js";
 import { formatNumber } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 import {
+  buildPrintDocumentContent,
   buildPrintDocumentHtml,
   getDefaultPrintOrientation,
   openPrintWindow,
@@ -124,11 +125,13 @@ export function openPrintPreviewModal({
     });
   }
 
-  const previewFrame = el("iframe", {
-    className: "print-preview-frame",
-    title: "معاينة التقرير قبل الطباعة",
-    sandbox: "allow-same-origin allow-modals",
-  });
+  // Use an isolated Shadow DOM host for the live preview so there is only ONE smooth scroll container
+  // (no nested iframe double-scrollbar or mobile vertical scroll trap).
+  const previewHost = el("div", { className: "print-preview-sheet" });
+  const previewShadow = typeof previewHost.attachShadow === "function"
+    ? previewHost.attachShadow({ mode: "open" })
+    : null;
+  const previewCapNote = el("div", { className: "print-preview-cap-note", hidden: true });
 
   const previewCountBadge = el("span", { className: "print-preview-badge", dir: "rtl" });
   const orientHintSwitchBtn = el("button", {
@@ -148,7 +151,12 @@ export function openPrintPreviewModal({
     el("span", { text: "تم تصغير الخط تلقائياً لاحتواء جميع الأعمدة داخل الورقة العمودية." }),
     orientHintSwitchBtn,
   ]);
-  const previewWrap = el("div", { className: "print-preview-canvas" }, [previewFrame]);
+  const previewWrap = el("div", { className: "print-preview-canvas" }, [previewHost]);
+
+  function getPreviewRowLimit() {
+    if (typeof window !== "undefined" && window.innerWidth <= 960) return 20;
+    return 100;
+  }
 
   let previewTimer = null;
   function refreshPreview({ immediate = false } = {}) {
@@ -166,7 +174,50 @@ export function openPrintPreviewModal({
         document.createTextNode(" عمود")
       );
       previewWrap.classList.toggle("is-landscape", state.orientation === "landscape");
-      previewFrame.srcdoc = generateHtml();
+
+      const previewLimit = getPreviewRowLimit();
+      const previewRows = rows.length > previewLimit ? rows.slice(0, previewLimit) : rows;
+      if (rows.length > previewLimit) {
+        clearChildren(previewCapNote);
+        previewCapNote.append(
+          document.createTextNode("يُعرض أول "),
+          el("span", { className: "ltr-num", text: formatNumber(previewLimit, 0) }),
+          document.createTextNode(" سجل في المعاينة السريعة — سيتم طباعة جميع السجلات ("),
+          el("span", { className: "ltr-num", text: formatNumber(rows.length, 0) }),
+          document.createTextNode(").")
+        );
+        previewCapNote.hidden = false;
+      } else {
+        previewCapNote.hidden = true;
+      }
+
+      const content = buildPrintDocumentContent({
+        title: state.title.trim() || title || "تقرير البيانات",
+        subtitle: state.subtitle.trim(),
+        systemName,
+        scopeLabel: getScopeLabel(),
+        rows: previewRows,
+        columns: cols,
+        allColumns: allColumns || columns,
+        filters,
+        search,
+        sort,
+        orientation: state.orientation,
+        density: state.density,
+        showRowNumbers: state.showRowNumbers,
+        showMeta: state.showMeta,
+        showDateTime: state.showDateTime,
+        showSignatures: state.showSignatures,
+        printedAt: new Date(),
+        fontStylesheetUrl: "",
+      });
+
+      const sheetMarkup = `<style>${content.styles}</style>${content.bodyHtml}`;
+      if (previewShadow) {
+        previewShadow.innerHTML = sheetMarkup;
+      } else {
+        previewHost.innerHTML = sheetMarkup;
+      }
     };
     if (immediate) run();
     else previewTimer = setTimeout(run, 100);
@@ -398,6 +449,7 @@ export function openPrintPreviewModal({
     ]),
     orientHintBanner,
     previewWrap,
+    previewCapNote,
   ]);
 
   const layout = el("div", { className: "print-modal-layout" }, [

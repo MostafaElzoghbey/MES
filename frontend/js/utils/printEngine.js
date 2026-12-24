@@ -232,9 +232,10 @@ export function resolvePrintTableMetrics({
 }
 
 /**
- * يولّد HTML كامل ومستقل جاهز للطباعة أو المعاينة الحية داخل iframe.
+ * يبني أجزاء التقرير (الأنماط + المحتوى) لاستخدامها في كلٍّ من المعاينة
+ * المعزولة (Shadow DOM) ومستند الطباعة الكامل دون أي تكرار.
  */
-export function buildPrintDocumentHtml({
+export function buildPrintDocumentContent({
   title = "تقرير البيانات",
   subtitle = "",
   systemName = "نظام إدارة التصنيع الذكي (MES)",
@@ -351,16 +352,18 @@ export function buildPrintDocumentHtml({
        </section>`
     : "";
 
-  return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-  <meta charset="UTF-8" />
-  <title>${escapePrintHtml(title)}</title>
-  ${fontLinkTag}
-  <style>
+  const previewMinWidth = resolvedOrientation === "landscape" ? "1000px" : "700px";
+
+  const styles = `
     @page {
       size: A4 ${resolvedOrientation};
       margin: ${metrics.pageMargin};
+    }
+
+    :host {
+      display: block;
+      width: 100%;
+      color: #0f172a;
     }
 
     * {
@@ -382,6 +385,10 @@ export function buildPrintDocumentHtml({
     .report-shell {
       width: 100%;
       max-width: 100%;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: "IBM Plex Sans Arabic", "Cairo", "Tajawal", "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif;
+      direction: rtl;
       padding: 12px 14px;
     }
 
@@ -508,7 +515,7 @@ export function buildPrintDocumentHtml({
       text-align: right;
       white-space: normal;
       overflow-wrap: break-word;
-      word-break: break-word;
+      word-break: normal;
       line-height: 1.3;
     }
 
@@ -518,8 +525,8 @@ export function buildPrintDocumentHtml({
       vertical-align: top;
       color: #1e293b;
       white-space: normal;
-      overflow-wrap: anywhere;
-      word-break: break-word;
+      overflow-wrap: break-word;
+      word-break: normal;
     }
 
     .print-table tbody tr {
@@ -592,15 +599,33 @@ export function buildPrintDocumentHtml({
       margin: 0 auto;
     }
 
-    @media print {
+    @media screen {
+      html, body {
+        overflow: auto;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-x pan-y;
+      }
+
       .report-shell {
+        min-width: ${previewMinWidth};
+        padding: 14px 16px;
+      }
+    }
+
+    @media print {
+      html, body {
+        overflow: visible;
+      }
+
+      .report-shell {
+        min-width: 0;
+        width: 100%;
         padding: 0;
       }
     }
-  </style>
-</head>
-<body>
-  <main class="report-shell">
+  `;
+
+  const bodyHtml = `<main class="report-shell">
     <header class="report-header">
       <div>
         <div class="report-brand">${escapePrintHtml(systemName)}</div>
@@ -620,7 +645,35 @@ export function buildPrintDocumentHtml({
     </table>
 
     ${signaturesHtml}
-  </main>
+  </main>`;
+
+  return {
+    title,
+    fontLinkTag,
+    styles,
+    bodyHtml,
+    resolvedOrientation,
+    previewMinWidth,
+    metrics,
+  };
+}
+
+/**
+ * يولّد HTML كامل ومستقل جاهز للطباعة أو الفتح في صفحة مستقلة.
+ */
+export function buildPrintDocumentHtml(options = {}) {
+  const { title, fontLinkTag, styles, bodyHtml } = buildPrintDocumentContent(options);
+  return `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapePrintHtml(title)}</title>
+  ${fontLinkTag}
+  <style>${styles}</style>
+</head>
+<body>
+  ${bodyHtml}
 </body>
 </html>`;
 }
