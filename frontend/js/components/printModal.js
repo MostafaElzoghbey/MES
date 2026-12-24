@@ -2,16 +2,24 @@ import { clearChildren, el } from "../utils/dom.js";
 import { formatNumber } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 import {
+  PRINT_FONT_SIZE_DEFAULT,
+  PRINT_FONT_SIZE_MAX,
+  PRINT_FONT_SIZE_MIN,
+  PRINT_FONT_SIZE_STEP,
   buildPrintDocumentContent,
   buildPrintDocumentHtml,
   getDefaultPrintOrientation,
+  normalizePrintFontSize,
   openPrintWindow,
   printHtmlDocument,
   readStoredPrintPrefs,
+  validatePrintFontSizeInput,
   writeStoredPrintPrefs,
 } from "../utils/printEngine.js";
 import { openModal } from "./modal.js";
 import { showToast } from "./toast.js";
+
+let printModalSeq = 0;
 
 function findLoadedArabicFontUrl() {
   if (typeof document === "undefined") return "";
@@ -67,6 +75,8 @@ export function openPrintPreviewModal({
         ? defaultOrientation
         : getDefaultPrintOrientation(printableColumns.filter((c) => selectedColKeys.has(c.key))),
     density: stored.density,
+    fontSizePt: stored.fontSizePt,
+    fontBold: stored.fontBold,
     showRowNumbers: stored.showRowNumbers,
     showMeta: stored.showMeta,
     showDateTime: stored.showDateTime,
@@ -106,6 +116,8 @@ export function openPrintPreviewModal({
       sort,
       orientation: state.orientation,
       density: state.density,
+      fontSizePt: state.fontSizePt,
+      fontBold: state.fontBold,
       showRowNumbers: state.showRowNumbers,
       showMeta: state.showMeta,
       showDateTime: state.showDateTime,
@@ -118,6 +130,8 @@ export function openPrintPreviewModal({
   function persistPrefs() {
     writeStoredPrintPrefs({
       density: state.density,
+      fontSizePt: state.fontSizePt,
+      fontBold: state.fontBold,
       showRowNumbers: state.showRowNumbers,
       showMeta: state.showMeta,
       showDateTime: state.showDateTime,
@@ -147,8 +161,11 @@ export function openPrintPreviewModal({
       refreshPreview({ immediate: true });
     },
   });
+  const orientHintText = el("span", {
+    text: "تم تصغير الخط تلقائياً لاحتواء جميع الأعمدة داخل الورقة العمودية.",
+  });
   const orientHintBanner = el("div", { className: "print-orient-hint", hidden: true }, [
-    el("span", { text: "تم تصغير الخط تلقائياً لاحتواء جميع الأعمدة داخل الورقة العمودية." }),
+    orientHintText,
     orientHintSwitchBtn,
   ]);
   const previewWrap = el("div", { className: "print-preview-canvas" }, [previewHost]);
@@ -217,8 +234,6 @@ export function openPrintPreviewModal({
     const run = () => {
       const rows = getActiveRows();
       const cols = getActiveColumns();
-      const effectiveCols = cols.length + (state.showRowNumbers ? 1 : 0);
-      orientHintBanner.hidden = !(state.orientation === "portrait" && effectiveCols > 6);
       clearChildren(previewCountBadge);
       previewCountBadge.append(
         el("span", { className: "ltr-num", text: formatNumber(rows.length, 0) }),
@@ -260,6 +275,8 @@ export function openPrintPreviewModal({
         sort,
         orientation: state.orientation,
         density: state.density,
+        fontSizePt: state.fontSizePt,
+        fontBold: state.fontBold,
         showRowNumbers: state.showRowNumbers,
         showMeta: state.showMeta,
         showDateTime: state.showDateTime,
@@ -267,6 +284,21 @@ export function openPrintPreviewModal({
         printedAt: new Date(),
         fontStylesheetUrl: "",
       });
+
+      const m = content.metrics;
+      const wasScaled = Boolean(m && m.effectiveFontPt < m.fontSizePt);
+      orientHintBanner.hidden = !wasScaled;
+      orientHintSwitchBtn.hidden = state.orientation !== "portrait";
+      if (wasScaled) {
+        clearChildren(orientHintText);
+        orientHintText.append(
+          document.createTextNode("تم تصغير الخط تلقائياً من "),
+          el("span", { className: "ltr-num", text: String(m.fontSizePt) }),
+          document.createTextNode(" إلى "),
+          el("span", { className: "ltr-num", text: `${m.effectiveFontPt} pt` }),
+          document.createTextNode(" لاحتواء الكلمات كاملة دون قطع.")
+        );
+      }
 
       const sheetMarkup = `<style>${content.styles}</style>${content.bodyHtml}`;
       if (previewShadow) {
@@ -367,7 +399,7 @@ export function openPrintPreviewModal({
 
   // Density segmented buttons
   const densityBtns = [];
-  const densityGroup = el("div", { className: "print-seg-group", role: "group", "aria-label": "كثافة العرض" }, [
+  const densityGroup = el("div", { className: "print-seg-group", role: "group", "aria-label": "كثافة التباعد" }, [
     { id: "comfortable", label: "مريح" },
     { id: "normal", label: "متوسط" },
     { id: "compact", label: "مضغوط" },
@@ -388,6 +420,170 @@ export function openPrintPreviewModal({
       },
     });
     densityBtns.push({ id: opt.id, el: btn });
+    return btn;
+  }));
+
+  // Font size numeric stepper (practical range: 7 to 16 pt)
+  const fontSizeId = `print-font-size-${++printModalSeq}`;
+  const fontSizeErrorId = `${fontSizeId}-error`;
+  const fontSizeErrorEl = el("div", {
+    id: fontSizeErrorId,
+    className: "print-field-error",
+    role: "alert",
+    hidden: true,
+  });
+
+  const fontSizeInput = el("input", {
+    id: fontSizeId,
+    type: "text",
+    inputmode: "decimal",
+    role: "spinbutton",
+    dir: "ltr",
+    className: "print-font-size-input",
+    value: String(state.fontSizePt),
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-label": `حجم الخط بالنقطة (من ${PRINT_FONT_SIZE_MIN} إلى ${PRINT_FONT_SIZE_MAX})`,
+    "aria-valuemin": String(PRINT_FONT_SIZE_MIN),
+    "aria-valuemax": String(PRINT_FONT_SIZE_MAX),
+    "aria-valuenow": String(state.fontSizePt),
+    "aria-invalid": "false",
+    "aria-describedby": fontSizeErrorId,
+  });
+
+  const fontSizeDecBtn = el("button", {
+    type: "button",
+    className: "print-stepper-btn",
+    text: "−",
+    "aria-label": "تصغير حجم الخط",
+    title: "تصغير حجم الخط",
+    onClick: () => applyFontSize(state.fontSizePt - PRINT_FONT_SIZE_STEP, { immediate: true }),
+  });
+
+  const fontSizeIncBtn = el("button", {
+    type: "button",
+    className: "print-stepper-btn",
+    text: "+",
+    "aria-label": "تكبير حجم الخط",
+    title: "تكبير حجم الخط",
+    onClick: () => applyFontSize(state.fontSizePt + PRINT_FONT_SIZE_STEP, { immediate: true }),
+  });
+
+  const fontSizeControl = el("div", { className: "print-font-size-control", dir: "ltr" }, [
+    fontSizeDecBtn,
+    el("div", { className: "print-font-size-input-wrap" }, [
+      fontSizeInput,
+      el("span", { className: "print-font-unit", text: "pt", "aria-hidden": "true" }),
+    ]),
+    fontSizeIncBtn,
+  ]);
+
+  const fontSizeResetBtn = el("button", {
+    type: "button",
+    className: "print-inline-reset-btn",
+    text: `افتراضي (${PRINT_FONT_SIZE_DEFAULT})`,
+    hidden: state.fontSizePt === PRINT_FONT_SIZE_DEFAULT,
+    onClick: () => applyFontSize(PRINT_FONT_SIZE_DEFAULT, { immediate: true }),
+  });
+
+  function setFontSizeError(message = "") {
+    const hasErr = Boolean(message);
+    fontSizeControl.classList.toggle("is-invalid", hasErr);
+    fontSizeInput.setAttribute("aria-invalid", String(hasErr));
+    fontSizeErrorEl.textContent = message;
+    fontSizeErrorEl.hidden = !hasErr;
+  }
+
+  function syncFontSizeUi() {
+    fontSizeInput.setAttribute("aria-valuenow", String(state.fontSizePt));
+    fontSizeDecBtn.disabled = state.fontSizePt <= PRINT_FONT_SIZE_MIN;
+    fontSizeIncBtn.disabled = state.fontSizePt >= PRINT_FONT_SIZE_MAX;
+    fontSizeResetBtn.hidden = state.fontSizePt === PRINT_FONT_SIZE_DEFAULT;
+  }
+
+  function applyFontSize(nextVal, { immediate = false, updateInput = true } = {}) {
+    const normalized = normalizePrintFontSize(nextVal, PRINT_FONT_SIZE_DEFAULT);
+    state.fontSizePt = normalized;
+    if (updateInput) {
+      fontSizeInput.value = String(normalized);
+    }
+    setFontSizeError("");
+    syncFontSizeUi();
+    persistPrefs();
+    refreshPreview({ immediate });
+  }
+
+  function commitFontSizeInput() {
+    const raw = fontSizeInput.value.trim();
+    if (raw === "") {
+      fontSizeInput.value = String(state.fontSizePt);
+      setFontSizeError("");
+      syncFontSizeUi();
+      return;
+    }
+    const check = validatePrintFontSizeInput(raw);
+    if (!check.valid && (check.reason === "nan" || check.reason === "empty")) {
+      fontSizeInput.value = String(state.fontSizePt);
+      setFontSizeError("");
+      syncFontSizeUi();
+      return;
+    }
+    const normalized = normalizePrintFontSize(raw, state.fontSizePt);
+    applyFontSize(normalized, { immediate: true, updateInput: true });
+  }
+
+  fontSizeInput.addEventListener("input", () => {
+    const check = validatePrintFontSizeInput(fontSizeInput.value);
+    if (!check.valid) {
+      setFontSizeError(check.message);
+      return;
+    }
+    setFontSizeError("");
+    if (check.value !== state.fontSizePt) {
+      state.fontSizePt = check.value;
+      syncFontSizeUi();
+      persistPrefs();
+      refreshPreview();
+    }
+  });
+
+  fontSizeInput.addEventListener("blur", commitFontSizeInput);
+  fontSizeInput.addEventListener("change", commitFontSizeInput);
+  fontSizeInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const delta = (e.shiftKey ? 1 : PRINT_FONT_SIZE_STEP) * (e.key === "ArrowUp" ? 1 : -1);
+      applyFontSize(state.fontSizePt + delta, { immediate: true });
+    } else if (e.key === "Enter") {
+      commitFontSizeInput();
+    }
+  });
+
+  syncFontSizeUi();
+
+  // Bold toggle segmented buttons
+  const weightBtns = [];
+  const weightGroup = el("div", { className: "print-seg-group", role: "group", "aria-label": "نمط الخط" }, [
+    { bold: false, label: "عادي", showBoldGlyph: false },
+    { bold: true, label: "عريض", showBoldGlyph: true },
+  ].map((opt) => {
+    const btn = el("button", {
+      type: "button",
+      className: `print-seg-btn print-weight-btn ${state.fontBold === opt.bold ? "is-active" : ""}`.trim(),
+      "aria-pressed": String(state.fontBold === opt.bold),
+      onClick: () => {
+        state.fontBold = opt.bold;
+        weightBtns.forEach(({ bold, el: b }) => {
+          b.classList.toggle("is-active", bold === opt.bold);
+          b.setAttribute("aria-pressed", String(bold === opt.bold));
+        });
+        persistPrefs();
+        refreshPreview({ immediate: true });
+      },
+    }, opt.showBoldGlyph
+      ? [el("strong", { className: "print-bold-glyph", text: "B", "aria-hidden": "true" }), el("span", { text: opt.label })]
+      : [el("span", { text: opt.label })]);
+    weightBtns.push({ bold: opt.bold, el: btn });
     return btn;
   }));
 
@@ -481,8 +677,25 @@ export function openPrintPreviewModal({
         orientGroup,
       ]),
       el("div", { className: "print-field" }, [
-        el("span", { className: "print-field-label", text: "حجم الخط والكثافة" }),
+        el("span", { className: "print-field-label", text: "كثافة التباعد" }),
         densityGroup,
+      ]),
+    ]),
+    el("div", { className: "print-field-row" }, [
+      el("div", { className: "print-field" }, [
+        el("div", { className: "print-field-label-row" }, [
+          el("label", { className: "print-field-label", for: fontSizeId, text: "حجم الخط (pt)" }),
+          el("span", { className: "print-field-meta" }, [
+            fontSizeResetBtn,
+            el("span", { className: "print-range-hint ltr-num", text: `${PRINT_FONT_SIZE_MIN}–${PRINT_FONT_SIZE_MAX}` }),
+          ]),
+        ]),
+        fontSizeControl,
+        fontSizeErrorEl,
+      ]),
+      el("div", { className: "print-field" }, [
+        el("span", { className: "print-field-label", text: "نمط الخط" }),
+        weightGroup,
       ]),
     ]),
     el("div", { className: "print-field" }, [
@@ -514,6 +727,7 @@ export function openPrintPreviewModal({
   ]);
 
   function executePrint() {
+    commitFontSizeInput();
     if (getActiveRows().length === 0) {
       showToast("لا توجد سجلات مطابقة للطباعة.", "warning");
       return;
@@ -529,6 +743,7 @@ export function openPrintPreviewModal({
   }
 
   function executeOpenWindow() {
+    commitFontSizeInput();
     if (getActiveRows().length === 0) {
       showToast("لا توجد سجلات مطابقة للطباعة.", "warning");
       return;

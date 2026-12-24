@@ -205,6 +205,10 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.doesNotMatch(pmSrc, /e\.pointerType !== "mouse" \|\| !e\.shiftKey/, "direct mouse drag must work without Shift");
   assert.match(pmSrc, /onPreviewWheel/, "print preview must support Shift+MouseWheel horizontal scrolling");
   assert.match(cssSrc, /\.print-preview-canvas\.is-panning/, "print preview must style active drag-to-pan cursor");
+  assert.match(pmSrc, /role:\s*"spinbutton"/, "print font size input must expose spinbutton ARIA role");
+  assert.match(pmSrc, /validatePrintFontSizeInput/, "print modal must validate font size within practical range");
+  assert.match(pmSrc, /fontBold/, "print modal must expose bold toggle");
+  assert.match(cssSrc, /\.print-font-size-control\.is-invalid/, "print font size control must style invalid state");
   assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");

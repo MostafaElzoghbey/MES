@@ -1,4 +1,4 @@
-import { formatDateDmy, formatDateTime, formatNumber } from "./format.js";
+import { formatDateDmy, formatDateTime, formatNumber, toWesternDigits } from "./format.js";
 import { formatFilterChipLabel, getColumnRawValue, isFilterSpecActive } from "./tableEngine.js";
 
 /**
@@ -9,8 +9,17 @@ import { formatFilterChipLabel, getColumnRawValue, isFilterSpecActive } from "./
 
 export const PRINT_PREFS_STORAGE_KEY = "mes_print_prefs_v2";
 
+export const PRINT_FONT_SIZE_MIN = 7;
+export const PRINT_FONT_SIZE_MAX = 20;
+export const PRINT_FONT_SIZE_STEP = 0.5;
+export const PRINT_FONT_SIZE_DEFAULT = 11; // 11pt (14.67px) — الحجم الافتراضي للطباعة
+
+const PT_TO_PX = 96 / 72;
+
 export const DEFAULT_PRINT_PREFS = {
   density: "normal", // comfortable | normal | compact
+  fontSizePt: PRINT_FONT_SIZE_DEFAULT,
+  fontBold: false,
   showRowNumbers: true,
   showMeta: false,
   showDateTime: true,
@@ -22,6 +31,62 @@ const DENSITY_MAP = {
   normal: { fontSize: "10.5px", cellPadY: "5.5px", cellPadX: "7px", headSize: "10.5px" },
   compact: { fontSize: "9.2px", cellPadY: "3.5px", cellPadX: "5px", headSize: "9.2px" },
 };
+
+function parseRawPrintFontSize(value) {
+  const str = toWesternDigits(String(value ?? ""))
+    .trim()
+    .replace(/[٫,]/g, ".");
+  if (str === "") return null;
+  if (!/^-?\d+(?:\.\d+)?$/.test(str)) return Number.NaN;
+  return Number(str);
+}
+
+/**
+ * يطبّع حجم خط الطباعة بالـ pt داخل النطاق العملي المسموح (7 إلى 16 pt) بخطوة 0.5.
+ */
+export function normalizePrintFontSize(value, fallback = PRINT_FONT_SIZE_DEFAULT) {
+  const num = parseRawPrintFontSize(value);
+  if (num === null || !Number.isFinite(num)) return fallback;
+  const clamped = Math.min(PRINT_FONT_SIZE_MAX, Math.max(PRINT_FONT_SIZE_MIN, num));
+  const stepped = Math.round(clamped / PRINT_FONT_SIZE_STEP) * PRINT_FONT_SIZE_STEP;
+  return Math.min(PRINT_FONT_SIZE_MAX, Math.max(PRINT_FONT_SIZE_MIN, Number(stepped.toFixed(1))));
+}
+
+/**
+ * يتحقق من صحة إدخال حجم خط الطباعة دون فرض التغيير أثناء الكتابة.
+ */
+export function validatePrintFontSizeInput(value) {
+  const num = parseRawPrintFontSize(value);
+  if (num === null) {
+    return {
+      valid: false,
+      reason: "empty",
+      message: `أدخل قيمة بين ${PRINT_FONT_SIZE_MIN} و ${PRINT_FONT_SIZE_MAX} pt`,
+    };
+  }
+  if (!Number.isFinite(num)) {
+    return {
+      valid: false,
+      reason: "nan",
+      message: `يرجى إدخال رقم صحيح بين ${PRINT_FONT_SIZE_MIN} و ${PRINT_FONT_SIZE_MAX} pt`,
+    };
+  }
+  if (num < PRINT_FONT_SIZE_MIN) {
+    return {
+      valid: false,
+      reason: "low",
+      message: `الحد الأدنى العملي للطباعة هو ${PRINT_FONT_SIZE_MIN} pt`,
+    };
+  }
+  if (num > PRINT_FONT_SIZE_MAX) {
+    return {
+      valid: false,
+      reason: "high",
+      message: `الحد الأقصى العملي للطباعة هو ${PRINT_FONT_SIZE_MAX} pt`,
+    };
+  }
+  return { valid: true, value: normalizePrintFontSize(num), message: "" };
+}
 
 export function escapePrintHtml(value) {
   return String(value ?? "")
@@ -162,6 +227,11 @@ export function readStoredPrintPrefs(storage = typeof localStorage !== "undefine
     const parsed = JSON.parse(raw);
     return {
       density: DENSITY_MAP[parsed?.density] ? parsed.density : DEFAULT_PRINT_PREFS.density,
+      fontSizePt:
+        parsed?.fontSizePt === undefined || parsed?.fontSizePt === null || parsed?.fontSizePt === ""
+          ? DEFAULT_PRINT_PREFS.fontSizePt
+          : normalizePrintFontSize(parsed.fontSizePt, DEFAULT_PRINT_PREFS.fontSizePt),
+      fontBold: typeof parsed?.fontBold === "boolean" ? parsed.fontBold : DEFAULT_PRINT_PREFS.fontBold,
       showRowNumbers: typeof parsed?.showRowNumbers === "boolean" ? parsed.showRowNumbers : DEFAULT_PRINT_PREFS.showRowNumbers,
       showMeta: typeof parsed?.showMeta === "boolean" ? parsed.showMeta : DEFAULT_PRINT_PREFS.showMeta,
       showDateTime: typeof parsed?.showDateTime === "boolean" ? parsed.showDateTime : DEFAULT_PRINT_PREFS.showDateTime,
@@ -178,6 +248,8 @@ export function writeStoredPrintPrefs(prefs = {}, storage = typeof localStorage 
       PRINT_PREFS_STORAGE_KEY,
       JSON.stringify({
         density: DENSITY_MAP[prefs.density] ? prefs.density : DEFAULT_PRINT_PREFS.density,
+        fontSizePt: normalizePrintFontSize(prefs.fontSizePt, DEFAULT_PRINT_PREFS.fontSizePt),
+        fontBold: Boolean(prefs.fontBold),
         showRowNumbers: Boolean(prefs.showRowNumbers),
         showMeta: Boolean(prefs.showMeta),
         showDateTime: Boolean(prefs.showDateTime),
@@ -189,45 +261,273 @@ export function writeStoredPrintPrefs(prefs = {}, storage = typeof localStorage 
   }
 }
 
+const MAX_COL_SAMPLE_ROWS = 120;
+const MAX_WORD_LEN_FOR_FIT = 20;
+const WORD_CHAR_WIDTH_FACTOR = 0.56;
+const HEAD_WORD_CHAR_WIDTH_FACTOR = 0.6;
+const DIACRITICS_RE = /[\u064B-\u065F\u0670\u0640]/g;
+
+function cleanWordLength(text) {
+  return String(text ?? "").replace(DIACRITICS_RE, "").trim().length;
+}
+
+function measureLongestWord(text) {
+  const parts = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+  let maxLen = 0;
+  for (const part of parts) {
+    const len = cleanWordLength(part);
+    if (len > maxLen) maxLen = len;
+  }
+  return maxLen;
+}
+
+function sampleRowsEvenly(rows, maxSamples = MAX_COL_SAMPLE_ROWS) {
+  if (!Array.isArray(rows) || rows.length <= maxSamples) return Array.isArray(rows) ? rows : [];
+  const step = rows.length / maxSamples;
+  const out = [];
+  for (let i = 0; i < maxSamples; i += 1) {
+    out.push(rows[Math.min(rows.length - 1, Math.floor(i * step))]);
+  }
+  return out;
+}
+
+function getColumnSizingStats(columns = [], rows = []) {
+  const sample = sampleRowsEvenly(rows);
+  return columns.map((col) => {
+    const label = col?.label || col?.key || "";
+    const headWordLen = Math.min(MAX_WORD_LEN_FOR_FIT, Math.max(2, measureLongestWord(label)));
+    const headTotalLen = Math.max(3, Math.min(36, cleanWordLength(label)));
+    const colType = col?.type || "text";
+
+    let bodyWordLen = 0;
+    const lengths = [];
+    for (const row of sample) {
+      const val = formatPrintCellValue(row, col);
+      if (!val || val === "—") continue;
+      // Dates and numbers render with nowrap so reserve width for the full token (e.g. DD/MM/YYYY HH:mm)
+      const wl =
+        colType === "date" || colType === "number"
+          ? cleanWordLength(val)
+          : measureLongestWord(val);
+      if (wl > bodyWordLen) bodyWordLen = wl;
+      lengths.push(cleanWordLength(val));
+    }
+
+    if (colType === "date") {
+      bodyWordLen = Math.max(bodyWordLen, 10);
+    } else if (colType === "boolean") {
+      bodyWordLen = Math.max(bodyWordLen, 4);
+    } else if (colType === "number") {
+      bodyWordLen = Math.max(bodyWordLen, 5);
+    }
+
+    const cappedBodyWordLen = Math.min(MAX_WORD_LEN_FOR_FIT, bodyWordLen);
+    lengths.sort((a, b) => a - b);
+    const p85 = lengths.length > 0 ? lengths[Math.min(lengths.length - 1, Math.floor(lengths.length * 0.85))] : headTotalLen;
+    const avgLen = lengths.length > 0 ? lengths.reduce((a, b) => a + b, 0) / lengths.length : headTotalLen;
+    const typicalLen = Math.min(
+      colType === "text" ? 42 : 18,
+      Math.max(headWordLen, Math.min(headTotalLen, 16), Math.round(Math.max(avgLen, p85 * 0.85)))
+    );
+
+    return {
+      colType,
+      headWordLen,
+      bodyWordLen: cappedBodyWordLen,
+      typicalLen,
+    };
+  });
+}
+
+function getPrintableWidthPx(orientation, useTightMargins) {
+  const isPortrait = orientation !== "landscape";
+  if (isPortrait) return useTightMargins ? 741 : 718; // A4 210mm - (14mm | 20mm) at 96dpi
+  return useTightMargins ? 1062 : 1047; // A4 297mm - (16mm | 20mm) at 96dpi
+}
+
+/**
+ * يحسب نسب عرض الأعمدة بذكاء لمنع كسر الكلمات العربية من منتصفها،
+ * مع إعطاء الأعمدة ذات النصوص الطويلة مساحة أكبر تلقائياً.
+ */
+export function computePrintColumnWidths({
+  stats = [],
+  fontSizePx = 14.67,
+  headSizePx = 14.67,
+  cellPadXPx = 7,
+  rowNumWidthPx = 30,
+  showRowNumbers = true,
+  printableWidthPx = 741,
+} = {}) {
+  if (!Array.isArray(stats) || stats.length === 0) {
+    return { rowNumPct: null, colPcts: [] };
+  }
+
+  const padTotal = cellPadXPx * 2 + 4;
+  const rowNumPct = showRowNumbers
+    ? Number(Math.min(9, Math.max(3.2, (rowNumWidthPx / printableWidthPx) * 100)).toFixed(2))
+    : 0;
+  const remainingPct = 100 - rowNumPct;
+  const availablePx = Math.max(120, printableWidthPx - (showRowNumbers ? rowNumWidthPx : 0));
+
+  const minPxList = stats.map((s) =>
+    Math.max(
+      28,
+      Math.max(
+        s.headWordLen * headSizePx * HEAD_WORD_CHAR_WIDTH_FACTOR,
+        s.bodyWordLen * fontSizePx * WORD_CHAR_WIDTH_FACTOR
+      ) + padTotal
+    )
+  );
+  const desiredPxList = stats.map((s, idx) => {
+    const contentPx = s.typicalLen * fontSizePx * 0.5 + padTotal;
+    return Math.max(minPxList[idx], contentPx);
+  });
+
+  const sumMin = minPxList.reduce((a, b) => a + b, 0);
+  let weights;
+  if (sumMin >= availablePx) {
+    weights = minPxList;
+  } else {
+    const extra = availablePx - sumMin;
+    const surplus = desiredPxList.map((d, i) => Math.max(0, d - minPxList[i]));
+    const sumSurplus = surplus.reduce((a, b) => a + b, 0);
+    weights =
+      sumSurplus > 0
+        ? minPxList.map((m, i) => m + extra * (surplus[i] / sumSurplus))
+        : minPxList.map((m) => m + extra / stats.length);
+  }
+
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const rawPcts = weights.map((w) => Number(((w / totalWeight) * remainingPct).toFixed(2)));
+
+  // Absorb floating-point rounding difference into the widest column so total equals 100%
+  const roundedSum = rawPcts.reduce((a, b) => a + b, 0);
+  const diff = Number((remainingPct - roundedSum).toFixed(2));
+  if (diff !== 0 && rawPcts.length > 0) {
+    let widestIdx = 0;
+    for (let i = 1; i < rawPcts.length; i += 1) {
+      if (rawPcts[i] > rawPcts[widestIdx]) widestIdx = i;
+    }
+    rawPcts[widestIdx] = Number(Math.max(0.5, rawPcts[widestIdx] + diff).toFixed(2));
+  }
+
+  return {
+    rowNumPct: showRowNumbers ? rowNumPct : null,
+    colPcts: rawPcts,
+  };
+}
+
 export function resolvePrintTableMetrics({
   density = "normal",
+  fontSizePt = null,
+  fontBold = false,
   orientation = "portrait",
   columnCount = 1,
+  columns = null,
+  rows = null,
   showRowNumbers = true,
 } = {}) {
   const base = DENSITY_MAP[density] || DENSITY_MAP.normal;
   const parsePx = (v) => Number.parseFloat(String(v)) || 10;
-  const baseFont = parsePx(base.fontSize);
-  const baseHead = parsePx(base.headSize);
-  const basePadY = parsePx(base.cellPadY);
-  const basePadX = parsePx(base.cellPadX);
+  const hasExplicitFontSize = fontSizePt !== null && fontSizePt !== undefined && fontSizePt !== "";
+  const resolvedFontPt = hasExplicitFontSize
+    ? normalizePrintFontSize(fontSizePt, PRINT_FONT_SIZE_DEFAULT)
+    : null;
+  const baseFont = resolvedFontPt !== null ? resolvedFontPt * PT_TO_PX : parsePx(base.fontSize);
+  const baseHead = resolvedFontPt !== null ? baseFont : parsePx(base.headSize);
+  const fontPadFactor =
+    resolvedFontPt !== null
+      ? Math.max(0.82, Math.min(1.28, resolvedFontPt / PRINT_FONT_SIZE_DEFAULT))
+      : 1;
+  const basePadY = parsePx(base.cellPadY) * fontPadFactor;
+  const basePadX = parsePx(base.cellPadX) * fontPadFactor;
 
-  const totalCols = Math.max(1, Number(columnCount) || 1) + (showRowNumbers ? 1 : 0);
+  const safeCols = Array.isArray(columns) ? columns.filter(Boolean) : null;
+  const resolvedColCount = safeCols ? Math.max(1, safeCols.length) : Math.max(1, Number(columnCount) || 1);
+  const totalCols = resolvedColCount + (showRowNumbers ? 1 : 0);
   const isPortrait = orientation !== "landscape";
   const comfortLimit = isPortrait ? 6 : 10;
-  const useFixedLayout = totalCols >= comfortLimit;
+  let useFixedLayout = totalCols >= comfortLimit;
 
+  const colStats = safeCols && Array.isArray(rows) ? getColumnSizingStats(safeCols, rows) : null;
   let scale = 1;
-  if (totalCols > comfortLimit) {
-    // Smoothly shrink typography & horizontal padding so all columns fit cleanly on A4 width
+
+  if (colStats) {
+    // Word-aware fit: only shrink font size when intact Arabic words + padding genuinely exceed A4 width
+    const tryPrintableWidth = getPrintableWidthPx(orientation, true);
+    const estRowNumPx = showRowNumbers ? Math.max(isPortrait && totalCols >= 7 ? 24 : 30, baseFont * 2.1) : 0;
+    const availPx = Math.max(120, tryPrintableWidth - estRowNumPx);
+    const padPerCol = basePadX * 2 + 4;
+    const totalWordPx = colStats.reduce(
+      (sum, s) =>
+        sum +
+        Math.max(
+          s.headWordLen * baseHead * HEAD_WORD_CHAR_WIDTH_FACTOR,
+          s.bodyWordLen * baseFont * WORD_CHAR_WIDTH_FACTOR
+        ),
+      0
+    );
+    const totalPadPx = colStats.length * padPerCol;
+    const neededPx = totalWordPx + totalPadPx;
+
+    if (neededPx > availPx) {
+      useFixedLayout = true;
+      // Solve scaled font & padding proportionally to fit all unbroken words cleanly inside A4 width
+      const minScale = isPortrait ? 0.5 : 0.58;
+      scale = Math.max(minScale, Math.min(1, availPx / neededPx));
+    }
+  } else if (totalCols > comfortLimit) {
+    // Fallback heuristic when caller provides only columnCount without column/row data
     scale = Math.max(isPortrait ? 0.62 : 0.72, comfortLimit / totalCols);
   }
 
   const fmtPx = (n, minVal) => `${Math.max(minVal, Number(n.toFixed(2)))}px`;
+  const effectiveFontPx = Math.max(6.8, Number((baseFont * scale).toFixed(2)));
+  const effectiveHeadPx = Math.max(6.6, Number((baseHead * scale).toFixed(2)));
+  const effectivePadXPx = Math.max(2.5, Number((basePadX * scale).toFixed(2)));
+  const requestedFontPt =
+    resolvedFontPt !== null
+      ? resolvedFontPt
+      : Number((baseFont / PT_TO_PX).toFixed(1));
+  const effectiveFontPt = Number((effectiveFontPx / PT_TO_PX).toFixed(1));
+  const baseRowNumPx = isPortrait && totalCols >= 7 ? 24 : 30;
+  const rowNumWidthPx = Math.max(baseRowNumPx, Number((effectiveFontPx * 2.2).toFixed(2)));
+  const rowNumWidth = `${rowNumWidthPx}px`;
+  const isBold = Boolean(fontBold);
+
   const pageMargin = useFixedLayout
     ? (isPortrait ? "10mm 7mm 12mm 7mm" : "10mm 8mm 12mm 8mm")
     : "12mm 10mm 14mm 10mm";
+
+  const printableWidthPx = getPrintableWidthPx(orientation, useFixedLayout);
+  const columnWidths =
+    useFixedLayout && colStats
+      ? computePrintColumnWidths({
+          stats: colStats,
+          fontSizePx: effectiveFontPx,
+          headSizePx: effectiveHeadPx,
+          cellPadXPx: effectivePadXPx,
+          rowNumWidthPx,
+          showRowNumbers,
+          printableWidthPx,
+        })
+      : { rowNumPct: null, colPcts: [] };
 
   return {
     totalCols,
     useFixedLayout,
     scale: Number(scale.toFixed(2)),
-    fontSize: fmtPx(baseFont * scale, 6.8),
-    headSize: fmtPx(baseHead * scale, 6.6),
+    fontSizePt: requestedFontPt,
+    effectiveFontPt,
+    fontBold: isBold,
+    fontWeight: isBold ? 700 : 400,
+    fontSize: `${effectiveFontPx}px`,
+    headSize: `${effectiveHeadPx}px`,
     cellPadY: fmtPx(basePadY * Math.max(0.75, scale), 2.5),
-    cellPadX: fmtPx(basePadX * scale, 2.5),
-    rowNumWidth: isPortrait && totalCols >= 7 ? "24px" : "30px",
+    cellPadX: `${effectivePadXPx}px`,
+    rowNumWidth,
     pageMargin,
+    columnWidths,
   };
 }
 
@@ -248,6 +548,8 @@ export function buildPrintDocumentContent({
   sort = null,
   orientation = null,
   density = "normal",
+  fontSizePt = DEFAULT_PRINT_PREFS.fontSizePt,
+  fontBold = DEFAULT_PRINT_PREFS.fontBold,
   showRowNumbers = DEFAULT_PRINT_PREFS.showRowNumbers,
   showMeta = DEFAULT_PRINT_PREFS.showMeta,
   showDateTime = DEFAULT_PRINT_PREFS.showDateTime,
@@ -263,8 +565,12 @@ export function buildPrintDocumentContent({
     : getDefaultPrintOrientation(safeCols);
   const metrics = resolvePrintTableMetrics({
     density,
+    fontSizePt,
+    fontBold,
     orientation: resolvedOrientation,
     columnCount: safeCols.length,
+    columns: safeCols,
+    rows: safeRows,
     showRowNumbers,
   });
   const filterLabels = describePrintFilters(metaCols, filters, search);
@@ -291,6 +597,14 @@ export function buildPrintDocumentContent({
          ${filterLabels.map((lbl) => `<span class="filter-tag">${escapePrintHtml(lbl)}</span>`).join("")}
        </div>`
     : "";
+
+  const colgroupHtml =
+    metrics.useFixedLayout && Array.isArray(metrics.columnWidths?.colPcts) && metrics.columnWidths.colPcts.length === safeCols.length
+      ? `<colgroup>${[
+          showRowNumbers ? `<col style="width:${metrics.columnWidths.rowNumPct}%;" />` : "",
+          ...metrics.columnWidths.colPcts.map((pct) => `<col style="width:${pct}%;" />`),
+        ].join("")}</colgroup>`
+      : "";
 
   const theadCells = [
     showRowNumbers ? `<th class="col-num">#</th>` : "",
@@ -493,6 +807,7 @@ export function buildPrintDocumentContent({
       border-collapse: collapse;
       table-layout: ${metrics.useFixedLayout ? "fixed" : "auto"};
       font-size: ${metrics.fontSize};
+      font-weight: ${metrics.fontWeight};
       line-height: 1.4;
     }
 
@@ -514,8 +829,9 @@ export function buildPrintDocumentContent({
       border-bottom: 2px solid #94a3b8;
       text-align: right;
       white-space: normal;
-      overflow-wrap: break-word;
+      overflow-wrap: normal;
       word-break: normal;
+      hyphens: none;
       line-height: 1.3;
     }
 
@@ -524,9 +840,11 @@ export function buildPrintDocumentContent({
       border: 1px solid #e2e8f0;
       vertical-align: top;
       color: #1e293b;
+      font-weight: ${metrics.fontWeight};
       white-space: normal;
-      overflow-wrap: break-word;
+      overflow-wrap: normal;
       word-break: normal;
+      hyphens: none;
     }
 
     .print-table tbody tr {
@@ -540,10 +858,10 @@ export function buildPrintDocumentContent({
 
     .print-table th.col-num,
     .print-table td.col-num {
-      width: ${metrics.rowNumWidth};
+      ${colgroupHtml ? "" : `width: ${metrics.rowNumWidth};`}
       text-align: center;
       color: #64748b;
-      font-weight: 600;
+      font-weight: ${metrics.fontBold ? 700 : 600};
       white-space: nowrap;
       padding-inline: 2px;
     }
@@ -552,6 +870,10 @@ export function buildPrintDocumentContent({
     .print-table td.col-align-num {
       text-align: center;
       white-space: normal;
+    }
+
+    .print-table td.col-align-num.ltr-num {
+      white-space: nowrap;
     }
 
     .print-table .totals-row td {
@@ -639,6 +961,7 @@ export function buildPrintDocumentContent({
     ${filterMetaHtml}
 
     <table class="print-table">
+      ${colgroupHtml}
       <thead><tr>${theadCells}</tr></thead>
       <tbody>${tbodyRows}</tbody>
       ${tfootHtml}

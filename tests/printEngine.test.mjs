@@ -1,14 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  PRINT_FONT_SIZE_DEFAULT,
+  PRINT_FONT_SIZE_MAX,
+  PRINT_FONT_SIZE_MIN,
   buildPrintDocumentHtml,
   describePrintFilters,
   describePrintSort,
   escapePrintHtml,
   formatPrintCellValue,
   getDefaultPrintOrientation,
+  normalizePrintFontSize,
   readStoredPrintPrefs,
   resolvePrintTableMetrics,
+  validatePrintFontSizeInput,
   writeStoredPrintPrefs,
 } from "../frontend/js/utils/printEngine.js";
 
@@ -174,6 +179,159 @@ test("portrait wide tables auto-fit using fixed layout, wrapping headers, and sc
   assert.doesNotMatch(html, /word-break:\s*break-word;/, "Arabic words must not break mid-letter");
 });
 
+test("print font size validation and normalization enforce practical range with Arabic digit support", () => {
+  assert.equal(PRINT_FONT_SIZE_MIN, 7);
+  assert.equal(PRINT_FONT_SIZE_MAX, 20);
+  assert.equal(PRINT_FONT_SIZE_DEFAULT, 11);
+
+  // Normalization & clamping
+  assert.equal(normalizePrintFontSize(11), 11);
+  assert.equal(normalizePrintFontSize("10.5"), 10.5);
+  assert.equal(normalizePrintFontSize("10.3"), 10.5);
+  assert.equal(normalizePrintFontSize("9.2"), 9);
+  assert.equal(normalizePrintFontSize("3"), PRINT_FONT_SIZE_MIN);
+  assert.equal(normalizePrintFontSize("99"), PRINT_FONT_SIZE_MAX);
+  assert.equal(normalizePrintFontSize("١٨"), 18);
+  assert.equal(normalizePrintFontSize("١٠٫٥"), 10.5);
+  assert.equal(normalizePrintFontSize("abc"), PRINT_FONT_SIZE_DEFAULT);
+  assert.equal(normalizePrintFontSize(""), PRINT_FONT_SIZE_DEFAULT);
+
+  // Validation
+  assert.deepEqual(validatePrintFontSizeInput("12"), { valid: true, value: 12, message: "" });
+  assert.deepEqual(validatePrintFontSizeInput("20"), { valid: true, value: 20, message: "" });
+  assert.deepEqual(validatePrintFontSizeInput("١٢٫٥"), { valid: true, value: 12.5, message: "" });
+  assert.equal(validatePrintFontSizeInput("").valid, false);
+  assert.equal(validatePrintFontSizeInput("").reason, "empty");
+  assert.equal(validatePrintFontSizeInput("12px").valid, false);
+  assert.equal(validatePrintFontSizeInput("12px").reason, "nan");
+  assert.equal(validatePrintFontSizeInput("4").valid, false);
+  assert.equal(validatePrintFontSizeInput("4").reason, "low");
+  assert.equal(validatePrintFontSizeInput("24").valid, false);
+  assert.equal(validatePrintFontSizeInput("24").reason, "high");
+});
+
+test("resolvePrintTableMetrics and buildPrintDocumentHtml apply custom fontSizePt and fontBold cleanly", () => {
+  const cols = [
+    { key: "name", label: "الصنف", type: "text" },
+    { key: "qty", label: "الكمية", type: "number" },
+  ];
+  const rows = [{ name: "سكر أبيض", qty: 50 }];
+
+  const defaultMetrics = resolvePrintTableMetrics({
+    density: "normal",
+    fontSizePt: PRINT_FONT_SIZE_DEFAULT,
+    fontBold: false,
+    orientation: "portrait",
+    columnCount: 2,
+    showRowNumbers: true,
+  });
+  assert.equal(defaultMetrics.fontSizePt, 11);
+  assert.equal(defaultMetrics.effectiveFontPt, 11);
+  assert.equal(defaultMetrics.fontSize, "14.67px");
+  assert.equal(defaultMetrics.fontBold, false);
+  assert.equal(defaultMetrics.fontWeight, 400);
+
+  const largeBoldMetrics = resolvePrintTableMetrics({
+    density: "normal",
+    fontSizePt: 20,
+    fontBold: true,
+    orientation: "portrait",
+    columnCount: 2,
+    showRowNumbers: true,
+  });
+  assert.equal(largeBoldMetrics.fontSizePt, 20);
+  assert.equal(largeBoldMetrics.fontSize, "26.67px");
+  assert.equal(largeBoldMetrics.fontBold, true);
+  assert.equal(largeBoldMetrics.fontWeight, 700);
+  assert.ok(Number.parseFloat(largeBoldMetrics.rowNumWidth) >= 50, "large font must widen row number column");
+
+  const wideScaled = resolvePrintTableMetrics({
+    density: "normal",
+    fontSizePt: 10,
+    fontBold: false,
+    orientation: "portrait",
+    columnCount: 9,
+    showRowNumbers: true,
+  });
+  assert.equal(wideScaled.fontSizePt, 10);
+  assert.ok(wideScaled.effectiveFontPt < wideScaled.fontSizePt, "wide portrait table must report reduced effectiveFontPt");
+
+  const normalHtml = buildPrintDocumentHtml({ title: "عادي", rows, columns: cols, fontSizePt: 9, fontBold: false });
+  assert.match(normalHtml, /\.print-table td\s*\{[^}]*font-weight:\s*400;/);
+  assert.match(normalHtml, /\.print-table td\.col-num\s*\{[^}]*font-weight:\s*600;/);
+  assert.match(normalHtml, /table\.print-table\s*\{[^}]*font-size:\s*12px;/);
+
+  const boldHtml = buildPrintDocumentHtml({ title: "عريض", rows, columns: cols, fontSizePt: 12, fontBold: true });
+  assert.match(boldHtml, /\.print-table td\s*\{[^}]*font-weight:\s*700;/);
+  assert.match(boldHtml, /\.print-table td\.col-num\s*\{[^}]*font-weight:\s*700;/);
+  assert.match(boldHtml, /table\.print-table\s*\{[^}]*font-size:\s*16px;/);
+
+  // Mid-word break prevention & content-aware colgroup
+  assert.doesNotMatch(normalHtml, /overflow-wrap:\s*break-word;/);
+  assert.doesNotMatch(normalHtml, /word-break:\s*break-word;/);
+  assert.match(normalHtml, /\.print-table th\s*\{[^}]*overflow-wrap:\s*normal;/);
+  assert.match(normalHtml, /\.print-table td\s*\{[^}]*overflow-wrap:\s*normal;/);
+  assert.match(normalHtml, /\.print-table th\s*\{[^}]*hyphens:\s*none;/);
+  assert.match(normalHtml, /\.print-table td\.col-align-num\.ltr-num\s*\{[^}]*white-space:\s*nowrap;/);
+
+  const mixedCols = [
+    { key: "status", label: "حالة", type: "boolean" },
+    { key: "tx_date", label: "التاريخ", type: "date" },
+    { key: "notes", label: "الملاحظات والتفاصيل", type: "text" },
+    { key: "warehouse", label: "المستودعات", type: "text" },
+    { key: "item", label: "الصنف", type: "text" },
+    { key: "qty", label: "الكمية", type: "number" },
+  ];
+  const mixedRows = [
+    {
+      status: true,
+      tx_date: "2026-12-24",
+      notes: "ملاحظة تشغيلية طويلة لخط الإنتاج الأول في الوردية الصباحية",
+      warehouse: "المستودع الرئيسي",
+      item: "شيكارة دقيق فاخر 50 كجم",
+      qty: 1250.5,
+    },
+  ];
+  const smartHtml = buildPrintDocumentHtml({
+    title: "تقرير ذكي",
+    rows: mixedRows,
+    columns: mixedCols,
+    orientation: "portrait",
+    fontSizePt: 11,
+  });
+  assert.match(smartHtml, /<colgroup>[\s\S]*?<\/colgroup>/, "fixed layout must render smart colgroup widths");
+  const smartMetrics = resolvePrintTableMetrics({
+    density: "normal",
+    fontSizePt: 11,
+    orientation: "portrait",
+    columns: mixedCols,
+    rows: mixedRows,
+    showRowNumbers: true,
+  });
+  const totalPct =
+    smartMetrics.columnWidths.rowNumPct +
+    smartMetrics.columnWidths.colPcts.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(totalPct - 100) < 0.05, `colgroup widths must sum to 100%, got ${totalPct}`);
+  assert.ok(
+    smartMetrics.columnWidths.colPcts[2] > smartMetrics.columnWidths.colPcts[0],
+    "long notes column must receive more width than short status column"
+  );
+
+  // Oversized 20pt on dense portrait table scales cleanly so words never break mid-letter
+  const maxFontDense = resolvePrintTableMetrics({
+    density: "normal",
+    fontSizePt: 20,
+    orientation: "portrait",
+    columns: mixedCols,
+    rows: mixedRows,
+    showRowNumbers: true,
+  });
+  assert.ok(
+    maxFontDense.effectiveFontPt < maxFontDense.fontSizePt,
+    "20pt on dense portrait table must auto-scale to preserve unbroken Arabic words"
+  );
+});
+
 test("print preferences default showMeta to false and persist/degrade safely when storage fails", () => {
   const store = new Map();
   const mockStorage = {
@@ -182,23 +340,56 @@ test("print preferences default showMeta to false and persist/degrade safely whe
   };
 
   assert.equal(readStoredPrintPrefs(mockStorage).showMeta, false);
+  assert.equal(readStoredPrintPrefs(mockStorage).fontSizePt, PRINT_FONT_SIZE_DEFAULT);
+  assert.equal(readStoredPrintPrefs(mockStorage).fontBold, false);
 
   writeStoredPrintPrefs(
-    { density: "compact", showRowNumbers: false, showMeta: true, showDateTime: false, showSignatures: true },
+    {
+      density: "compact",
+      fontSizePt: 11.5,
+      fontBold: true,
+      showRowNumbers: false,
+      showMeta: true,
+      showDateTime: false,
+      showSignatures: true,
+    },
     mockStorage
   );
   assert.deepEqual(readStoredPrintPrefs(mockStorage), {
     density: "compact",
+    fontSizePt: 11.5,
+    fontBold: true,
     showRowNumbers: false,
     showMeta: true,
     showDateTime: false,
     showSignatures: true,
   });
 
+  // Out-of-range stored font size and invalid bold type degrade safely
+  store.set(
+    "mes_print_prefs_v2",
+    JSON.stringify({ density: "normal", fontSizePt: 40, fontBold: "yes", showRowNumbers: true })
+  );
+  const sanitized = readStoredPrintPrefs(mockStorage);
+  assert.equal(sanitized.fontSizePt, PRINT_FONT_SIZE_MAX);
+  assert.equal(sanitized.fontBold, false);
+
+  // Legacy prefs without fontSizePt/fontBold fall back to defaults
+  store.set(
+    "mes_print_prefs_v2",
+    JSON.stringify({ density: "comfortable", showRowNumbers: false, showMeta: false, showDateTime: true, showSignatures: false })
+  );
+  const legacy = readStoredPrintPrefs(mockStorage);
+  assert.equal(legacy.density, "comfortable");
+  assert.equal(legacy.fontSizePt, PRINT_FONT_SIZE_DEFAULT);
+  assert.equal(legacy.fontBold, false);
+
   const brokenStorage = {
     getItem: () => { throw new Error("blocked"); },
     setItem: () => { throw new Error("blocked"); },
   };
-  assert.doesNotThrow(() => writeStoredPrintPrefs({ density: "comfortable" }, brokenStorage));
+  assert.doesNotThrow(() => writeStoredPrintPrefs({ density: "comfortable", fontSizePt: 12, fontBold: true }, brokenStorage));
   assert.equal(readStoredPrintPrefs(brokenStorage).density, "normal");
+  assert.equal(readStoredPrintPrefs(brokenStorage).fontSizePt, PRINT_FONT_SIZE_DEFAULT);
+  assert.equal(readStoredPrintPrefs(brokenStorage).fontBold, false);
 });
