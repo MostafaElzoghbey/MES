@@ -189,6 +189,48 @@ export function writeStoredPrintPrefs(prefs = {}, storage = typeof localStorage 
   }
 }
 
+export function resolvePrintTableMetrics({
+  density = "normal",
+  orientation = "portrait",
+  columnCount = 1,
+  showRowNumbers = true,
+} = {}) {
+  const base = DENSITY_MAP[density] || DENSITY_MAP.normal;
+  const parsePx = (v) => Number.parseFloat(String(v)) || 10;
+  const baseFont = parsePx(base.fontSize);
+  const baseHead = parsePx(base.headSize);
+  const basePadY = parsePx(base.cellPadY);
+  const basePadX = parsePx(base.cellPadX);
+
+  const totalCols = Math.max(1, Number(columnCount) || 1) + (showRowNumbers ? 1 : 0);
+  const isPortrait = orientation !== "landscape";
+  const comfortLimit = isPortrait ? 6 : 10;
+  const useFixedLayout = totalCols >= comfortLimit;
+
+  let scale = 1;
+  if (totalCols > comfortLimit) {
+    // Smoothly shrink typography & horizontal padding so all columns fit cleanly on A4 width
+    scale = Math.max(isPortrait ? 0.62 : 0.72, comfortLimit / totalCols);
+  }
+
+  const fmtPx = (n, minVal) => `${Math.max(minVal, Number(n.toFixed(2)))}px`;
+  const pageMargin = useFixedLayout
+    ? (isPortrait ? "10mm 7mm 12mm 7mm" : "10mm 8mm 12mm 8mm")
+    : "12mm 10mm 14mm 10mm";
+
+  return {
+    totalCols,
+    useFixedLayout,
+    scale: Number(scale.toFixed(2)),
+    fontSize: fmtPx(baseFont * scale, 6.8),
+    headSize: fmtPx(baseHead * scale, 6.6),
+    cellPadY: fmtPx(basePadY * Math.max(0.75, scale), 2.5),
+    cellPadX: fmtPx(basePadX * scale, 2.5),
+    rowNumWidth: isPortrait && totalCols >= 7 ? "24px" : "30px",
+    pageMargin,
+  };
+}
+
 /**
  * يولّد HTML كامل ومستقل جاهز للطباعة أو المعاينة الحية داخل iframe.
  */
@@ -218,7 +260,12 @@ export function buildPrintDocumentHtml({
   const resolvedOrientation = orientation === "portrait" || orientation === "landscape"
     ? orientation
     : getDefaultPrintOrientation(safeCols);
-  const d = DENSITY_MAP[density] || DENSITY_MAP.normal;
+  const metrics = resolvePrintTableMetrics({
+    density,
+    orientation: resolvedOrientation,
+    columnCount: safeCols.length,
+    showRowNumbers,
+  });
   const filterLabels = describePrintFilters(metaCols, filters, search);
   const sortLabel = describePrintSort(metaCols, sort);
   const dateStr = formatDateTime(printedAt);
@@ -313,7 +360,7 @@ export function buildPrintDocumentHtml({
   <style>
     @page {
       size: A4 ${resolvedOrientation};
-      margin: 12mm 10mm 14mm 10mm;
+      margin: ${metrics.pageMargin};
     }
 
     * {
@@ -323,6 +370,7 @@ export function buildPrintDocumentHtml({
     html, body {
       margin: 0;
       padding: 0;
+      width: 100%;
       background: #ffffff;
       color: #0f172a;
       font-family: "IBM Plex Sans Arabic", "Cairo", "Tajawal", "Noto Sans Arabic", "Segoe UI", Tahoma, sans-serif;
@@ -333,7 +381,8 @@ export function buildPrintDocumentHtml({
 
     .report-shell {
       width: 100%;
-      padding: 14px 16px;
+      max-width: 100%;
+      padding: 12px 14px;
     }
 
     .report-header {
@@ -433,10 +482,11 @@ export function buildPrintDocumentHtml({
 
     table.print-table {
       width: 100%;
+      max-width: 100%;
       border-collapse: collapse;
-      table-layout: auto;
-      font-size: ${d.fontSize};
-      line-height: 1.45;
+      table-layout: ${metrics.useFixedLayout ? "fixed" : "auto"};
+      font-size: ${metrics.fontSize};
+      line-height: 1.4;
     }
 
     .print-table thead {
@@ -451,20 +501,25 @@ export function buildPrintDocumentHtml({
       background: #f1f5f9;
       color: #0f172a;
       font-weight: 700;
-      font-size: ${d.headSize};
-      padding: ${d.cellPadY} ${d.cellPadX};
+      font-size: ${metrics.headSize};
+      padding: ${metrics.cellPadY} ${metrics.cellPadX};
       border: 1px solid #cbd5e1;
       border-bottom: 2px solid #94a3b8;
       text-align: right;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: break-word;
+      word-break: break-word;
+      line-height: 1.3;
     }
 
     .print-table td {
-      padding: ${d.cellPadY} ${d.cellPadX};
+      padding: ${metrics.cellPadY} ${metrics.cellPadX};
       border: 1px solid #e2e8f0;
       vertical-align: top;
       color: #1e293b;
+      white-space: normal;
       overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .print-table tbody tr {
@@ -478,17 +533,18 @@ export function buildPrintDocumentHtml({
 
     .print-table th.col-num,
     .print-table td.col-num {
-      width: 34px;
+      width: ${metrics.rowNumWidth};
       text-align: center;
       color: #64748b;
       font-weight: 600;
       white-space: nowrap;
+      padding-inline: 2px;
     }
 
     .print-table th.col-align-num,
     .print-table td.col-align-num {
       text-align: center;
-      white-space: nowrap;
+      white-space: normal;
     }
 
     .print-table .totals-row td {

@@ -8,6 +8,7 @@ import {
   formatPrintCellValue,
   getDefaultPrintOrientation,
   readStoredPrintPrefs,
+  resolvePrintTableMetrics,
   writeStoredPrintPrefs,
 } from "../frontend/js/utils/printEngine.js";
 
@@ -136,6 +137,37 @@ test("buildPrintDocumentHtml generates safe RTL A4 print HTML with repeating hea
   const defaultMetaHtml = buildPrintDocumentHtml({ title: "تقرير", rows, columns: cols, showMeta: false });
   assert.doesNotMatch(defaultMetaHtml, /class="meta-row"/);
   assert.doesNotMatch(defaultMetaHtml, /class="filters-strip"/);
+});
+
+test("portrait wide tables auto-fit using fixed layout, wrapping headers, and scaled typography", () => {
+  const widePortrait = resolvePrintTableMetrics({
+    density: "normal",
+    orientation: "portrait",
+    columnCount: 10,
+    showRowNumbers: true,
+  });
+  assert.equal(widePortrait.useFixedLayout, true);
+  assert.ok(widePortrait.scale < 1, "wide portrait tables must scale down to fit A4 width");
+
+  const narrowPortrait = resolvePrintTableMetrics({
+    density: "normal",
+    orientation: "portrait",
+    columnCount: 3,
+    showRowNumbers: true,
+  });
+  assert.equal(narrowPortrait.useFixedLayout, false);
+  assert.equal(narrowPortrait.scale, 1);
+
+  const manyCols = Array.from({ length: 9 }, (_, i) => ({ key: `c${i}`, label: `عمود طويل ${i}`, type: "text" }));
+  const html = buildPrintDocumentHtml({
+    title: "جدول عريض",
+    rows: [Object.fromEntries(manyCols.map((c) => [c.key, "قيمة طويلة نسبياً"]))],
+    columns: manyCols,
+    orientation: "portrait",
+  });
+  assert.match(html, /size:\s*A4 portrait;/);
+  assert.match(html, /table-layout:\s*fixed;/);
+  assert.doesNotMatch(html, /\.print-table th\s*\{[^}]*white-space:\s*nowrap/);
 });
 
 test("print preferences default showMeta to false and persist/degrade safely when storage fails", () => {

@@ -131,6 +131,23 @@ export function openPrintPreviewModal({
   });
 
   const previewCountBadge = el("span", { className: "print-preview-badge ltr-num" });
+  const orientHintSwitchBtn = el("button", {
+    type: "button",
+    className: "print-orient-hint-btn",
+    text: "تحويل إلى أفقي",
+    onClick: () => {
+      state.orientation = "landscape";
+      orientBtns.forEach(({ id, el: b }) => {
+        b.classList.toggle("is-active", id === "landscape");
+        b.setAttribute("aria-pressed", String(id === "landscape"));
+      });
+      refreshPreview({ immediate: true });
+    },
+  });
+  const orientHintBanner = el("div", { className: "print-orient-hint", hidden: true }, [
+    el("span", { text: "تم تصغير الخط تلقائياً لاحتواء جميع الأعمدة داخل الورقة العمودية." }),
+    orientHintSwitchBtn,
+  ]);
   const previewWrap = el("div", { className: "print-preview-canvas" }, [previewFrame]);
 
   let previewTimer = null;
@@ -139,6 +156,8 @@ export function openPrintPreviewModal({
     const run = () => {
       const rows = getActiveRows();
       const cols = getActiveColumns();
+      const effectiveCols = cols.length + (state.showRowNumbers ? 1 : 0);
+      orientHintBanner.hidden = !(state.orientation === "portrait" && effectiveCols > 6);
       previewCountBadge.textContent = `${formatNumber(rows.length, 0)} سجل • ${formatNumber(cols.length, 0)} عمود`;
       previewWrap.classList.toggle("is-landscape", state.orientation === "landscape");
       previewFrame.srcdoc = generateHtml();
@@ -371,6 +390,7 @@ export function openPrintPreviewModal({
       el("span", { className: "print-preview-title", text: "معاينة مباشرة (A4)" }),
       previewCountBadge,
     ]),
+    orientHintBanner,
     previewWrap,
   ]);
 
