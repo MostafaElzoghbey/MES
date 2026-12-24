@@ -199,6 +199,7 @@ export function createDataTable(config) {
     selectedIds: new Set(),
     hiddenColumns: initialHiddenColumns,
     focusedRowId: null,
+    toolbarOpen: false,
     quickEntryOpen: false,
     quickEntryCarryOver: false,
     quickEntryAddedCount: 0,
@@ -231,19 +232,21 @@ export function createDataTable(config) {
   let sortTriggerLabel = null;
   let sortDirBtn = null;
   let filterBtnEl = null;
+  let filterToggleBtnEl = null;
+  let filterToggleDotEl = null;
   let clearFiltersBtnEl = null;
   let columnsBtnEl = null;
   let filterBadgeEl = null;
   let cardsSelectAllWrap = null;
   let cardsSelectAllCheckbox = null;
   let cardsColsSelect = null;
-  let tableViewBtn = null;
-  let cardsViewBtn = null;
+  let viewToggleBtnEl = null;
   let activeFiltersSlot = null;
   let bulkBarSlot = null;
   let quickEntrySlot = null;
   let bodySlot = null;
   let paginationSlot = null;
+  let quickEntryGridBtnEl = null;
   let quickEntryBtnEl = null;
   let refreshBtnEl = null;
   const quickSelectMap = new Map();
@@ -387,6 +390,29 @@ export function createDataTable(config) {
     renderDataViews();
   }
 
+  function setToolbarOpen(next, { focusSearch = false } = {}) {
+    const isOpen = Boolean(next);
+    state.toolbarOpen = isOpen;
+    if (!isOpen) {
+      closeQuickFilterPopovers();
+      closeFilterPopover();
+      closeColumnsPopover();
+    }
+    if (toolbarEl) {
+      toolbarEl.hidden = !isOpen;
+    }
+    if (filterToggleBtnEl) {
+      filterToggleBtnEl.classList.toggle("is-active", isOpen);
+      filterToggleBtnEl.setAttribute("aria-expanded", String(isOpen));
+    }
+    if (isOpen && focusSearch && searchInputEl) {
+      requestAnimationFrame(() => {
+        searchInputEl.focus({ preventScroll: true });
+        searchInputEl.select?.();
+      });
+    }
+  }
+
   function setColumnFilter(colKey, spec) {
     const col = columns.find((c) => c.key === colKey);
     if (!col) return;
@@ -394,6 +420,7 @@ export function createDataTable(config) {
       delete state.filters[colKey];
     } else {
       state.filters[colKey] = spec;
+      state.toolbarOpen = true;
     }
     state.page = 1;
     syncToolbarControls();
@@ -403,6 +430,9 @@ export function createDataTable(config) {
   function setSearch(query = "") {
     state.search = String(query ?? "");
     state.page = 1;
+    if (state.search) {
+      state.toolbarOpen = true;
+    }
     if (searchInputEl) searchInputEl.value = state.search;
     syncToolbarControls();
     renderDataViews();
@@ -435,7 +465,7 @@ export function createDataTable(config) {
     syncToolbarControls();
     renderDataViews();
     if (focusWasInChooser) {
-      cardsViewBtn?.focus({ preventScroll: true });
+      viewToggleBtnEl?.focus({ preventScroll: true });
     }
   }
 
@@ -450,7 +480,9 @@ export function createDataTable(config) {
         ? sortTriggerBtn
         : (filterBtnEl && filterBtnEl.getBoundingClientRect().width > 0
             ? filterBtnEl
-            : (columnsBtnEl && columnsBtnEl.getBoundingClientRect().width > 0 ? columnsBtnEl : rootEl));
+            : (columnsBtnEl && columnsBtnEl.getBoundingClientRect().width > 0
+                ? columnsBtnEl
+                : (filterToggleBtnEl && filterToggleBtnEl.getBoundingClientRect().width > 0 ? filterToggleBtnEl : rootEl)));
     if (!anchor) return;
 
     const items = [
@@ -2139,6 +2171,7 @@ export function createDataTable(config) {
     }
 
     if (toolbarEl) {
+      toolbarEl.hidden = !state.toolbarOpen;
       toolbarEl.classList.toggle("toolbar--table", state.viewMode === "table");
       toolbarEl.classList.toggle("toolbar--cards", state.viewMode === "cards");
     }
@@ -2206,12 +2239,29 @@ export function createDataTable(config) {
       clearFiltersBtnEl.hidden = activeFilterCount === 0;
     }
 
-    if (tableViewBtn && cardsViewBtn) {
+    const hasActiveSearchOrFilter = activeFilterCount > 0 || Boolean(state.search);
+    if (filterToggleBtnEl) {
+      filterToggleBtnEl.classList.toggle("is-active", state.toolbarOpen);
+      filterToggleBtnEl.setAttribute("aria-expanded", String(state.toolbarOpen));
+      const tip = activeFilterCount > 0
+        ? `بحث وتصفية (${formatNumber(activeFilterCount, 0)} نشطة)`
+        : state.search
+          ? "بحث وتصفية (بحث نشط)"
+          : "بحث وتصفية";
+      setTooltip(filterToggleBtnEl, tip, "/");
+    }
+    if (filterToggleDotEl) {
+      filterToggleDotEl.hidden = !hasActiveSearchOrFilter;
+    }
+
+    if (viewToggleBtnEl) {
       const isTable = state.viewMode === "table";
-      tableViewBtn.classList.toggle("is-active", isTable);
-      tableViewBtn.setAttribute("aria-pressed", String(isTable));
-      cardsViewBtn.classList.toggle("is-active", !isTable);
-      cardsViewBtn.setAttribute("aria-pressed", String(!isTable));
+      clearChildren(viewToggleBtnEl);
+      viewToggleBtnEl.appendChild(createIcon(isTable ? "cards" : "table", { size: 16 }));
+      const label = isTable ? "التبديل إلى عرض الكروت" : "التبديل إلى عرض الجدول";
+      viewToggleBtnEl.setAttribute("aria-label", label);
+      viewToggleBtnEl.setAttribute("aria-pressed", String(!isTable));
+      setTooltip(viewToggleBtnEl, label, "V");
     }
 
     if (cardsSelectAllWrap) {
@@ -3040,13 +3090,11 @@ export function createDataTable(config) {
       items,
       ariaLabel: "أدوات استيراد وتصدير Excel",
       title: "استيراد وتصدير ملفات Excel",
-      buttonClass: "btn btn-secondary btn-compact-tool excel-menu-btn",
+      buttonClass: "header-util-btn excel-menu-btn",
     });
 
     clearChildren(triggerBtn);
-    triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 15 }));
-    triggerBtn.appendChild(el("span", { text: "Excel" }));
-    triggerBtn.appendChild(createIcon("chevronDown", { size: 13 }));
+    triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 16 }));
     setTooltip(triggerBtn, "أدوات Excel (تصدير E / استيراد I)", "E");
     return triggerBtn;
   }
@@ -3056,40 +3104,33 @@ export function createDataTable(config) {
 
     countSubtitleEl = el("p", { className: "panel-subtitle", text: "" });
 
-    tableViewBtn = el("button", {
+    filterToggleDotEl = el("span", { className: "header-util-dot", hidden: true, "aria-hidden": "true" });
+    filterToggleBtnEl = el("button", {
       type: "button",
-      className: "view-switch-btn",
-      "aria-label": "عرض كجدول",
-      onClick: () => setViewMode("table"),
+      className: "header-util-btn header-util-btn--filter",
+      "aria-label": "إظهار أو إخفاء شريط البحث والتصفية",
+      "aria-expanded": String(state.toolbarOpen),
+      onClick: () => setToolbarOpen(!state.toolbarOpen, { focusSearch: !state.toolbarOpen }),
     }, [
-      createIcon("table", { size: 15 }),
-      el("span", { text: "جدول" }),
+      createIcon("search", { size: 16 }),
+      filterToggleDotEl,
     ]);
-    setTooltip(tableViewBtn, "عرض كجدول", "V");
+    setTooltip(filterToggleBtnEl, "بحث وتصفية", "/");
 
-    cardsViewBtn = el("button", {
+    viewToggleBtnEl = el("button", {
       type: "button",
-      className: "view-switch-btn",
-      "aria-label": "عرض ككروت",
-      onClick: () => setViewMode("cards"),
-    }, [
-      createIcon("cards", { size: 15 }),
-      el("span", { text: "كروت" }),
-    ]);
-    setTooltip(cardsViewBtn, "عرض ككروت", "V");
-
-    const viewSwitcher = el("div", {
-      className: "view-switcher",
-      role: "group",
-      "aria-label": "تبديل طريقة العرض",
-    }, [tableViewBtn, cardsViewBtn]);
+      className: "header-util-btn",
+      "aria-label": "التبديل إلى عرض الكروت",
+      onClick: () => setViewMode(state.viewMode === "table" ? "cards" : "table"),
+    }, [createIcon(state.viewMode === "table" ? "cards" : "table", { size: 16 })]);
+    setTooltip(viewToggleBtnEl, "التبديل إلى عرض الكروت", "V");
 
     const excelMenuBtn = buildExcelMenuTrigger();
 
     refreshBtnEl = typeof onRefresh === "function"
       ? el("button", {
           type: "button",
-          className: "btn btn-secondary btn-icon btn-compact-icon",
+          className: "header-util-btn",
           "aria-label": "تحديث البيانات",
           onClick: async (e) => {
             const btn = e.currentTarget;
@@ -3101,10 +3142,43 @@ export function createDataTable(config) {
               btn.classList.remove("btn-refreshing");
             }
           },
-        }, [createIcon("refresh", { size: 15 })])
+        }, [createIcon("refresh", { size: 16 })])
       : null;
     if (refreshBtnEl) {
       setTooltip(refreshBtnEl, "تحديث البيانات", "R");
+    }
+
+    const utilsGroup = el("div", {
+      className: "header-utils-group",
+      role: "group",
+      "aria-label": "أدوات البحث والعرض والبيانات",
+      onPointerup: (e) => {
+        if (e.pointerType !== "touch") return;
+        const btn = e.target?.closest?.("button");
+        if (btn) {
+          // Avoid sticky focus ring after touch tap on mobile browsers
+          requestAnimationFrame(() => btn.blur());
+        }
+      },
+    }, [
+      filterToggleBtnEl,
+      viewToggleBtnEl,
+      refreshBtnEl,
+      excelMenuBtn,
+    ]);
+
+    quickEntryGridBtnEl = quickEntryEnabled
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-compact-tool",
+          onClick: () => openBatchQuickEntryGrid(),
+        }, [
+          createIcon("table", { size: 15 }),
+          el("span", { text: "إدخال متعدد" }),
+        ])
+      : null;
+    if (quickEntryGridBtnEl) {
+      setTooltip(quickEntryGridBtnEl, "فتح جدول الإدخال الجماعي ولصق مئات السطور من Excel", "Shift+Q");
     }
 
     quickEntryBtnEl = quickEntryEnabled
@@ -3119,7 +3193,7 @@ export function createDataTable(config) {
         ])
       : null;
     if (quickEntryBtnEl) {
-      setTooltip(quickEntryBtnEl, "إدخال سريع متواصل أو لصق مئات السطور من Excel", "Q");
+      setTooltip(quickEntryBtnEl, "تشغيل شريط الإدخال السريع المتواصل", "Q");
     }
 
     const primaryBtn = primaryAction
@@ -3325,7 +3399,10 @@ export function createDataTable(config) {
     ]);
     setTooltip(columnsBtnEl, "إظهار أو إخفاء الأعمدة");
 
-    toolbarEl = el("div", { className: `toolbar toolbar--${state.viewMode}` }, [
+    toolbarEl = el("div", {
+      className: `toolbar toolbar--${state.viewMode}`,
+      hidden: !state.toolbarOpen,
+    }, [
       el("div", { className: "search-field-wrap" }, [
         el("span", { className: "search-field-icon" }, [createIcon("search", { size: 16 })]),
         searchInputEl,
@@ -3359,10 +3436,12 @@ export function createDataTable(config) {
           ]),
         ]),
         el("div", { className: "panel-header-actions" }, [
-          viewSwitcher,
+          utilsGroup,
+          (quickEntryGridBtnEl || quickEntryBtnEl || primaryBtn)
+            ? el("span", { className: "header-actions-divider", "aria-hidden": "true" })
+            : null,
           el("div", { className: "header-tools-group" }, [
-            refreshBtnEl,
-            excelMenuBtn,
+            quickEntryGridBtnEl,
             quickEntryBtnEl,
             primaryBtn,
           ]),
@@ -3424,8 +3503,7 @@ export function createDataTable(config) {
         return document.activeElement !== searchInputEl && !e.target?.closest?.("input, textarea, select");
       },
       handler: () => {
-        searchInputEl?.focus({ preventScroll: true });
-        searchInputEl?.select?.();
+        setToolbarOpen(true, { focusSearch: true });
       },
     });
 
@@ -3479,7 +3557,10 @@ export function createDataTable(config) {
         altKeys: ["Alt+F"],
         label: "فتح نافذة التصفية",
         category: "الجدول والبيانات",
-        handler: () => openColumnFilterPopover(filterBtnEl, null),
+        handler: () => {
+        setToolbarOpen(true);
+        openColumnFilterPopover(filterBtnEl, null);
+      },
       });
     }
 

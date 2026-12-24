@@ -179,6 +179,16 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.match(dtSrc, /filter-chip-edit/, "active filter chips must be clickable to edit directly");
   assert.match(dtSrc, /toolbar--table|toolbar--\$\{state\.viewMode\}/, "toolbar must expose viewMode class for adaptive sort");
   assert.match(cssSrc, /\.toolbar--table\s+\.joined-sort-control\s*\{\s*display:\s*none;/, "desktop table view must hide redundant toolbar sort control");
+  assert.match(dtSrc, /toolbarOpen:\s*false/, "toolbar must start collapsed by default (Solution 4)");
+  assert.match(dtSrc, /header-utils-group/, "header must group secondary utility icons compactly");
+  assert.match(dtSrc, /header-util-dot/, "search/filter icon must display an active indicator dot");
+  assert.match(dtSrc, /text:\s*"إدخال متعدد"/, "header must expose batch quick entry directly");
+  assert.match(dtSrc, /setToolbarOpen\(true,\s*\{\s*focusSearch:\s*true\s*\}\)/, "search shortcut must auto-open collapsed toolbar");
+  assert.match(cssSrc, /\.toolbar\[hidden\]\s*\{\s*display:\s*none;/, "collapsed toolbar must stay hidden");
+  assert.match(cssSrc, /\.header-util-dot\[hidden\]\s*\{\s*display:\s*none;/, "hidden active dot must stay hidden");
+  assert.match(cssSrc, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{\s*\.header-util-btn:hover/, "header utility hover must be scoped to fine pointers to avoid sticky mobile states");
+  const tooltipSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "tooltip.js"), "utf8");
+  assert.match(tooltipSrc, /if\s*\(lastPointerType === "touch"\)\s*return;/, "tooltips must not stick on touch focus");
   assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");
