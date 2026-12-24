@@ -6251,6 +6251,16 @@ select.qe-cell-input.qe-cell-input--readonly {
   overscroll-behavior-y: auto;
 }
 
+.print-preview-canvas.is-shift-pan-ready {
+  cursor: grab;
+  user-select: none;
+}
+
+.print-preview-canvas.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
 .print-preview-sheet {
   flex: 0 0 auto;
   min-width: 700px;

@@ -153,6 +153,66 @@ export function openPrintPreviewModal({
   ]);
   const previewWrap = el("div", { className: "print-preview-canvas" }, [previewHost]);
 
+  // Smooth horizontal scrolling on desktop: Shift + MouseWheel and Shift + Mouse Drag-to-Pan
+  let panState = null;
+
+  const onPreviewWheel = (e) => {
+    if (!e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    if (previewWrap.scrollWidth <= previewWrap.clientWidth) return;
+    e.preventDefault();
+    previewWrap.scrollLeft += e.deltaY;
+  };
+
+  const onPreviewPointerDown = (e) => {
+    if (e.button !== 0 || e.pointerType !== "mouse" || !e.shiftKey) return;
+    if (previewWrap.scrollWidth <= previewWrap.clientWidth) return;
+    e.preventDefault();
+    panState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: previewWrap.scrollLeft,
+    };
+    previewWrap.classList.add("is-panning");
+    try {
+      previewWrap.setPointerCapture(e.pointerId);
+    } catch (_) {}
+  };
+
+  const onPreviewPointerMove = (e) => {
+    if (!panState || e.pointerId !== panState.pointerId) return;
+    const dx = e.clientX - panState.startX;
+    previewWrap.scrollLeft = panState.startScrollLeft - dx;
+  };
+
+  const endPreviewPan = (e) => {
+    if (!panState || (e.pointerId !== undefined && e.pointerId !== panState.pointerId)) return;
+    try {
+      if (previewWrap.hasPointerCapture(panState.pointerId)) {
+        previewWrap.releasePointerCapture(panState.pointerId);
+      }
+    } catch (_) {}
+    panState = null;
+    previewWrap.classList.remove("is-panning");
+  };
+
+  const syncShiftPanCursor = (e) => {
+    const canPan = previewWrap.scrollWidth > previewWrap.clientWidth;
+    previewWrap.classList.toggle("is-shift-pan-ready", Boolean(e.shiftKey && canPan));
+  };
+
+  const clearShiftPanCursor = () => {
+    previewWrap.classList.remove("is-shift-pan-ready");
+  };
+
+  previewWrap.addEventListener("wheel", onPreviewWheel, { passive: false });
+  previewWrap.addEventListener("pointerdown", onPreviewPointerDown);
+  previewWrap.addEventListener("pointermove", onPreviewPointerMove);
+  previewWrap.addEventListener("pointerup", endPreviewPan);
+  previewWrap.addEventListener("pointercancel", endPreviewPan);
+  window.addEventListener("keydown", syncShiftPanCursor);
+  window.addEventListener("keyup", syncShiftPanCursor);
+  window.addEventListener("blur", clearShiftPanCursor);
+
   function getPreviewRowLimit() {
     if (typeof window !== "undefined" && window.innerWidth <= 960) return 20;
     return 100;
@@ -516,7 +576,12 @@ export function openPrintPreviewModal({
       printNowBtn,
     ],
     onSubmitShortcut: executePrint,
-    onClose: () => clearTimeout(previewTimer),
+    onClose: () => {
+      clearTimeout(previewTimer);
+      window.removeEventListener("keydown", syncShiftPanCursor);
+      window.removeEventListener("keyup", syncShiftPanCursor);
+      window.removeEventListener("blur", clearShiftPanCursor);
+    },
   });
 
   refreshPreview({ immediate: true });

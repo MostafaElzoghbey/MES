@@ -201,6 +201,9 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.match(pmSrc, /attachShadow\(\{\s*mode:\s*"open"\s*\}\)/, "live preview must use isolated Shadow DOM to eliminate nested iframe scroll traps");
   assert.doesNotMatch(pmSrc, /<iframe|el\("iframe"/, "print preview must not nest a scrollable iframe");
   assert.match(cssSrc, /\.print-preview-canvas\s*\{[^}]*overflow-x:\s*auto;\s*overflow-y:\s*visible;/, "mobile preview must only scroll horizontally so vertical scroll never traps the modal");
+  assert.match(pmSrc, /onPreviewPointerDown/, "print preview must support Shift+Mouse drag horizontal scrolling");
+  assert.match(pmSrc, /onPreviewWheel/, "print preview must support Shift+MouseWheel horizontal scrolling");
+  assert.match(cssSrc, /\.print-preview-canvas\.is-panning/, "print preview must style active drag-to-pan cursor");
   assert.match(msSrc, /showSearch\s*=\s*true/, "multiSelect must support showSearch option");
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");
