@@ -507,12 +507,6 @@ export function createOperationTypesPage(container) {
       text: isEdit ? "حفظ التعديلات" : "إضافة نوع العملية",
     });
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-    });
-
     const form = el(
       "form",
       {
@@ -644,11 +638,12 @@ export function createOperationTypesPage(container) {
           ? `نسخ نوع العملية: ${duplicateFrom.name}`
           : "إضافة نوع عملية وقواعد توجيه جديدة",
       wide: true,
+      variant: "form",
+      eyebrow: "أنواع العمليات وقواعد التوجيه",
       body: [form],
-      footer: [cancelBtn, saveBtn],
+      footerEnd: [saveBtn],
     });
 
-    cancelBtn.addEventListener("click", () => close());
     saveBtn.addEventListener("click", () => form.requestSubmit());
 
     nameInput.focus({ preventScroll: true });
@@ -744,6 +739,7 @@ export function createOperationTypesPage(container) {
     columns,
     isRowInactive: (r) => r.is_active === false,
     detailTitle: (r) => `قواعد العملية: ${r.name}`,
+    detailMeta: () => "أنواع العمليات وقواعد التوجيه الديناميكية",
     detailFields: (r) => [
       { label: "نوع العملية", value: el("strong", { text: r.name }) },
       { label: "فئات (من حساب)", value: formatSetNames(r.allowed_from_sets, r, "from") },
@@ -1116,7 +1112,7 @@ export function createOperationTypesPage(container) {
     onRetry: () => loadData(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

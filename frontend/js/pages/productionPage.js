@@ -171,6 +171,15 @@ export function createProductionPage(container) {
     return getUnitMap().get(id)?.name || "وحدة غير معروفة";
   }
 
+  // كمية + وحدة بترتيب قراءة عربي صحيح: الرقم أولًا ثم الوحدة.
+  // النص العادي "4 كيلو" داخل صندوق LTR يجعل الوحدة يمين الرقم فتُقرأ قبله (نمط qty-with-unit في base.css).
+  function renderQtyWithUnit(quantity, unitName) {
+    return el("span", { className: "qty-with-unit" }, [
+      el("span", { className: "ltr-num", text: formatNumber(quantity, 6) }),
+      el("span", { className: "qty-unit-name", text: unitName }),
+    ]);
+  }
+
   function getAccountName(id, expanded = null) {
     if (expanded?.name) return expanded.name;
     if (!id) return "—";
@@ -1090,6 +1099,7 @@ export function createProductionPage(container) {
       label: "الوصفة",
       sortable: true,
       filterable: false,
+      accessor: (r) => extractProductionMeta(r.notes).recipeName || "",
       filterValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       sortValue: (r) => extractProductionMeta(r.notes).recipeName || "",
       renderCell: (r) => {
@@ -1119,6 +1129,7 @@ export function createProductionPage(container) {
       label: "من مخزن / حساب",
       sortable: true,
       filterable: false,
+      accessor: (r) => getAccountName(r.from_account, r.expand?.from_account),
       filterValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       sortValue: (r) => getAccountName(r.from_account, r.expand?.from_account),
       renderCell: (r) =>
@@ -1129,6 +1140,7 @@ export function createProductionPage(container) {
       label: "إلى مخزن / حساب",
       sortable: true,
       filterable: false,
+      accessor: (r) => getAccountName(r.to_account, r.expand?.to_account),
       filterValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       sortValue: (r) => getAccountName(r.to_account, r.expand?.to_account),
       renderCell: (r) =>
@@ -1139,6 +1151,7 @@ export function createProductionPage(container) {
       label: "الصنف",
       sortable: true,
       filterable: false,
+      accessor: (r) => getItemName(r.item, r.expand?.item),
       filterValue: (r) => getItemName(r.item, r.expand?.item),
       sortValue: (r) => getItemName(r.item, r.expand?.item),
       renderCell: (r) => el("strong", { text: getItemName(r.item, r.expand?.item) }),
@@ -1148,11 +1161,13 @@ export function createProductionPage(container) {
       label: "الكمية والوحدة",
       type: "number",
       sortable: true,
-      renderCell: (r) =>
-        el("span", {
-          className: "ltr-num",
-          text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
-        }),
+      // الطباعة تعكس الشاشة تمامًا: الكمية بدقة العرض (6) ومعها الوحدة كأجزاء
+      // مهيكلة، حتى لو احتوت الوحدة على أرقام (مثل "شيكارة25ك").
+      printQtyUnit: (r) => ({
+        quantity: formatNumber(r.quantity, 6),
+        unit: getUnitName(r.unit, r.expand?.unit),
+      }),
+      renderCell: (r) => renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
     },
     {
       key: "status",
@@ -1168,6 +1183,7 @@ export function createProductionPage(container) {
       label: "الملاحظات",
       sortable: false,
       hideByDefault: true,
+      accessor: (r) => extractProductionMeta(r.notes).userNotes || "",
       filterValue: (r) => extractProductionMeta(r.notes).userNotes || "",
       renderCell: (r) => el("span", { className: "muted-cell", text: extractProductionMeta(r.notes).userNotes || "—" }),
     },
@@ -1233,7 +1249,60 @@ export function createProductionPage(container) {
     defaultSort: { key: "transaction_date", direction: "desc" },
     columns: ledgerColumns,
     isRowInactive: (r) => r.status === "ملغى",
-    detailTitle: (r) => `تفاصيل حركة الإنتاج: ${r.transaction_number || ""}`,
+    detailShowStatusBadge: false,
+    detailTitle: (r) => getItemName(r.item, r.expand?.item) || r.transaction_number || "حركة إنتاج",
+    detailMeta: (r) => {
+      const groupCount = getTransactionGroupCountMap().get(normalizeText(r.transaction_number)) || 1;
+      return `عملية الإنتاج • ${r.transaction_number || "—"} • ${formatDateDmy(r.transaction_date)}${groupCount > 1 ? ` (${formatNumber(groupCount, 0)} سطور)` : ""}`;
+    },
+    detailBadges: (r) => [
+      r.transaction_type ? el("span", { className: `tx-type-pill tx-type-pill--${getOpTypeTone(r.transaction_type)}`, text: r.transaction_type }) : null,
+      el("span", {
+        className: `tx-status-pill ${r.status === "ملغى" ? "tx-status-pill--cancelled" : r.status === "مسودة" ? "tx-status-pill--draft" : "tx-status-pill--approved"}`,
+        text: r.status || "معتمد",
+      }),
+    ].filter(Boolean),
+    detailAccentTone: (r) => (r.status === "ملغى" ? "danger" : r.status === "مسودة" ? "warning" : "success"),
+    detailHero: (r) => {
+      const meta = extractProductionMeta(r.notes);
+      return {
+        label: "الكمية المنفّذة",
+        value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
+        sub: meta.recipeName ? `الوصفة: ${meta.recipeName} (${meta.sectionLabel})` : "حركة إنتاج فعلية",
+        tone: r.status === "ملغى" ? "danger" : r.status === "مسودة" ? "warning" : "default",
+      };
+    },
+    detailSections: (r) => {
+      const meta = extractProductionMeta(r.notes);
+      return [
+        {
+          type: "route",
+          title: "مسار حركة الإنتاج",
+          fromLabel: "من مخزن / حساب",
+          fromValue: getAccountName(r.from_account, r.expand?.from_account),
+          toLabel: "إلى مخزن / حساب",
+          toValue: getAccountName(r.to_account, r.expand?.to_account),
+        },
+        {
+          type: "metrics",
+          title: "بيانات البند والتشغيل",
+          items: [
+            { label: "الصنف", value: getItemName(r.item, r.expand?.item) },
+            { label: "الكمية", value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)), accent: true },
+            { label: "نوع الحركة", value: r.transaction_type || "—" },
+            { label: "الوصفة", value: meta.recipeName || "—" },
+          ],
+        },
+        { type: "notes", title: "الملاحظات", value: meta.userNotes || "لا توجد ملاحظات." },
+        {
+          type: "audit",
+          items: [
+            { icon: "clock", label: "تاريخ الإضافة", value: formatDateTime(r.created) },
+            { icon: "clock", label: "آخر تحديث", value: formatDateTime(r.updated) },
+          ],
+        },
+      ];
+    },
     detailFields: (r) => {
       const meta = extractProductionMeta(r.notes);
       const groupCount = getTransactionGroupCountMap().get(normalizeText(r.transaction_number)) || 1;
@@ -1252,7 +1321,7 @@ export function createProductionPage(container) {
         { label: "الصنف", value: el("strong", { text: getItemName(r.item, r.expand?.item) }) },
         {
           label: "الكمية والوحدة",
-          value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+          value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
         },
         { label: "الحالة", value: r.status || "—" },
         { label: "الملاحظات", fullWidth: true, value: meta.userNotes || "—" },
@@ -1297,10 +1366,7 @@ export function createProductionPage(container) {
           el("div", { className: "data-card-body" }, [
             el("div", { className: "tx-card-flow" }, [
               el("strong", { text: getItemName(r.item, r.expand?.item) }),
-              el("span", {
-                className: "ltr-num",
-                text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
-              }),
+              renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
             ]),
             el("div", { className: "tx-card-flow" }, [
               el("span", { text: getAccountName(r.from_account, r.expand?.from_account) }),

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="industrial-teal">
+<html lang="ar" dir="rtl" data-theme="industrial-teal" data-modal-style="executive-dialog" data-shortcut-hints="true" data-kpis-visible="false">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -16,12 +16,28 @@
         "midnight-dark": "#090d16",
         "obsidian-amber": "#0c0b0e"
       };
+      var allowedStyles = {
+        "side-drawer": true,
+        "executive-dialog": true,
+        "split-receipt": true,
+        "compact-workbench": true
+      };
       try {
         var saved = localStorage.getItem("mes_theme");
         if (saved && allowed[saved]) {
           document.documentElement.setAttribute("data-theme", saved);
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", allowed[saved]);
+        }
+        var savedStyle = localStorage.getItem("mes_modal_style");
+        if (savedStyle && allowedStyles[savedStyle]) {
+          document.documentElement.setAttribute("data-modal-style", savedStyle);
+        }
+        if (localStorage.getItem("mes_show_shortcut_hints") === "0") {
+          document.documentElement.setAttribute("data-shortcut-hints", "false");
+        }
+        if (localStorage.getItem("mes_kpis_visible") === "1") {
+          document.documentElement.setAttribute("data-kpis-visible", "true");
         }
       } catch (_) {}
     })();
@@ -32,32 +48,39 @@
   <noscript><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
   <link rel="stylesheet" href="./css/tokens.css?v=20261206_04" />
   <link rel="stylesheet" href="./css/base.css?v=20261206_03" />
-  <link rel="stylesheet" href="./css/layout.css?v=20261210_02" />
-  <link rel="stylesheet" href="./css/components.css?v=20261219_01" />
+  <link rel="stylesheet" href="./css/layout.css?v=20261225_04" />
+  <link rel="stylesheet" href="./css/components.css?v=20261225_04" />
+  <link rel="stylesheet" href="./css/modals.css?v=20261225_04" />
   <script type="importmap">
     {
       "imports": {
         "/js/api/pbClient.js": "/js/api/pbClient.js?v=20261219_01",
         "/js/components/actionMenu.js": "/js/components/actionMenu.js?v=20261205_10",
-        "/js/components/dataTable.js": "/js/components/dataTable.js?v=20261219_01",
-        "/js/components/excelModal.js": "/js/components/excelModal.js?v=20261205_10",
+        "/js/components/dataTable.js": "/js/components/dataTable.js?v=20261225_05",
+        "/js/components/excelModal.js": "/js/components/excelModal.js?v=20261225_03",
         "/js/components/kpiGrid.js": "/js/components/kpiGrid.js?v=20261206_02",
-        "/js/components/modal.js": "/js/components/modal.js?v=20261219_01",
-        "/js/components/quickEntryGridModal.js": "/js/components/quickEntryGridModal.js?v=20261219_01",
-        "/js/components/shortcutsModal.js": "/js/components/shortcutsModal.js?v=20261205_11",
-        "/js/components/sidebar.js": "/js/components/sidebar.js?v=20261219_01",
-        "/js/components/themeSwitcher.js": "/js/components/themeSwitcher.js?v=20261205_11",
+        "/js/components/modal.js": "/js/components/modal.js?v=20261225_05",
+        "/js/components/printModal.js": "/js/components/printModal.js?v=20261225_02",
+        "/js/components/quickEntryGridModal.js": "/js/components/quickEntryGridModal.js?v=20261225_02",
+        "/js/components/searchableSelect.js": "/js/components/searchableSelect.js?v=20261225_02",
+        "/js/components/shortcutsModal.js": "/js/components/shortcutsModal.js?v=20261225_03",
+        "/js/components/sidebar.js": "/js/components/sidebar.js?v=20261225_01",
+        "/js/components/themeSwitcher.js": "/js/components/themeSwitcher.js?v=20261225_04",
         "/js/components/toast.js": "/js/components/toast.js?v=20261205_11",
         "/js/components/tooltip.js": "/js/components/tooltip.js?v=20261205_11",
         "/js/config.js": "/js/config.js?v=20261205_11",
-        "/js/pages/accountsSetsPage.js": "/js/pages/accountsSetsPage.js?v=20261206_01",
-        "/js/pages/itemsPage.js": "/js/pages/itemsPage.js?v=20261207_01",
-        "/js/pages/itemsSetsPage.js": "/js/pages/itemsSetsPage.js?v=20261206_02",
-        "/js/pages/productionDetailsPage.js": "/js/pages/productionDetailsPage.js?v=20261219_01",
-        "/js/pages/productionLinesPage.js": "/js/pages/productionLinesPage.js?v=20261219_01",
-        "/js/pages/productionPage.js": "/js/pages/productionPage.js?v=20261219_01",
-        "/js/pages/unitsPage.js": "/js/pages/unitsPage.js?v=20261206_02",
-        "/js/services/themeService.js": "/js/services/themeService.js?v=20261206_04",
+        "/js/pages/accountsSetsPage.js": "/js/pages/accountsSetsPage.js?v=20261225_04",
+        "/js/pages/itemsPage.js": "/js/pages/itemsPage.js?v=20261225_04",
+        "/js/pages/itemsSetsPage.js": "/js/pages/itemsSetsPage.js?v=20261225_04",
+        "/js/pages/productionDetailsPage.js": "/js/pages/productionDetailsPage.js?v=20261225_04",
+        "/js/pages/productionLinesPage.js": "/js/pages/productionLinesPage.js?v=20261225_04",
+        "/js/pages/productionPage.js": "/js/pages/productionPage.js?v=20261225_05",
+        "/js/pages/systemSettingsPage.js": "/js/pages/systemSettingsPage.js?v=20261225_04",
+        "/js/pages/unitsPage.js": "/js/pages/unitsPage.js?v=20261225_04",
+        "/js/services/kpiVisibilityService.js": "/js/services/kpiVisibilityService.js?v=20261225_04",
+        "/js/services/modalStyleService.js": "/js/services/modalStyleService.js?v=20261225_04",
+        "/js/services/systemSettingsService.js": "/js/services/systemSettingsService.js?v=20261225_04",
+        "/js/services/themeService.js": "/js/services/themeService.js?v=20261225_04",
         "/js/services/accountsSetsService.js": "/js/services/accountsSetsService.js?v=20261206_01",
         "/js/services/itemsService.js": "/js/services/itemsService.js?v=20261207_01",
         "/js/services/itemsSetsService.js": "/js/services/itemsSetsService.js?v=20261206_01",
@@ -67,10 +90,11 @@
         "/js/services/unitsService.js": "/js/services/unitsService.js?v=20261206_01",
         "/js/utils/dom.js": "/js/utils/dom.js?v=20261205_11",
         "/js/utils/excelEngine.js": "/js/utils/excelEngine.js?v=20261205_11",
-        "/js/utils/format.js": "/js/utils/format.js?v=20261219_01",
-        "/js/utils/icons.js": "/js/utils/icons.js?v=20261210_02",
+        "/js/utils/format.js": "/js/utils/format.js?v=20261225_04",
+        "/js/utils/icons.js": "/js/utils/icons.js?v=20261225_04",
         "/js/utils/quickEntryEngine.js": "/js/utils/quickEntryEngine.js?v=20261219_01",
         "/js/utils/shortcuts.js": "/js/utils/shortcuts.js?v=20261210_02",
+        "/js/utils/storage.js": "/js/utils/storage.js?v=20261225_04",
         "/js/utils/tableEngine.js": "/js/utils/tableEngine.js?v=20261205_11"
       }
     }
@@ -108,6 +132,23 @@
 
         <div class="topbar-actions">
           <button
+            id="kpi-toggle-btn"
+            type="button"
+            class="btn btn-secondary btn-compact-tool kpi-toggle-btn"
+            aria-label="إظهار مؤشرات الأداء"
+            aria-pressed="false"
+            data-tooltip="إظهار مؤشرات الأداء (KPIs)"
+            data-shortcut="M"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <path d="M3 3v18h18"></path>
+              <path d="M18 17V9"></path>
+              <path d="M13 17V5"></path>
+              <path d="M8 17v-3"></path>
+            </svg>
+            <span class="kpi-toggle-label">المؤشرات</span>
+          </button>
+          <button
             id="shortcuts-help-btn"
             type="button"
             class="btn btn-secondary btn-icon btn-compact-icon"
@@ -140,7 +181,7 @@
   <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
   <script src="./vendor/exceljs.min.js?v=20261205_10"></script>
-  <script type="module" src="./js/app.js?v=20261219_01"></script>
+  <script type="module" src="./js/app.js?v=20261225_01"></script>
   <script>
     (function () {
       function showStartupError(title, detail) {

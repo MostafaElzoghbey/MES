@@ -165,14 +165,6 @@ export function createUnitsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه الوحدة والبدء فوراً في إضافة وحدة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -277,12 +269,10 @@ export function createUnitsPage(container) {
         : isDuplicate
           ? `نسخ وحدة: ${duplicateFrom.name}`
           : "إضافة وحدة قياس جديدة",
+      variant: "form",
+      eyebrow: "وحدات القياس",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +358,8 @@ export function createUnitsPage(container) {
     defaultSort: null,
     columns: unitColumns,
     isRowInactive: (unit) => !unit.is_active,
-    detailTitle: (unit) => `بيانات الوحدة: ${unit.name}`,
+    detailTitle: (unit) => unit.name,
+    detailMeta: () => "وحدات القياس",
     detailFields: (unit) => [
       { label: "اسم الوحدة", value: el("strong", { text: unit.name }) },
       { label: "الملاحظات", value: unit.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
@@ -550,7 +541,7 @@ export function createUnitsPage(container) {
     onRetry: () => loadUnits(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

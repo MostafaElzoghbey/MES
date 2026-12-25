@@ -165,14 +165,6 @@ export function createProductionLinesPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذا الخط والبدء فوراً في إضافة خط آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -281,12 +273,10 @@ export function createProductionLinesPage(container) {
         : isDuplicate
           ? `نسخ خط: ${duplicateFrom.name}`
           : "إضافة خط إنتاج جديد",
+      variant: "form",
+      eyebrow: "خطوط الإنتاج",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -374,9 +364,10 @@ export function createProductionLinesPage(container) {
     defaultSort: null,
     columns: productionLineColumns,
     isRowInactive: (productionLine) => !productionLine.is_active,
-    detailTitle: (productionLine) => `بيانات خط الإنتاج: ${productionLine.name}`,
+    detailTitle: (productionLine) => productionLine.name,
+    detailMeta: () => "خطوط الإنتاج",
+    // الاسم ظاهر أصلًا في عنوان النافذة (detailTitle) فلا نكرره كأول حقل.
     detailFields: (productionLine) => [
-      { label: "اسم خط الإنتاج", value: el("strong", { text: productionLine.name }) },
       { label: "الملاحظات", value: productionLine.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(productionLine.created) },
       { label: "آخر تحديث", value: formatDateTime(productionLine.updated) },
@@ -556,7 +547,7 @@ export function createProductionLinesPage(container) {
     onRetry: () => loadProductionLines(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

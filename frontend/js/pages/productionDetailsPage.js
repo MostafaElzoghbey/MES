@@ -839,13 +839,6 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     let dirtyCloseArmedUntil = 0;
     const isFormDirty = () => !savedSuccessfully && JSON.stringify(editor.getPayload()) !== initialSnapshot;
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => closeModalFn?.(),
-    });
-
     const saveBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
@@ -909,6 +902,8 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           ? `نسخ وصفة: ${duplicateFrom.name}`
           : "إضافة وصفة تصنيع جديدة",
       wide: true,
+      variant: "form",
+      eyebrow: isEdit ? "وصفات التصنيع • تعديل" : "وصفات التصنيع",
       onBeforeClose: () => {
         if (!isFormDirty()) return true;
         const now = Date.now();
@@ -922,7 +917,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       onClose: () => editor.destroy(),
       onSubmitShortcut: () => handleSubmit(),
       body: [errorBanner, editor.element],
-      footer: [cancelBtn, saveBtn],
+      footerEnd: [saveBtn],
     });
 
     editor.focusName();
@@ -1349,6 +1344,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     columns,
     isRowInactive: (r) => r.is_active === false,
     detailTitle: (r) => `تفاصيل وصفة التصنيع: ${r.name}`,
+    detailMeta: (r) => `وصفات التصنيع • لون التمييز: ${TONE_LABELS[r.tone] || r.tone || "بنفسجي"}`,
     detailFields: (r) => [
       { label: "اسم الوصفة", value: el("strong", { text: r.name }) },
       { label: "لون التمييز", value: TONE_LABELS[r.tone] || r.tone || "بنفسجي" },

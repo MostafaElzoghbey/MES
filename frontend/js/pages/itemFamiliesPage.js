@@ -165,14 +165,6 @@ export function createItemFamiliesPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه العائلة والبدء فوراً في إضافة عائلة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -277,12 +269,10 @@ export function createItemFamiliesPage(container) {
         : isDuplicate
           ? `نسخ عائلة: ${duplicateFrom.name}`
           : "إضافة عائلة صنف جديدة",
+      variant: "form",
+      eyebrow: "عائلات الأصناف",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +358,8 @@ export function createItemFamiliesPage(container) {
     defaultSort: null,
     columns: familyColumns,
     isRowInactive: (family) => !family.is_active,
-    detailTitle: (family) => `بيانات العائلة: ${family.name}`,
+    detailTitle: (family) => family.name,
+    detailMeta: () => "عائلات الأصناف",
     detailFields: (family) => [
       { label: "اسم عائلة الصنف", value: el("strong", { text: family.name }) },
       { label: "الملاحظات", value: family.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
@@ -550,7 +541,7 @@ export function createItemFamiliesPage(container) {
     onRetry: () => loadItemFamilies(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

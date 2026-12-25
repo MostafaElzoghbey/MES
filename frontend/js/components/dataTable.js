@@ -1,6 +1,6 @@
 import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatDateDmy, formatNumber, parseDateToIso } from "../utils/format.js";
+import { formatDateDmy, formatNumber, normalizeSearchText, parseDateToIso } from "../utils/format.js";
 import { applyFieldLabels } from "../utils/formLabels.js";
 import {
   buildQuickEntryDefaults,
@@ -27,7 +27,9 @@ import { createDateInput } from "./dateInput.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
+import { openPrintPreviewModal } from "./printModal.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
+import { getStoredRowNavigation } from "../services/modalStyleService.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
 
@@ -127,6 +129,28 @@ function writeStoredHiddenColumns(tableId, hiddenKeys) {
   }
 }
 
+/**
+ * الحالة الحية لتنقل تفاصيل الصف: تُحسب من الصفوف الحالية في كل مرة
+ * (لا من لقطة فتح النافذة) حتى تبقى الأزرار والعداد صحيحة بعد أي تحديث.
+ */
+export function resolveDetailRowNavState(items = [], currentRowId = null, getRowIdFn = (row) => row?.id) {
+  const list = Array.isArray(items) ? items : [];
+  const idx =
+    currentRowId === null || currentRowId === undefined || currentRowId === ""
+      ? -1
+      : list.findIndex((r) => getRowIdFn(r) === currentRowId);
+  if (idx < 0) {
+    return { exists: false, currentIndex: -1, total: list.length, canPrev: false, canNext: false };
+  }
+  return {
+    exists: true,
+    currentIndex: idx,
+    total: list.length,
+    canPrev: idx > 0,
+    canNext: idx < list.length - 1,
+  };
+}
+
 export function createDataTable(config) {
   const {
     id = "default",
@@ -143,12 +167,19 @@ export function createDataTable(config) {
     enableRowDetails = true,
     detailTitle = null,
     detailFields = null,
+    detailMeta = null,
+    detailBadges = null,
+    detailHero = null,
+    detailSections = null,
+    detailAccentTone = null,
+    detailShowStatusBadge = true,
     selectable = false,
     bulkEdit = null,
     onBulkDelete = null,
     canBulkDelete = null,
     pagination = { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50, 100] },
     excel = null,
+    print = null,
     quickEntry = null,
     primaryAction = null,
     onRefresh = null,
@@ -199,6 +230,8 @@ export function createDataTable(config) {
     selectedIds: new Set(),
     hiddenColumns: initialHiddenColumns,
     focusedRowId: null,
+    inspectingRowId: null,
+    toolbarOpen: false,
     quickEntryOpen: false,
     quickEntryCarryOver: false,
     quickEntryAddedCount: 0,
@@ -223,6 +256,7 @@ export function createDataTable(config) {
   const quickFilterColumns = columns.filter((c) => c.quickFilter === true && c.filterable !== false);
 
   let rootEl = null;
+  let toolbarEl = null;
   let countSubtitleEl = null;
   let searchInputEl = null;
   let searchClearBtn = null;
@@ -230,24 +264,36 @@ export function createDataTable(config) {
   let sortTriggerLabel = null;
   let sortDirBtn = null;
   let filterBtnEl = null;
+  let filterToggleBtnEl = null;
+  let filterToggleDotEl = null;
+  let clearFiltersBtnEl = null;
   let columnsBtnEl = null;
   let filterBadgeEl = null;
   let cardsSelectAllWrap = null;
   let cardsSelectAllCheckbox = null;
   let cardsColsSelect = null;
-  let tableViewBtn = null;
-  let cardsViewBtn = null;
+  let viewToggleBtnEl = null;
   let activeFiltersSlot = null;
   let bulkBarSlot = null;
   let quickEntrySlot = null;
   let bodySlot = null;
   let paginationSlot = null;
+  let quickEntryGridBtnEl = null;
   let quickEntryBtnEl = null;
   let refreshBtnEl = null;
   const quickSelectMap = new Map();
   const shortcutCleanups = [];
 
+  let activeDetailClose = null;
+  let activeDetailRowId = null;
+
   let activeFilterPopoverCleanup = null;
+
+  function closeQuickFilterPopovers() {
+    for (const entry of quickSelectMap.values()) {
+      entry.control?.close?.();
+    }
+  }
 
   function closeFilterPopover({ restoreFocus = false } = {}) {
     if (typeof activeFilterPopoverCleanup === "function") {
@@ -264,6 +310,7 @@ export function createDataTable(config) {
   }
 
   function onExternalPopoverClose() {
+    closeQuickFilterPopovers();
     closeFilterPopover({ restoreFocus: false });
     closeColumnsPopover({ restoreFocus: false });
   }
@@ -378,6 +425,29 @@ export function createDataTable(config) {
     renderDataViews();
   }
 
+  function setToolbarOpen(next, { focusSearch = false } = {}) {
+    const isOpen = Boolean(next);
+    state.toolbarOpen = isOpen;
+    if (!isOpen) {
+      closeQuickFilterPopovers();
+      closeFilterPopover();
+      closeColumnsPopover();
+    }
+    if (toolbarEl) {
+      toolbarEl.hidden = !isOpen;
+    }
+    if (filterToggleBtnEl) {
+      filterToggleBtnEl.classList.toggle("is-active", isOpen);
+      filterToggleBtnEl.setAttribute("aria-expanded", String(isOpen));
+    }
+    if (isOpen && focusSearch && searchInputEl) {
+      requestAnimationFrame(() => {
+        searchInputEl.focus({ preventScroll: true });
+        searchInputEl.select?.();
+      });
+    }
+  }
+
   function setColumnFilter(colKey, spec) {
     const col = columns.find((c) => c.key === colKey);
     if (!col) return;
@@ -385,8 +455,20 @@ export function createDataTable(config) {
       delete state.filters[colKey];
     } else {
       state.filters[colKey] = spec;
+      state.toolbarOpen = true;
     }
     state.page = 1;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  function setSearch(query = "") {
+    state.search = String(query ?? "");
+    state.page = 1;
+    if (state.search) {
+      state.toolbarOpen = true;
+    }
+    if (searchInputEl) searchInputEl.value = state.search;
     syncToolbarControls();
     renderDataViews();
   }
@@ -396,6 +478,15 @@ export function createDataTable(config) {
     state.filters = {};
     state.page = 1;
     if (searchInputEl) searchInputEl.value = "";
+    syncToolbarControls();
+    renderDataViews();
+  }
+
+  // زر «إلغاء التصفية» في شريط الأدوات يمسح تصفية الأعمدة فقط؛
+  // نص البحث يُمسح من زر × المجاور لحقل البحث (أو اختصار X الشامل).
+  function clearColumnFilters() {
+    state.filters = {};
+    state.page = 1;
     syncToolbarControls();
     renderDataViews();
   }
@@ -418,7 +509,7 @@ export function createDataTable(config) {
     syncToolbarControls();
     renderDataViews();
     if (focusWasInChooser) {
-      cardsViewBtn?.focus({ preventScroll: true });
+      viewToggleBtnEl?.focus({ preventScroll: true });
     }
   }
 
@@ -427,7 +518,16 @@ export function createDataTable(config) {
   /* ------------------------------------------------------------------------ */
 
   function openSortMenu() {
-    if (!sortTriggerBtn || sortableColumns.length === 0) return;
+    if (sortableColumns.length === 0) return;
+    const anchor =
+      sortTriggerBtn && sortTriggerBtn.getBoundingClientRect().width > 0
+        ? sortTriggerBtn
+        : (filterBtnEl && filterBtnEl.getBoundingClientRect().width > 0
+            ? filterBtnEl
+            : (columnsBtnEl && columnsBtnEl.getBoundingClientRect().width > 0
+                ? columnsBtnEl
+                : (filterToggleBtnEl && filterToggleBtnEl.getBoundingClientRect().width > 0 ? filterToggleBtnEl : rootEl)));
+    if (!anchor) return;
 
     const items = [
       {
@@ -448,8 +548,9 @@ export function createDataTable(config) {
       }),
     ];
 
-    // Reuse clean portal action menu positioning directly under sortTriggerBtn
+    // Reuse clean portal action menu positioning directly under anchor
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
     closeFilterPopover();
 
     const backdrop = el("div", {
@@ -494,44 +595,77 @@ export function createDataTable(config) {
     }, menuNodes);
 
     function position() {
-      const rect = sortTriggerBtn.getBoundingClientRect();
+      const margin = 12;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rect = anchor.getBoundingClientRect();
+
+      // Measure natural size before clamping so we can show the full menu whenever it fits the viewport
+      popover.style.maxHeight = "";
+      popover.style.maxWidth = `${Math.max(180, vw - margin * 2)}px`;
+      popover.style.minWidth = `${Math.round(Math.min(Math.max(196, rect.width), Math.max(180, vw - margin * 2)))}px`;
+
       const menuRect = popover.getBoundingClientRect();
-      const menuW = Math.max(rect.width, menuRect.width || 190);
-      const menuH = menuRect.height || 200;
+      const menuW = menuRect.width || 200;
+      const naturalH = popover.scrollHeight || menuRect.height || 200;
+      const maxViewportH = Math.max(160, vh - margin * 2);
+      const renderedH = Math.min(naturalH, maxViewportH);
+
       let left = rect.right - menuW;
-      if (left < 10) left = rect.left;
-      left = Math.max(10, Math.min(left, window.innerWidth - menuW - 10));
+      if (left < margin) left = rect.left;
+      left = Math.max(margin, Math.min(left, vw - menuW - margin));
+
       let top = rect.bottom + 6;
-      if (top + menuH > window.innerHeight - 10 && rect.top - menuH - 6 >= 10) {
-        top = rect.top - menuH - 6;
+      if (top + renderedH > vh - margin) {
+        if (rect.top - renderedH - 6 >= margin) {
+          top = rect.top - renderedH - 6;
+        } else {
+          // Shift cleanly into viewport so the entire menu stays visible instead of clipping
+          top = Math.max(margin, vh - margin - renderedH);
+        }
       }
+
+      popover.style.maxHeight = `${maxViewportH}px`;
       popover.style.left = `${Math.round(left)}px`;
       popover.style.top = `${Math.round(top)}px`;
-      popover.style.minWidth = `${Math.round(Math.max(180, rect.width))}px`;
     }
 
     function onKey(e) {
       if (e.key === "Escape") {
         e.preventDefault();
         closeMenu();
-        sortTriggerBtn.focus({ preventScroll: true });
+        anchor.focus?.({ preventScroll: true });
       }
     }
 
-    function closeMenu() {
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("resize", closeMenu);
-      popover.remove();
-      backdrop.remove();
-      sortTriggerBtn.setAttribute("aria-expanded", "false");
+    function onScroll(e) {
+      if (e.target === popover || popover.contains(e.target)) return;
+      closeMenu();
     }
 
-    sortTriggerBtn.setAttribute("aria-expanded", "true");
+    // حالة الفتح تُعلن على الزر الفعلي الذي فُتحت منه القائمة (قد يكون الزر
+    // الاحتياطي للتصفية/الأعمدة عند إخفاء زر الفرز)، حتى يقرأها قارئ الشاشة.
+    const expandedAnchors = [sortTriggerBtn, anchor].filter(
+      (node, idx, arr) => node && node.tagName === "BUTTON" && arr.indexOf(node) === idx
+    );
+
+    function closeMenu() {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", onScroll, true);
+      popover.remove();
+      backdrop.remove();
+      expandedAnchors.forEach((node) => node.setAttribute("aria-expanded", "false"));
+    }
+
+    expandedAnchors.forEach((node) => node.setAttribute("aria-expanded", "true"));
     document.body.appendChild(backdrop);
     document.body.appendChild(popover);
     position();
+    popover.querySelector(".action-menu-item--active")?.scrollIntoView({ block: "nearest" });
     document.addEventListener("keydown", onKey);
-    window.addEventListener("resize", closeMenu);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", onScroll, true);
   }
 
   /* ------------------------------------------------------------------------ */
@@ -545,6 +679,7 @@ export function createDataTable(config) {
       return;
     }
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
     closeFilterPopover();
 
     const toggleableColumns = columns.filter((c) => !c.hideInTable);
@@ -934,15 +1069,7 @@ export function createDataTable(config) {
     const close = openModal({
       title: `تعديل جماعي (${formatNumber(selectedRows.length, 0)} عنصر)`,
       body: [form],
-      footer: [
-        el("button", {
-          type: "button",
-          className: "btn btn-secondary",
-          text: "إلغاء",
-          onClick: () => close(),
-        }),
-        saveBtn,
-      ],
+      footerEnd: [saveBtn],
     });
   }
 
@@ -978,7 +1105,137 @@ export function createDataTable(config) {
   /* Row Details Modal (Click on Row or Card)                                 */
   /* ------------------------------------------------------------------------ */
 
-  function openRowDetailsModal(row) {
+  function syncInspectingRowHighlight(nextRowId) {
+    state.inspectingRowId = nextRowId ?? null;
+    if (!bodySlot) return;
+    bodySlot.querySelectorAll(".data-row-inspecting").forEach((node) => {
+      node.classList.remove("data-row-inspecting");
+    });
+    if (state.inspectingRowId !== null && state.inspectingRowId !== undefined && state.inspectingRowId !== "") {
+      const target = bodySlot.querySelector(`[data-row-id="${CSS.escape(String(state.inspectingRowId))}"]`);
+      target?.classList.add("data-row-inspecting");
+    }
+  }
+
+  // عند تحديث الصفوف (بحث/فلتر/فرز/بيانات جديدة) حدّث عدّاد وأزرار نافذة
+  // التفاصيل المفتوحة من الصفوف الحالية، وأغلقها إن اختفى صفها الحالي.
+  function syncActiveDetailRowNav(processedItems) {
+    if (!activeDetailClose) return;
+    const navState = resolveDetailRowNavState(processedItems, activeDetailRowId, getRowId);
+    if (!navState.exists) {
+      if (activeDetailRowId === null || activeDetailRowId === undefined || activeDetailRowId === "") return;
+      const closeActive = activeDetailClose;
+      closeActive();
+      return;
+    }
+    activeDetailClose.refreshRowNavState?.(navState);
+  }
+
+  function renderDetailFieldValue(val) {
+    return val instanceof Node
+      ? val
+      : el("span", { text: val === undefined || val === null || val === "" ? "—" : String(val) });
+  }
+
+  function buildDetailSectionNode(sec, idx) {
+    if (!sec) return null;
+    const titleNode = sec.title
+      ? el("div", { className: "detail-section-title" }, [
+          el("span", { className: "form-section-num", text: String(idx + 1) }),
+          el("span", { text: sec.title }),
+        ])
+      : null;
+
+    let contentNode = null;
+    if (sec.type === "route") {
+      contentNode = el("div", { className: "detail-route-box" }, [
+        el("div", { className: "detail-route-node" }, [
+          el("span", { className: "detail-route-label", text: sec.fromLabel || "من حساب (المصدر)" }),
+          el("strong", { className: "detail-route-name", text: sec.fromValue || "—" }),
+        ]),
+        el("div", { className: "detail-route-arrow", "aria-hidden": "true", text: "←" }),
+        el("div", { className: "detail-route-node detail-route-node--end" }, [
+          el("span", { className: "detail-route-label", text: sec.toLabel || "إلى حساب (الوجهة)" }),
+          el("strong", { className: "detail-route-name", text: sec.toValue || "—" }),
+        ]),
+      ]);
+    } else if (sec.type === "metrics") {
+      contentNode = el("div", { className: "detail-kpi-strip" }, (sec.items || []).filter(Boolean).map((m) =>
+        el("div", { className: `detail-kpi-cell${m.accent ? " detail-kpi-cell--accent" : ""}` }, [
+          el("span", { className: "detail-kpi-label", text: m.label }),
+          el("div", { className: "detail-kpi-val" }, [renderDetailFieldValue(m.value)]),
+          m.sub ? el("span", { className: "detail-kpi-sub", text: m.sub }) : null,
+        ])
+      ));
+    } else if (sec.type === "notes") {
+      const isDanger = sec.tone === "danger";
+      contentNode = el("div", {
+        className: `detail-notes-block${isDanger ? " detail-notes-block--danger" : ""}`,
+      }, [
+        el("div", { className: "detail-notes-label" }, [
+          createIcon(isDanger ? "alert" : "fileText", { size: 14 }),
+          el("span", { text: sec.title || "الملاحظات" }),
+        ]),
+        el("div", { className: "detail-notes-body" }, [renderDetailFieldValue(sec.value)]),
+      ]);
+    } else if (sec.type === "audit") {
+      contentNode = el("div", { className: "detail-audit-row" }, (sec.items || []).filter(Boolean).map((item) =>
+        el("span", { className: "detail-audit-chip" }, [
+          createIcon(item.icon || "clock", { size: 13 }),
+          el("span", { className: "detail-audit-label", text: `${item.label}:` }),
+          el("span", { className: "detail-audit-value" }, [renderDetailFieldValue(item.value)]),
+        ])
+      ));
+    } else if (sec.type === "custom" && sec.node) {
+      contentNode = sec.node;
+    } else {
+      contentNode = el("div", { className: "detail-grid" }, (sec.fields || []).filter(Boolean).map((field) =>
+        el("div", { className: `detail-item ${field.fullWidth ? "detail-item--full" : ""}` }, [
+          el("span", { className: "detail-item-label", text: field.label }),
+          el("div", { className: "detail-item-value" }, [renderDetailFieldValue(field.value)]),
+        ])
+      ));
+    }
+
+    if (sec.type === "audit" || sec.type === "notes") return contentNode;
+    return el("section", { className: "detail-section" }, [titleNode, contentNode]);
+  }
+
+  function partitionDetailActions(actions = []) {
+    const valid = actions.filter(Boolean);
+    const overflowExplicit = valid.filter((a) => Boolean(a.danger || a.overflow));
+    const safeActions = valid.filter((a) => !a.danger && !a.overflow);
+
+    // Prioritize key safe workflow actions in the footer (max 2)
+    const priorityRank = (a) => {
+      if (a.primary) return 0;
+      if (a.id === "approve") return 1;
+      if (a.id === "edit") return 2;
+      if (a.id === "addSameInvoice") return 3;
+      if (a.id === "inspectTx") return 4;
+      if (a.id === "adjust") return 5;
+      return 10;
+    };
+    const sortedSafe = [...safeActions].sort((a, b) => priorityRank(a) - priorityRank(b));
+    const footerSafeActions = sortedSafe.slice(0, 2);
+    const overflowSafeActions = sortedSafe.slice(2);
+
+    const secondaryOverflow = [...overflowSafeActions, ...overflowExplicit.filter((a) => !a.danger)];
+    const dangerOverflow = overflowExplicit.filter((a) => Boolean(a.danger));
+
+    const overflowActions = [...secondaryOverflow];
+    dangerOverflow.forEach((act, idx) => {
+      overflowActions.push(
+        idx === 0 && secondaryOverflow.length > 0
+          ? { ...act, dividerBefore: true }
+          : act
+      );
+    });
+
+    return { footerSafeActions, overflowActions };
+  }
+
+  function openRowDetailsModal(row, { restoreFocusEl = null } = {}) {
     closeActiveActionMenu();
     closeFilterPopover();
 
@@ -986,6 +1243,54 @@ export function createDataTable(config) {
       onRowClick(row);
       return;
     }
+
+    const rowId = getRowId(row);
+    syncInspectingRowHighlight(rowId);
+
+    const originFocusEl =
+      restoreFocusEl instanceof HTMLElement
+        ? restoreFocusEl
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+
+    const processedItems = getProcessed().items || [];
+    const currentIndex = processedItems.findIndex((r) => getRowId(r) === rowId);
+    const rowNavEnabled = getStoredRowNavigation();
+    const rowNav =
+      rowNavEnabled && currentIndex >= 0 && processedItems.length > 1
+        ? {
+            currentIndex,
+            total: processedItems.length,
+            canPrev: currentIndex > 0,
+            canNext: currentIndex < processedItems.length - 1,
+            getState: () => resolveDetailRowNavState(getProcessed().items || [], rowId, getRowId),
+            onPrev: () => {
+              // أعد حساب الصفوف من الحالة الحالية بدل لقطة فتح النافذة:
+              // قد تكون تغيّرت البيانات/البحث/الترتيب أثناء التصفح.
+              const items = getProcessed().items || [];
+              const navState = resolveDetailRowNavState(items, rowId, getRowId);
+              if (!navState.exists || navState.currentIndex <= 0) return;
+              const prevRow = items[navState.currentIndex - 1];
+              if (prevRow) {
+                isSteppingRow = true;
+                openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
+              }
+            },
+            onNext: () => {
+              const items = getProcessed().items || [];
+              const navState = resolveDetailRowNavState(items, rowId, getRowId);
+              if (!navState.exists || navState.currentIndex >= items.length - 1) return;
+              const nextRow = items[navState.currentIndex + 1];
+              if (nextRow) {
+                isSteppingRow = true;
+                openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
+              }
+            },
+          }
+        : null;
+
+    let isSteppingRow = false;
 
     const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
     const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
@@ -995,85 +1300,195 @@ export function createDataTable(config) {
         ? `تفاصيل: ${String(row?.[primaryCol.key] ?? "")}`
         : "تفاصيل السجل";
 
-    const fieldsToRender = typeof detailFields === "function"
-      ? detailFields(row)
-      : columns
-          .filter((c) => c.detailVisible !== false)
-          .map((c) => ({
-            label: c.label,
-            fullWidth: c.detailFullWidth,
-            value: typeof c.renderDetail === "function"
-              ? c.renderDetail(row)
-              : typeof c.renderCell === "function"
-                ? c.renderCell(row)
-                : c.type === "boolean"
-                  ? (row?.[c.key] ? "نشطة" : "معطلة")
-                  : String(row?.[c.key] ?? "—"),
-          }));
-
-    const detailGrid = el("div", { className: "detail-grid" }, fieldsToRender.map((field) => {
-      const valNode = field.value instanceof Node
-        ? field.value
-        : el("span", { text: field.value === undefined || field.value === null || field.value === "" ? "—" : String(field.value) });
-
-      return el("div", {
-        className: `detail-item ${field.fullWidth ? "detail-item--full" : ""}`,
-      }, [
-        el("span", { className: "detail-item-label", text: field.label }),
-        el("div", { className: "detail-item-value" }, [valNode]),
-      ]);
-    }));
-
-    const statusBanner = typeof isRowInactive === "function"
-      ? el("div", { className: "detail-status-row" }, [
-          el("span", {
+    const eyebrowNode = typeof detailMeta === "function" ? detailMeta(row) : null;
+    const customBadges = typeof detailBadges === "function" ? detailBadges(row) : null;
+    const statusBadge =
+      detailShowStatusBadge && typeof isRowInactive === "function"
+        ? el("span", {
             className: `badge ${inactive ? "badge-inactive" : "badge-active"}`,
-            text: inactive ? "الحالة: معطلة (غير نشطة)" : "الحالة: نشطة ومتاحة",
-          }),
-        ])
-      : null;
+            text: inactive ? "معطلة (غير نشطة)" : "نشطة ومتاحة",
+          })
+        : null;
+
+    const badgesList = [
+      ...(Array.isArray(customBadges) ? customBadges : customBadges ? [customBadges] : []),
+      statusBadge,
+    ].filter(Boolean);
+
+    const heroData = typeof detailHero === "function" ? detailHero(row) : null;
+    let summaryNode = null;
+    if (heroData) {
+      const heroToneClass = heroData.tone === "danger"
+        ? " detail-hero--danger"
+        : heroData.tone === "warning"
+          ? " detail-hero--warning"
+          : "";
+      summaryNode = el("div", { className: `detail-hero${heroToneClass}` }, [
+        el("div", { className: "detail-hero-main" }, [
+          el("span", { className: "detail-hero-label", text: heroData.label || "" }),
+          el("div", { className: "detail-hero-value" }, [renderDetailFieldValue(heroData.value)]),
+          heroData.sub ? el("span", { className: "detail-hero-sub", text: heroData.sub }) : null,
+        ]),
+        heroData.asideValue !== undefined && heroData.asideValue !== null && heroData.asideValue !== ""
+          ? el("div", { className: "detail-hero-aside" }, [
+              el("span", { className: "detail-hero-label", text: heroData.asideLabel || "" }),
+              el("div", { className: "detail-hero-aside-val" }, [renderDetailFieldValue(heroData.asideValue)]),
+              heroData.asideSub ? el("span", { className: "detail-hero-sub", text: heroData.asideSub }) : null,
+            ])
+          : null,
+      ]);
+    }
+
+    const customSections = typeof detailSections === "function" ? (detailSections(row) || []).filter(Boolean) : null;
+    let bodyNodes = [];
+
+    if (customSections && customSections.length > 0) {
+      let numberedIdx = 0;
+      bodyNodes = [
+        el(
+          "div",
+          { className: "detail-stack" },
+          customSections.map((sec) => {
+            const node = buildDetailSectionNode(
+              sec,
+              sec.type === "audit" || sec.type === "notes" ? numberedIdx : numberedIdx++
+            );
+            return node;
+          }).filter(Boolean)
+        ),
+      ];
+    } else {
+      const fieldsToRender = typeof detailFields === "function"
+        ? detailFields(row)
+        : columns
+            .filter((c) => c.detailVisible !== false)
+            .map((c) => ({
+              label: c.label,
+              fullWidth: c.detailFullWidth,
+              value: typeof c.renderDetail === "function"
+                ? c.renderDetail(row)
+                : typeof c.renderCell === "function"
+                  ? c.renderCell(row)
+                  : c.type === "boolean"
+                    ? (row?.[c.key] ? "نشطة" : "معطلة")
+                    : String(row?.[c.key] ?? "—"),
+            }));
+
+      const isAuditField = (f) =>
+        /تاريخ الإضافة|تاريخ التسجيل|آخر تحديث|تاريخ الإنشاء|تاريخ التعديل|تاريخ التحديث/.test(String(f?.label || ""));
+      const isNoteField = (f) => /ملاحظات|سبب الإلغاء|الوصف/.test(String(f?.label || ""));
+
+      const regularFields = [];
+      const noteFields = [];
+      const auditFields = [];
+      for (const f of (fieldsToRender || []).filter(Boolean)) {
+        if (isAuditField(f)) auditFields.push(f);
+        else if (isNoteField(f)) noteFields.push(f);
+        else regularFields.push(f);
+      }
+
+      // Extract plain text even when wrapped in <strong>/<span> so we never repeat the modal title as row 1
+      const getFieldPlainText = (val) => {
+        if (val instanceof Node) return String(val.textContent || "").trim();
+        return String(val ?? "").trim();
+      };
+      const normalizedTitle = String(resolvedTitle || "").trim();
+      const specFields =
+        regularFields.length > 1 && getFieldPlainText(regularFields[0]?.value) === normalizedTitle
+          ? regularFields.slice(1)
+          : regularFields;
+
+      const detailSpecCard = specFields.length > 0
+        ? el("div", { className: "detail-spec-list" }, specFields.map((field) =>
+            el("div", { className: `detail-spec-row${field.fullWidth ? " detail-spec-row--full" : ""}` }, [
+              el("span", { className: "detail-spec-label", text: field.label }),
+              el("div", { className: "detail-spec-value" }, [renderDetailFieldValue(field.value)]),
+            ])
+          ))
+        : null;
+
+      const notesNodes = noteFields.map((nf) => {
+        const isCancel = /إلغاء/.test(String(nf.label || ""));
+        return el("div", { className: `detail-notes-block${isCancel ? " detail-notes-block--danger" : ""}` }, [
+          el("div", { className: "detail-notes-label" }, [
+            createIcon(isCancel ? "alert" : "fileText", { size: 14 }),
+            el("span", { text: nf.label }),
+          ]),
+          el("div", { className: "detail-notes-body" }, [renderDetailFieldValue(nf.value)]),
+        ]);
+      });
+
+      const auditNode = auditFields.length > 0
+        ? el("div", { className: "detail-audit-row" }, auditFields.map((af) =>
+            el("span", { className: "detail-audit-chip" }, [
+              createIcon("clock", { size: 13 }),
+              el("span", { className: "detail-audit-label", text: `${af.label}:` }),
+              el("span", { className: "detail-audit-value" }, [renderDetailFieldValue(af.value)]),
+            ])
+          ))
+        : null;
+
+      bodyNodes = [
+        el("div", { className: "detail-stack detail-stack--minimal" }, [detailSpecCard, ...notesNodes, auditNode].filter(Boolean)),
+      ];
+    }
 
     const actions = typeof getRowActions === "function" ? getRowActions(row) : [];
-    const footerButtons = [
+    const { footerSafeActions, overflowActions } = partitionDetailActions(actions);
+
+    const footerEnd = footerSafeActions.map((action, idx) =>
       el("button", {
         type: "button",
-        className: "btn btn-secondary",
-        text: "إغلاق",
-        onClick: () => close(),
-      }),
-    ];
+        className: idx === 0 ? "btn btn-primary" : "btn btn-secondary",
+        disabled: Boolean(action.disabled),
+        onClick: () => {
+          close();
+          if (typeof action.onSelect === "function") {
+            action.onSelect();
+          }
+        },
+      }, [
+        action.icon ? createIcon(action.icon, { size: 15 }) : null,
+        el("span", { text: action.label }),
+      ])
+    );
 
-    for (const action of actions) {
-      if (!action) continue;
-      const btnClass = action.danger
-        ? "btn btn-ghost btn-action-danger"
-        : action.id === "edit"
-          ? "btn btn-primary"
-          : "btn btn-secondary";
-
-      footerButtons.push(
-        el("button", {
-          type: "button",
-          className: btnClass,
-          disabled: Boolean(action.disabled),
-          onClick: () => {
-            close();
-            if (typeof action.onSelect === "function") {
-              action.onSelect();
-            }
-          },
-        }, [
-          action.icon ? createIcon(action.icon, { size: 15 }) : null,
-          el("span", { text: action.label }),
-        ])
-      );
-    }
+    const resolvedTone = typeof detailAccentTone === "function"
+      ? detailAccentTone(row)
+      : inactive
+        ? "danger"
+        : "default";
 
     const close = openModal({
       title: resolvedTitle,
-      body: [statusBanner, detailGrid],
-      footer: footerButtons,
+      variant: "details",
+      eyebrow: eyebrowNode,
+      badges: badgesList.length > 0 ? badgesList : null,
+      accentTone: resolvedTone,
+      rowNav,
+      initialRestoreFocus: originFocusEl,
+      summary: summaryNode,
+      overflowActions,
+      overflowActionHandler: (action) => {
+        close();
+        if (typeof action.onSelect === "function") {
+          action.onSelect();
+        }
+      },
+      body: bodyNodes,
+      footerEnd: footerEnd.length > 0 ? footerEnd : null,
+      onClose: () => {
+        if (activeDetailClose === close) {
+          activeDetailClose = null;
+          activeDetailRowId = null;
+        }
+        if (!isSteppingRow) {
+          syncInspectingRowHighlight(null);
+        }
+      },
     });
+    activeDetailClose = close;
+    activeDetailRowId = rowId;
   }
 
   function isInteractiveTarget(target) {
@@ -1178,6 +1593,8 @@ export function createDataTable(config) {
 
   function openColumnFilterPopover(anchorEl, initialColKey = null) {
     closeActiveActionMenu();
+    closeQuickFilterPopovers();
+    closeColumnsPopover();
     closeFilterPopover();
 
     const targetCols = initialColKey
@@ -1303,42 +1720,6 @@ export function createDataTable(config) {
         );
       }
 
-      if (col.sortable !== false) {
-        const isAsc = state.sort?.key === col.key && state.sort?.direction === "asc";
-        const isDesc = state.sort?.key === col.key && state.sort?.direction === "desc";
-        body.appendChild(
-          el("div", { className: "col-filter-sort-row" }, [
-            el("button", {
-              type: "button",
-              className: `btn btn-sm ${isAsc ? "btn-primary" : "btn-secondary"}`,
-              onClick: () => {
-                setSort(col.key, "asc");
-                renderPopoverContent();
-              },
-            }, [createIcon("arrowUp", { size: 13 }), el("span", { text: "تصاعدي" })]),
-            el("button", {
-              type: "button",
-              className: `btn btn-sm ${isDesc ? "btn-primary" : "btn-secondary"}`,
-              onClick: () => {
-                setSort(col.key, "desc");
-                renderPopoverContent();
-              },
-            }, [createIcon("arrowDown", { size: 13 }), el("span", { text: "تنازلي" })]),
-            state.sort?.key === col.key
-              ? el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm",
-                  text: "إلغاء",
-                  onClick: () => {
-                    setSort(null, null);
-                    renderPopoverContent();
-                  },
-                })
-              : null,
-          ])
-        );
-      }
-
       const controlsSlot = el("div", { className: "col-filter-controls" });
 
       function applyDraft() {
@@ -1362,32 +1743,75 @@ export function createDataTable(config) {
           controlsSlot.appendChild(el("div", { className: "col-filter-label", text: "اختر القيم المطلوبة" }));
           const list = el("div", { className: "col-filter-checklist" });
 
-          for (const opt of distinct) {
-            const isChecked = draftValues.some((v) => String(v) === String(opt.value));
-            const checkbox = el("input", {
-              type: "checkbox",
-              checked: isChecked,
-            });
-            checkbox.addEventListener("change", () => {
-              if (checkbox.checked) {
-                if (!draftValues.some((v) => String(v) === String(opt.value))) {
-                  draftValues.push(opt.value);
+          const showOptionSearch = distinct.length > 6;
+          let searchQuery = "";
+
+          const renderChecklist = () => {
+            clearChildren(list);
+            const normalizedQ = normalizeSearchText(searchQuery);
+            const visibleOptions = normalizedQ
+              ? distinct.filter((opt) =>
+                  normalizeSearchText(`${opt.label} ${opt.value}`).includes(normalizedQ)
+                )
+              : distinct;
+
+            for (const opt of visibleOptions) {
+              const isChecked = draftValues.some((v) => String(v) === String(opt.value));
+              const checkbox = el("input", {
+                type: "checkbox",
+                checked: isChecked,
+              });
+              checkbox.addEventListener("change", () => {
+                if (checkbox.checked) {
+                  if (!draftValues.some((v) => String(v) === String(opt.value))) {
+                    draftValues.push(opt.value);
+                  }
+                } else {
+                  draftValues = draftValues.filter((v) => String(v) !== String(opt.value));
                 }
-              } else {
-                draftValues = draftValues.filter((v) => String(v) !== String(opt.value));
+              });
+              list.appendChild(
+                el("label", { className: "col-filter-check-item" }, [
+                  checkbox,
+                  el("span", { text: opt.label }),
+                ])
+              );
+            }
+
+            if (distinct.length === 0) {
+              list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد قيم متاحة" }));
+            } else if (visibleOptions.length === 0) {
+              list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد نتائج مطابقة للبحث" }));
+            }
+          };
+
+          if (showOptionSearch) {
+            const optSearchInput = el("input", {
+              type: "text",
+              className: "col-filter-search-input",
+              placeholder: `ابحث في ${col.label}...`,
+              autocomplete: "off",
+              "aria-label": `بحث في خيارات ${col.label}`,
+            });
+            optSearchInput.addEventListener("input", () => {
+              searchQuery = optSearchInput.value;
+              renderChecklist();
+            });
+            optSearchInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                applyDraft();
               }
             });
-            list.appendChild(
-              el("label", { className: "col-filter-check-item" }, [
-                checkbox,
-                el("span", { text: opt.label }),
+            controlsSlot.appendChild(
+              el("div", { className: "col-filter-search-wrap" }, [
+                el("span", { className: "col-filter-search-icon" }, [createIcon("search", { size: 14 })]),
+                optSearchInput,
               ])
             );
           }
 
-          if (distinct.length === 0) {
-            list.appendChild(el("div", { className: "col-filter-empty", text: "لا توجد قيم متاحة" }));
-          }
+          renderChecklist();
           controlsSlot.appendChild(list);
           return;
         }
@@ -2076,33 +2500,51 @@ export function createDataTable(config) {
       sortDirBtn.appendChild(createIcon(isDesc ? "arrowDown" : "arrowUp", { size: 15 }));
     }
 
+    if (toolbarEl) {
+      toolbarEl.hidden = !state.toolbarOpen;
+      toolbarEl.classList.toggle("toolbar--table", state.viewMode === "table");
+      toolbarEl.classList.toggle("toolbar--cards", state.viewMode === "cards");
+    }
+
     let clearedStaleFilter = false;
-    for (const [colKey, selectEl] of quickSelectMap.entries()) {
+    for (const [colKey, entry] of quickSelectMap.entries()) {
       const col = columns.find((c) => c.key === colKey);
       const options = Array.isArray(col?.filterOptions) ? col.filterOptions : [];
-      // Compare against the signature stored at last build instead of
-      // re-reading the DOM options on every toolbar sync (per keystroke).
       const nextSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
-      if (selectEl.__optsSig !== nextSig) {
-        selectEl.__optsSig = nextSig;
-        selectEl.replaceChildren(
-          el("option", { value: "__all__", text: col?.quickFilterAllLabel || `كل ${col?.label || ""}` }),
-          ...options.map((opt) => el("option", { value: String(opt.value), text: opt.label }))
-        );
-      }
       const spec = state.filters[colKey];
-      if (!spec || !Array.isArray(spec.values) || spec.values.length !== 1) {
-        selectEl.value = "__all__";
-      } else {
-        const selectedVal = String(spec.values[0]);
-        const stillExists = options.some((opt) => String(opt.value) === selectedVal);
-        if (stillExists) {
-          selectEl.value = selectedVal;
-        } else {
-          delete state.filters[colKey];
-          selectEl.value = "__all__";
+      const op = spec?.operator || getDefaultOperator(col?.type);
+      const isInSpec = Boolean(spec && op === "in" && Array.isArray(spec.values) && spec.values.length > 0);
+      let nextValues = isInSpec ? spec.values.map((v) => String(v)) : [];
+
+      if (isInSpec && options.length > 0) {
+        const optionKeys = new Set(options.map((opt) => String(opt.value)));
+        const validValues = spec.values.filter((v) => optionKeys.has(String(v)));
+        if (validValues.length !== spec.values.length) {
+          if (validValues.length === 0) {
+            delete state.filters[colKey];
+          } else {
+            state.filters[colKey] = { ...spec, values: validValues };
+          }
+          nextValues = validValues.map((v) => String(v));
           clearedStaleFilter = true;
         }
+      }
+
+      if (entry.optsSig !== nextSig) {
+        entry.optsSig = nextSig;
+        entry.control.setOptions(options, { values: nextValues });
+      } else {
+        entry.control.setValue(nextValues);
+      }
+
+      if (nextValues.length > 0) {
+        const selectedLabels = options
+          .filter((opt) => nextValues.includes(String(opt.value)))
+          .map((opt) => opt.label);
+        const summary = selectedLabels.length > 0 ? selectedLabels.join("، ") : nextValues.join("، ");
+        setTooltip(entry.control.element, `${col?.label || ""}: ${summary}`);
+      } else {
+        setTooltip(entry.control.element, `تصفية حسب ${col?.label || ""}`);
       }
     }
     if (clearedStaleFilter) {
@@ -2110,25 +2552,46 @@ export function createDataTable(config) {
       renderDataViews();
     }
 
-    const activeCount = Object.entries(state.filters).filter(([k, spec]) => {
+    const activeFilterCount = Object.entries(state.filters).filter(([k, spec]) => {
       const col = columns.find((c) => c.key === k);
       return col && isFilterSpecActive(col, spec);
     }).length;
 
     if (filterBtnEl) {
-      filterBtnEl.classList.toggle("has-active-filters", activeCount > 0);
+      filterBtnEl.hidden = filterableColumns.length === 0;
+      filterBtnEl.classList.toggle("has-active-filters", activeFilterCount > 0);
     }
     if (filterBadgeEl) {
-      filterBadgeEl.textContent = formatNumber(activeCount, 0);
-      filterBadgeEl.hidden = activeCount === 0;
+      filterBadgeEl.textContent = formatNumber(activeFilterCount, 0);
+      filterBadgeEl.hidden = activeFilterCount === 0;
+    }
+    if (clearFiltersBtnEl) {
+      clearFiltersBtnEl.hidden = activeFilterCount === 0;
     }
 
-    if (tableViewBtn && cardsViewBtn) {
+    const hasActiveSearchOrFilter = activeFilterCount > 0 || Boolean(state.search);
+    if (filterToggleBtnEl) {
+      filterToggleBtnEl.classList.toggle("is-active", state.toolbarOpen);
+      filterToggleBtnEl.setAttribute("aria-expanded", String(state.toolbarOpen));
+      const tip = activeFilterCount > 0
+        ? `بحث وتصفية (${formatNumber(activeFilterCount, 0)} نشطة)`
+        : state.search
+          ? "بحث وتصفية (بحث نشط)"
+          : "بحث وتصفية";
+      setTooltip(filterToggleBtnEl, tip, "/");
+    }
+    if (filterToggleDotEl) {
+      filterToggleDotEl.hidden = !hasActiveSearchOrFilter;
+    }
+
+    if (viewToggleBtnEl) {
       const isTable = state.viewMode === "table";
-      tableViewBtn.classList.toggle("is-active", isTable);
-      tableViewBtn.setAttribute("aria-pressed", String(isTable));
-      cardsViewBtn.classList.toggle("is-active", !isTable);
-      cardsViewBtn.setAttribute("aria-pressed", String(!isTable));
+      clearChildren(viewToggleBtnEl);
+      viewToggleBtnEl.appendChild(createIcon(isTable ? "cards" : "table", { size: 16 }));
+      const label = isTable ? "التبديل إلى عرض الكروت" : "التبديل إلى عرض الجدول";
+      viewToggleBtnEl.setAttribute("aria-label", label);
+      viewToggleBtnEl.setAttribute("aria-pressed", String(!isTable));
+      setTooltip(viewToggleBtnEl, label, "V");
     }
 
     if (cardsSelectAllWrap) {
@@ -2158,32 +2621,28 @@ export function createDataTable(config) {
 
     const chips = [];
 
-    if (state.search) {
-      chips.push(
-        el("span", { className: "filter-chip" }, [
-          el("span", { text: `بحث: "${state.search}"` }),
-          el("button", {
-            type: "button",
-            className: "filter-chip-remove",
-            "aria-label": "إزالة نص البحث",
-            onClick: () => {
-              state.search = "";
-              state.page = 1;
-              if (searchInputEl) searchInputEl.value = "";
-              syncToolbarControls();
-              renderDataViews();
-            },
-          }, [createIcon("close", { size: 12 })]),
-        ])
-      );
-    }
-
     for (const [colKey, spec] of Object.entries(state.filters)) {
       const col = columns.find((c) => c.key === colKey);
       if (!col || !isFilterSpecActive(col, spec)) continue;
+      // Avoid duplicating quick-filter pills already highlighted in the toolbar above
+      const op = spec.operator || getDefaultOperator(col.type);
+      if (quickSelectMap.has(colKey) && op === "in") continue;
+
+      const editBtn = el("button", {
+        type: "button",
+        className: "filter-chip-edit",
+        "aria-label": `تعديل فلتر ${col.label}`,
+        text: formatFilterChipLabel(col, spec),
+        onClick: (e) => {
+          e.stopPropagation();
+          openColumnFilterPopover(e.currentTarget, colKey);
+        },
+      });
+      setTooltip(editBtn, `اضغط لتعديل فلتر ${col.label}`);
+
       chips.push(
         el("span", { className: "filter-chip" }, [
-          el("span", { text: formatFilterChipLabel(col, spec) }),
+          editBtn,
           el("button", {
             type: "button",
             className: "filter-chip-remove",
@@ -2202,16 +2661,62 @@ export function createDataTable(config) {
     activeFiltersSlot.hidden = false;
     activeFiltersSlot.appendChild(
       el("div", { className: "active-filters-bar" }, [
-        el("span", { className: "active-filters-label", text: "الفلاتر النشطة:" }),
+        el("span", { className: "active-filters-label", text: "فلاتر نشطة:" }),
         el("div", { className: "active-filters-list" }, chips),
-        el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-sm active-filters-clear",
-          text: "مسح الكل",
-          onClick: clearAllFilters,
-        }),
       ])
     );
+  }
+
+  function getSelectedRowsOrdered(processedItems) {
+    if (state.selectedIds.size === 0) return [];
+    const ordered = [];
+    const seen = new Set();
+    for (const row of processedItems || []) {
+      const rId = getRowId(row);
+      if (state.selectedIds.has(rId)) {
+        ordered.push(row);
+        seen.add(rId);
+      }
+    }
+    for (const row of state.rows) {
+      const rId = getRowId(row);
+      if (state.selectedIds.has(rId) && !seen.has(rId)) {
+        ordered.push(row);
+      }
+    }
+    return ordered;
+  }
+
+  function openPrintModal() {
+    if (print === false) return;
+    closeActiveActionMenu();
+    closeQuickFilterPopovers();
+    closeFilterPopover();
+    closeColumnsPopover();
+
+    const { processed, pageInfo } = getPagedData();
+    const selectedOrdered = getSelectedRowsOrdered(processed.items);
+    const printableCols = Array.isArray(print?.columns) && print.columns.length > 0
+      ? print.columns
+      : columns.filter((c) => c.printable !== false && !c.hideInTable);
+    const visibleKeys = visibleTableColumns().map((c) => c.key);
+
+    openPrintPreviewModal({
+      title: print?.title || title || "تقرير البيانات",
+      subtitle: print?.subtitle || "",
+      systemName: print?.systemName || "نظام إدارة التصنيع الذكي (MES)",
+      columns: printableCols,
+      allColumns: columns,
+      visibleColumnKeys: visibleKeys,
+      selectedRows: selectedOrdered,
+      filteredRows: processed.items,
+      pageRows: pageInfo.pageItems,
+      filters: state.filters,
+      search: state.search,
+      sort: state.sort,
+      defaultOrientation: print?.orientation || null,
+      defaultShowSignatures: typeof print?.showSignatures === "boolean" ? print.showSignatures : null,
+    });
   }
 
   function renderBulkBar(processed, pageInfo) {
@@ -2223,6 +2728,7 @@ export function createDataTable(config) {
       return;
     }
 
+    const selectedRows = getSelectedRows();
     const selectedCount = state.selectedIds.size;
     const allPageSelected = pageInfo.pageItems.length > 0 && pageInfo.pageItems.every((r) => state.selectedIds.has(getRowId(r)));
     const canSelectAllFiltered = allPageSelected && processed.items.length > pageInfo.pageItems.length && selectedCount < processed.items.length;
@@ -2248,6 +2754,20 @@ export function createDataTable(config) {
           }),
         ]),
         el("div", { className: "bulk-action-buttons" }, [
+          print !== false
+            ? (() => {
+                const btn = el("button", {
+                  type: "button",
+                  className: "btn btn-secondary btn-sm",
+                  onClick: openPrintModal,
+                }, [
+                  createIcon("printer", { size: 14 }),
+                  el("span", { text: "طباعة المحدد" }),
+                ]);
+                setTooltip(btn, "معاينة وطباعة الصفوف المحددة فقط", "P");
+                return btn;
+              })()
+            : null,
           bulkEdit
             ? (() => {
                 const editGuard = typeof bulkEdit.canEdit === "function" ? bulkEdit.canEdit(selectedRows) : null;
@@ -2542,10 +3062,11 @@ export function createDataTable(config) {
       const rowId = getRowId(row);
       const isSelected = selectionEnabled && state.selectedIds.has(rowId);
       const isKbdFocused = state.focusedRowId !== null && state.focusedRowId === rowId;
+      const isInspecting = state.inspectingRowId !== null && state.inspectingRowId === rowId;
       const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
       const extraRowClass = typeof getRowClassName === "function" ? String(getRowClassName(row) || "") : "";
       const tr = el("tr", {
-        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""} ${extraRowClass}`.trim(),
+        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""} ${isInspecting ? "data-row-inspecting" : ""} ${extraRowClass}`.trim(),
         dataset: { rowId: String(rowId) },
       });
 
@@ -2820,6 +3341,9 @@ export function createDataTable(config) {
     if (state.focusedRowId !== null && state.focusedRowId === rowId) {
       cardEl.classList.add("is-kbd-focused");
     }
+    if (state.inspectingRowId !== null && state.inspectingRowId === rowId) {
+      cardEl.classList.add("data-row-inspecting");
+    }
     cardEl.dataset.rowId = String(rowId);
     bindClickableSurface(cardEl, row);
     return cardEl;
@@ -2837,6 +3361,7 @@ export function createDataTable(config) {
     if (!bodySlot) return;
 
     const { processed, pageInfo } = getPagedData();
+    syncActiveDetailRowNav(processed.items);
 
     if (countSubtitleEl) {
       countSubtitleEl.textContent = `يعرض ${formatNumber(processed.filteredCount, 0)} من أصل ${formatNumber(processed.totalCount, 0)} ${itemLabel}`;
@@ -2966,13 +3491,11 @@ export function createDataTable(config) {
       items,
       ariaLabel: "أدوات استيراد وتصدير Excel",
       title: "استيراد وتصدير ملفات Excel",
-      buttonClass: "btn btn-secondary btn-compact-tool excel-menu-btn",
+      buttonClass: "header-util-btn excel-menu-btn",
     });
 
     clearChildren(triggerBtn);
-    triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 15 }));
-    triggerBtn.appendChild(el("span", { text: "Excel" }));
-    triggerBtn.appendChild(createIcon("chevronDown", { size: 13 }));
+    triggerBtn.appendChild(createIcon("fileSpreadsheet", { size: 16 }));
     setTooltip(triggerBtn, "أدوات Excel (تصدير E / استيراد I)", "E");
     return triggerBtn;
   }
@@ -2982,40 +3505,45 @@ export function createDataTable(config) {
 
     countSubtitleEl = el("p", { className: "panel-subtitle", text: "" });
 
-    tableViewBtn = el("button", {
+    filterToggleDotEl = el("span", { className: "header-util-dot", hidden: true, "aria-hidden": "true" });
+    filterToggleBtnEl = el("button", {
       type: "button",
-      className: "view-switch-btn",
-      "aria-label": "عرض كجدول",
-      onClick: () => setViewMode("table"),
+      className: "header-util-btn header-util-btn--filter",
+      "aria-label": "إظهار أو إخفاء شريط البحث والتصفية",
+      "aria-expanded": String(state.toolbarOpen),
+      onClick: () => setToolbarOpen(!state.toolbarOpen, { focusSearch: !state.toolbarOpen }),
     }, [
-      createIcon("table", { size: 15 }),
-      el("span", { text: "جدول" }),
+      createIcon("search", { size: 16 }),
+      filterToggleDotEl,
     ]);
-    setTooltip(tableViewBtn, "عرض كجدول", "V");
+    setTooltip(filterToggleBtnEl, "بحث وتصفية", "/");
 
-    cardsViewBtn = el("button", {
+    viewToggleBtnEl = el("button", {
       type: "button",
-      className: "view-switch-btn",
-      "aria-label": "عرض ككروت",
-      onClick: () => setViewMode("cards"),
-    }, [
-      createIcon("cards", { size: 15 }),
-      el("span", { text: "كروت" }),
-    ]);
-    setTooltip(cardsViewBtn, "عرض ككروت", "V");
-
-    const viewSwitcher = el("div", {
-      className: "view-switcher",
-      role: "group",
-      "aria-label": "تبديل طريقة العرض",
-    }, [tableViewBtn, cardsViewBtn]);
+      className: "header-util-btn",
+      "aria-label": "التبديل إلى عرض الكروت",
+      onClick: () => setViewMode(state.viewMode === "table" ? "cards" : "table"),
+    }, [createIcon(state.viewMode === "table" ? "cards" : "table", { size: 16 })]);
+    setTooltip(viewToggleBtnEl, "التبديل إلى عرض الكروت", "V");
 
     const excelMenuBtn = buildExcelMenuTrigger();
+
+    const printBtnEl = print !== false
+      ? el("button", {
+          type: "button",
+          className: "header-util-btn",
+          "aria-label": "طباعة البيانات",
+          onClick: () => openPrintModal(),
+        }, [createIcon("printer", { size: 16 })])
+      : null;
+    if (printBtnEl) {
+      setTooltip(printBtnEl, "معاينة وطباعة التقرير", "P");
+    }
 
     refreshBtnEl = typeof onRefresh === "function"
       ? el("button", {
           type: "button",
-          className: "btn btn-secondary btn-icon btn-compact-icon",
+          className: "header-util-btn",
           "aria-label": "تحديث البيانات",
           onClick: async (e) => {
             const btn = e.currentTarget;
@@ -3027,10 +3555,44 @@ export function createDataTable(config) {
               btn.classList.remove("btn-refreshing");
             }
           },
-        }, [createIcon("refresh", { size: 15 })])
+        }, [createIcon("refresh", { size: 16 })])
       : null;
     if (refreshBtnEl) {
       setTooltip(refreshBtnEl, "تحديث البيانات", "R");
+    }
+
+    const utilsGroup = el("div", {
+      className: "header-utils-group",
+      role: "group",
+      "aria-label": "أدوات البحث والعرض والبيانات",
+      onPointerup: (e) => {
+        if (e.pointerType !== "touch") return;
+        const btn = e.target?.closest?.("button");
+        if (btn) {
+          // Avoid sticky focus ring after touch tap on mobile browsers
+          requestAnimationFrame(() => btn.blur());
+        }
+      },
+    }, [
+      filterToggleBtnEl,
+      viewToggleBtnEl,
+      refreshBtnEl,
+      excelMenuBtn,
+      printBtnEl,
+    ]);
+
+    quickEntryGridBtnEl = quickEntryEnabled
+      ? el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-compact-tool",
+          onClick: () => openBatchQuickEntryGrid(),
+        }, [
+          createIcon("table", { size: 15 }),
+          el("span", { text: "إدخال متعدد" }),
+        ])
+      : null;
+    if (quickEntryGridBtnEl) {
+      setTooltip(quickEntryGridBtnEl, "فتح جدول الإدخال الجماعي ولصق مئات السطور من Excel", "Shift+Q");
     }
 
     quickEntryBtnEl = quickEntryEnabled
@@ -3045,7 +3607,7 @@ export function createDataTable(config) {
         ])
       : null;
     if (quickEntryBtnEl) {
-      setTooltip(quickEntryBtnEl, "إدخال سريع متواصل أو لصق مئات السطور من Excel", "Q");
+      setTooltip(quickEntryBtnEl, "تشغيل شريط الإدخال السريع المتواصل", "Q");
     }
 
     const primaryBtn = primaryAction
@@ -3095,38 +3657,48 @@ export function createDataTable(config) {
 
     const quickFilterNodes = quickFilterColumns.map((col) => {
       const options = Array.isArray(col.filterOptions) ? col.filterOptions : [];
-      const selectEl = el("select", {
-        className: "select select-compact",
-        "aria-label": `تصفية حسب ${col.label}`,
-      }, [
-        el("option", { value: "__all__", text: col.quickFilterAllLabel || `كل ${col.label}` }),
-        ...options.map((opt) =>
-          el("option", {
-            value: String(opt.value),
-            text: opt.label,
-          })
-        ),
-      ]);
-
-      selectEl.__optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
-      selectEl.addEventListener("change", () => {
-        if (selectEl.value === "__all__") {
-          setColumnFilter(col.key, null);
-        } else {
-          // Read fresh options: the page may have replaced the array since
-          // this handler was bound, and the captured list would be stale.
+      const placeholder = col.quickFilterAllLabel || `كل ${col.label}`;
+      const multi = createMultiSelect({
+        options,
+        values: [],
+        placeholder,
+        searchPlaceholder: `ابحث في ${col.label}...`,
+        selectAllLabel: "تحديد الكل",
+        clearLabel: "إلغاء الكل",
+        showSearch: "auto",
+        className: "toolbar-quick-filter",
+        ariaLabel: `تصفية حسب ${col.label}`,
+        onOpen: () => {
+          closeActiveActionMenu();
+          closeFilterPopover();
+          closeColumnsPopover();
+          for (const [otherKey, otherEntry] of quickSelectMap.entries()) {
+            if (otherKey !== col.key) otherEntry.control?.close?.();
+          }
+        },
+        onChange: (rawValues) => {
+          if (!Array.isArray(rawValues) || rawValues.length === 0) {
+            setColumnFilter(col.key, null);
+            return;
+          }
+          // Read fresh options so dynamic option updates preserve typed values (e.g. booleans)
           const freshOptions = columns.find((c) => c.key === col.key)?.filterOptions;
-          const matchedOpt = (Array.isArray(freshOptions) ? freshOptions : options)
-            .find((o) => String(o.value) === selectEl.value);
+          const optList = Array.isArray(freshOptions) ? freshOptions : options;
+          const typedValues = rawValues.map((val) => {
+            const matched = optList.find((o) => String(o.value) === String(val));
+            return matched ? matched.value : val;
+          });
           setColumnFilter(col.key, {
             operator: "in",
-            values: [matchedOpt ? matchedOpt.value : selectEl.value],
+            values: typedValues,
           });
-        }
+        },
       });
 
-      quickSelectMap.set(col.key, selectEl);
-      return selectEl;
+      const optsSig = options.map((opt) => `${String(opt.value)}::${opt.label}`).join("\n");
+      quickSelectMap.set(col.key, { control: multi, optsSig });
+      setTooltip(multi.element, `تصفية حسب ${col.label}`);
+      return multi.element;
     });
 
     let sortControlWrap = null;
@@ -3206,13 +3778,25 @@ export function createDataTable(config) {
     filterBtnEl = el("button", {
       type: "button",
       className: "btn btn-secondary toolbar-filter-btn",
+      hidden: filterableColumns.length === 0,
       onClick: (e) => openColumnFilterPopover(e.currentTarget, null),
     }, [
       createIcon("slidersHorizontal", { size: 15 }),
       el("span", { text: "تصفية" }),
       filterBadgeEl,
     ]);
-    setTooltip(filterBtnEl, "تصفية متقدمة لكل الأعمدة", "F");
+    setTooltip(filterBtnEl, "تصفية لكل الأعمدة", "F");
+
+    clearFiltersBtnEl = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm toolbar-clear-filters-btn",
+      hidden: true,
+      onClick: clearColumnFilters,
+    }, [
+      createIcon("close", { size: 13 }),
+      el("span", { text: "إلغاء التصفية" }),
+    ]);
+    setTooltip(clearFiltersBtnEl, "إلغاء تصفية الأعمدة");
 
     columnsBtnEl = el("button", {
       type: "button",
@@ -3229,19 +3813,23 @@ export function createDataTable(config) {
     ]);
     setTooltip(columnsBtnEl, "إظهار أو إخفاء الأعمدة");
 
-    const toolbar = el("div", { className: "toolbar" }, [
+    toolbarEl = el("div", {
+      className: `toolbar toolbar--${state.viewMode}`,
+      hidden: !state.toolbarOpen,
+    }, [
       el("div", { className: "search-field-wrap" }, [
         el("span", { className: "search-field-icon" }, [createIcon("search", { size: 16 })]),
         searchInputEl,
         searchClearBtn,
       ]),
       el("div", { className: "toolbar-controls" }, [
+        clearFiltersBtnEl,
         cardsSelectAllWrap,
         cardsColsSelect,
         ...quickFilterNodes,
-        sortControlWrap,
-        filterableColumns.length > 0 ? filterBtnEl : null,
+        filterBtnEl,
         columnsBtnEl,
+        sortControlWrap,
         ...toolbarActions,
       ]),
     ]);
@@ -3262,16 +3850,18 @@ export function createDataTable(config) {
           ]),
         ]),
         el("div", { className: "panel-header-actions" }, [
-          viewSwitcher,
+          utilsGroup,
+          (quickEntryGridBtnEl || quickEntryBtnEl || primaryBtn)
+            ? el("span", { className: "header-actions-divider", "aria-hidden": "true" })
+            : null,
           el("div", { className: "header-tools-group" }, [
-            refreshBtnEl,
-            excelMenuBtn,
+            quickEntryGridBtnEl,
             quickEntryBtnEl,
             primaryBtn,
           ]),
         ]),
       ]),
-      toolbar,
+      toolbarEl,
       activeFiltersSlot,
       bulkBarSlot,
       quickEntrySlot,
@@ -3327,8 +3917,7 @@ export function createDataTable(config) {
         return document.activeElement !== searchInputEl && !e.target?.closest?.("input, textarea, select");
       },
       handler: () => {
-        searchInputEl?.focus({ preventScroll: true });
-        searchInputEl?.select?.();
+        setToolbarOpen(true, { focusSearch: true });
       },
     });
 
@@ -3380,9 +3969,12 @@ export function createDataTable(config) {
       reg("filter", {
         keys: "F",
         altKeys: ["Alt+F"],
-        label: "فتح نافذة التصفية المتقدمة",
+        label: "فتح نافذة التصفية",
         category: "الجدول والبيانات",
-        handler: () => openColumnFilterPopover(filterBtnEl, null),
+        handler: () => {
+        setToolbarOpen(true);
+        openColumnFilterPopover(filterBtnEl, null);
+      },
       });
     }
 
@@ -3393,6 +3985,16 @@ export function createDataTable(config) {
         label: "فتح قائمة الترتيب",
         category: "الجدول والبيانات",
         handler: () => openSortMenu(),
+      });
+    }
+
+    if (print !== false) {
+      reg("print", {
+        keys: "P",
+        altKeys: ["Alt+P"],
+        label: "معاينة وطباعة البيانات",
+        category: "الطباعة والتصدير",
+        handler: () => openPrintModal(),
       });
     }
 
@@ -3546,16 +4148,22 @@ export function createDataTable(config) {
       if (rootEl) renderDataViews();
     },
     setViewMode,
+    setSearch,
     setColumnFilter,
     clearAllFilters,
     clearSelection,
     openRowDetailsModal,
+    openPrintModal,
     toggleQuickEntryBar,
     openBatchQuickEntryGrid,
     destroy() {
       while (shortcutCleanups.length > 0) {
         shortcutCleanups.pop()?.();
       }
+      for (const entry of quickSelectMap.values()) {
+        entry.control?.destroy?.();
+      }
+      quickSelectMap.clear();
       clearQuickEntryInlineCleanup();
       closeFilterPopover();
       closeColumnsPopover();

@@ -689,14 +689,6 @@ export function createReorderLevelsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ حد الطلب والبدء فوراً في إضافة حد آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el(
       "form",
       {
@@ -863,8 +855,10 @@ export function createReorderLevelsPage(container) {
         : isDuplicate
           ? `نسخ حد الطلب: ${getItemName(duplicateFrom)}`
           : "إضافة حد طلب جديد",
+      variant: "form",
+      eyebrow: isEdit ? "حدود الطلب للمخازن • تعديل" : "حدود الطلب للمخازن",
       body: [form],
-      footer: [cancelBtn, saveAndAnotherBtn, saveBtn],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     warehouseSelect.focus({ preventScroll: true });
@@ -985,6 +979,23 @@ export function createReorderLevelsPage(container) {
       return "";
     },
     detailTitle: (rec) => `${getItemName(rec)} — ${getWarehouseName(rec)}`,
+    detailMeta: (rec) => `${getWarehouseName(rec)} • ${rec.warehouse_type || "—"}`,
+    detailBadges: (rec) => [renderAlertBadge(rec, { detailed: true })],
+    detailAccentTone: (rec) => {
+      const st = computeStockAlertStatus(rec);
+      return st.level === "critical" ? "danger" : st.level === "warning" ? "warning" : "success";
+    },
+    detailHero: (rec) => {
+      const st = computeStockAlertStatus(rec);
+      return {
+        label: "الرصيد الحالي",
+        value: `${formatNumber(rec.current_stock ?? 0, 2)} ${getUnitName(rec)}`,
+        sub: `حد الطلب: ${formatNumber(rec.reorder_point ?? 0, 2)} • حد الأمان: ${formatNumber(rec.safety_stock ?? 0, 2)}`,
+        asideLabel: "حالة التغطية",
+        asideValue: st.label || "—",
+        tone: st.level === "critical" ? "danger" : st.level === "warning" ? "warning" : "default",
+      };
+    },
     detailFields: (rec) => {
       const status = computeStockAlertStatus(rec);
       return [
@@ -1329,7 +1340,7 @@ export function createReorderLevelsPage(container) {
     onRetry: () => loadData(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const alertSlot = el("div");
   const tableSlot = el("div");
   let slotsMounted = false;

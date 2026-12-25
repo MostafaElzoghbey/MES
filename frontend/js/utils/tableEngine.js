@@ -1,4 +1,4 @@
-import { formatDateDmy, normalizeText, parseDateToIso, toWesternDigits } from "./format.js";
+import { formatDateDmy, normalizeSearchText, normalizeText, parseDateToIso, toWesternDigits } from "./format.js";
 
 /**
  * محرك موحّد وقابل لإعادة الاستخدام للبحث والترتيب والتصفية (Sorting & Filtering)
@@ -55,6 +55,9 @@ export function getColumnRawValue(row, col) {
   if (typeof col.accessor === "function") {
     return col.accessor(row);
   }
+  if (typeof col.getValue === "function") {
+    return col.getValue(row);
+  }
   return row?.[col.key];
 }
 
@@ -81,6 +84,76 @@ function isEmptyValue(val) {
 function toNormalizedString(val) {
   if (val === null || val === undefined) return "";
   return normalizeText(toWesternDigits(String(val))).toLowerCase();
+}
+
+function toSearchString(val) {
+  if (val === null || val === undefined) return "";
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => toSearchString(item))
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (typeof val === "object") return "";
+  return normalizeSearchText(val);
+}
+
+function getColumnSearchCandidates(row, col) {
+  if (typeof col.searchValue === "function") {
+    const sv = toSearchString(col.searchValue(row));
+    return sv ? [sv] : [];
+  }
+
+  const rawValues = [];
+  const displayVal = getColumnRawValue(row, col);
+  if (!isEmptyValue(displayVal)) {
+    rawValues.push(displayVal);
+  }
+
+  const hasDisplayFn = typeof col.accessor === "function" || typeof col.getValue === "function";
+  const filterVal = typeof col.filterValue === "function" ? col.filterValue(row) : undefined;
+  const colType = col.type || "text";
+
+  if (colType === "date") {
+    for (const v of [displayVal, filterVal]) {
+      if (isEmptyValue(v)) continue;
+      const dmy = formatDateDmy(v);
+      const iso = parseDateToIso(v);
+      if (dmy) rawValues.push(dmy);
+      if (iso) rawValues.push(iso);
+    }
+  }
+
+  if (Array.isArray(col.filterOptions) && col.filterOptions.length > 0) {
+    for (const v of [displayVal, filterVal]) {
+      if (isEmptyValue(v)) continue;
+      const opt = col.filterOptions.find((o) => String(o.value) === String(v));
+      if (opt?.label) rawValues.push(opt.label);
+    }
+  }
+
+  // Only include filterValue as searchable text when there is no display accessor/getValue
+  // and the column is not an ID-backed enum/boolean (avoids matching random PocketBase IDs).
+  if (
+    !hasDisplayFn &&
+    typeof col.filterValue === "function" &&
+    !isEmptyValue(filterVal) &&
+    colType !== "enum" &&
+    colType !== "boolean"
+  ) {
+    rawValues.push(filterVal);
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const val of rawValues) {
+    const s = toSearchString(val);
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
 }
 
 function parseNumeric(val) {
@@ -213,9 +286,9 @@ export function matchesColumnFilter(row, col, spec) {
     }
   }
 
-  // Text comparison (default)
-  const hay = toNormalizedString(raw);
-  const needle = toNormalizedString(spec.value);
+  // Text comparison (default) — Arabic-normalized for consistent matching
+  const hay = normalizeSearchText(raw);
+  const needle = normalizeSearchText(spec.value);
   if (!needle) return true;
 
   switch (op) {
@@ -234,24 +307,29 @@ export function matchesColumnFilter(row, col, spec) {
 
 /**
  * يطابق صفاً واحداً مع البحث العام السريع عبر كل الأعمدة القابلة للبحث.
+ * يدعم:
+ * - تطبيع النصوص العربية والأرقام الهندية/العربية
+ * - searchValue / accessor / getValue / تسميات filterOptions (enum & boolean)
+ * - البحث بالتاريخ بصيغتي DD/MM/YYYY و YYYY-MM-DD
+ * - البحث بعدة كلمات عبر أكثر من عمود معاً دون مطابقة مُعرّفات قاعدة البيانات العشوائية
  */
 export function matchesGlobalSearch(row, columns, query) {
-  const needle = toNormalizedString(query);
+  const needle = normalizeSearchText(query);
   if (!needle) return true;
 
+  const allCandidates = [];
   for (const col of columns) {
     if (col.searchable === false) continue;
-    const raw = getColumnFilterValue(row, col);
-    if (isEmptyValue(raw)) continue;
-
-    if (col.type === "boolean" && Array.isArray(col.filterOptions)) {
-      const opt = col.filterOptions.find((o) => String(o.value) === String(raw));
-      if (opt && toNormalizedString(opt.label).includes(needle)) return true;
+    const candidates = getColumnSearchCandidates(row, col);
+    for (const c of candidates) {
+      if (c.includes(needle)) return true;
+      allCandidates.push(c);
     }
+  }
 
-    if (toNormalizedString(raw).includes(needle)) {
-      return true;
-    }
+  const tokens = needle.split(" ").filter(Boolean);
+  if (tokens.length > 1 && allCandidates.length > 0) {
+    return tokens.every((tok) => allCandidates.some((c) => c.includes(tok)));
   }
 
   return false;

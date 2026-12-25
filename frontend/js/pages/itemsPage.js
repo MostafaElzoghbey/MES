@@ -330,14 +330,6 @@ export function createItemsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذا الصنف والبدء فوراً في إضافة صنف آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -458,12 +450,10 @@ export function createItemsPage(container) {
         : isDuplicate
           ? `نسخ صنف: ${duplicateFrom.name}`
           : "إضافة صنف جديد",
+      variant: "form",
+      eyebrow: "الأصناف والخامات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -549,7 +539,11 @@ export function createItemsPage(container) {
     defaultSort: null,
     columns: itemColumns,
     isRowInactive: (item) => !item.is_active,
-    detailTitle: (item) => `بيانات الصنف: ${item.name}`,
+    detailTitle: (item) => item.name,
+    detailMeta: (item) => {
+      const setName = getItemSetName(item);
+      return `الأصناف والخامات • ${setName && setName !== "—" ? setName : "عام"}`;
+    },
     detailFields: (item) => [
       { label: "اسم الصنف", value: el("strong", { text: item.name }) },
       { label: "فئة الصنف", value: getItemSetName(item) },
@@ -782,7 +776,7 @@ export function createItemsPage(container) {
     onRetry: () => loadItems(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

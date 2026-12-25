@@ -703,6 +703,8 @@ export function createDailyTransactionsPage(container) {
         if (!isEdit && txModeSelect.getValue() === "__auto__" && iso) {
           transactionNumberInput.value = generateNextTransactionNumber(state.records, iso);
           syncInvoiceLinkBar();
+          // تغيير الرقم برمجيًا لا يطلق حدث input؛ حدّث الإيصال كما يفعل الإدخال اليدوي.
+          recalculateTotalsUI();
         }
       },
     });
@@ -760,6 +762,7 @@ export function createDailyTransactionsPage(container) {
           transactionNumberInput.value = val;
         }
         syncInvoiceLinkBar();
+        recalculateTotalsUI();
       },
     });
 
@@ -856,6 +859,9 @@ export function createDailyTransactionsPage(container) {
       searchPlaceholder: "ابحث عن الحساب أو الفئة...",
       required: true,
       ariaLabel: "من حساب (المصدر)",
+      onChange: () => {
+        if (typeof updateLiveSummaryUI === "function") recalculateTotalsUI();
+      },
     });
 
     const toAccountCombo = createSearchableSelect({
@@ -863,7 +869,10 @@ export function createDailyTransactionsPage(container) {
       searchPlaceholder: "ابحث عن الحساب أو الفئة...",
       required: true,
       ariaLabel: "إلى حساب (الوجهة)",
-      onChange: () => maybeApplyTransferReorderSuggestion(),
+      onChange: () => {
+        maybeApplyTransferReorderSuggestion();
+        if (typeof updateLiveSummaryUI === "function") recalculateTotalsUI();
+      },
     });
 
     function toAccountComboOptions(list) {
@@ -969,7 +978,8 @@ export function createDailyTransactionsPage(container) {
       "button",
       {
         type: "button",
-        className: "btn btn-ghost btn-sm tx-swap-btn",
+        className: "form-flow-swap-btn modal-skip-enter",
+        tabIndex: -1,
         onClick: () => {
           const fromVal = fromAccountCombo.getValue();
           const toVal = toAccountCombo.getValue();
@@ -981,9 +991,10 @@ export function createDailyTransactionsPage(container) {
           }
           fromAccountCombo.setValue(toVal);
           toAccountCombo.setValue(fromVal);
+          recalculateTotalsUI();
         },
       },
-      [createIcon("swap", { size: 13 }), el("span", { text: "عكس الحسابين" })]
+      [createIcon("swap", { size: 14 }), el("span", { text: "عكس الحسابين" })]
     );
     setTooltip(swapAccountsBtn, "تبديل حساب المصدر مع حساب الوجهة");
 
@@ -1006,6 +1017,9 @@ export function createDailyTransactionsPage(container) {
         priceTouchedManually = false;
         populateUnitOptions(nextItemVal, "", { initialInit: false });
         maybeApplyTransferReorderSuggestion();
+        // الاقتراح قد غيّر حساب المصدر بعد تحديث populateUnitOptions؛
+        // حدّث الإيصال ليعكس المصدر المختار قبل الحفظ.
+        recalculateTotalsUI();
       },
     });
 
@@ -1110,6 +1124,176 @@ export function createDailyTransactionsPage(container) {
       return Number.isFinite(snapshotPrice) && snapshotPrice > 0 ? snapshotPrice : null;
     }
 
+    function renderSelectPills(selectEl, containerEl, { getLabel = null } = {}) {
+      if (!selectEl || !containerEl) return;
+      const options = [...selectEl.options].filter((o) => o.value !== "");
+      containerEl.replaceChildren(
+        ...options.map((opt) => {
+          const isActive = opt.value === selectEl.value;
+          const btn = el("button", {
+            type: "button",
+            // Roving tabindex: الزر النشط فقط في مسار Tab، وبقية الأزرار
+            // تُبلغ بالأسهم. بدونه تضيع لوحة المفاتيح تمامًا إذ تُخفى القائمة الأصلية.
+            tabIndex: isActive ? 0 : -1,
+            "aria-pressed": String(isActive),
+            className: `wb-seg-btn modal-skip-enter${isActive ? " is-active" : ""}`,
+            disabled: Boolean(selectEl.disabled || opt.disabled),
+            dataset: { pillValue: opt.value },
+            text: typeof getLabel === "function" ? getLabel(opt) : opt.text,
+            onClick: (e) => {
+              if (selectEl.disabled || opt.disabled) return;
+              const restoreFocusToPill = document.activeElement === btn || e?.detail === 0;
+              if (selectEl.value !== opt.value) {
+                selectEl.value = opt.value;
+                selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+              }
+              syncAllSegPills();
+              // إعادة البناء تستبدل الزر المركّز؛ أعده لنظيره الجديد.
+              if (restoreFocusToPill) {
+                const replacement = [...containerEl.querySelectorAll(".wb-seg-btn")].find(
+                  (node) => node.dataset.pillValue === opt.value && !node.disabled
+                );
+                replacement?.focus({ preventScroll: true });
+              }
+            },
+            onKeyDown: (e) => {
+              const pills = [...containerEl.querySelectorAll(".wb-seg-btn:not(:disabled)")];
+              const idx = pills.indexOf(btn);
+              if (idx === -1 || pills.length === 0) return;
+              let targetIndex = null;
+              if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                // في واجهة RTL السهم الأيسر يتقدّم بصريًا.
+                targetIndex = (idx + 1) % pills.length;
+              } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                targetIndex = (idx - 1 + pills.length) % pills.length;
+              } else if (e.key === "Home") {
+                targetIndex = 0;
+              } else if (e.key === "End") {
+                targetIndex = pills.length - 1;
+              }
+              if (targetIndex === null) return;
+              e.preventDefault();
+              pills.forEach((node) => {
+                node.tabIndex = -1;
+              });
+              pills[targetIndex].tabIndex = 0;
+              pills[targetIndex].focus({ preventScroll: true });
+            },
+          });
+          return btn;
+        })
+      );
+    }
+
+    const typeSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "نوع العملية" });
+    const priceSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "قائمة الأسعار" });
+    const statusSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "حالة الاعتماد" });
+
+    function syncAllSegPills() {
+      renderSelectPills(transactionTypeSelect, typeSegGroup);
+      renderSelectPills(priceListSelect, priceSegGroup, {
+        getLabel: (opt) => opt.value || opt.text,
+      });
+      renderSelectPills(statusSelect, statusSegGroup, {
+        getLabel: (opt) => opt.value || opt.text,
+      });
+    }
+
+    // Live Summary Widget (adapts across all 4 styles via modals.css)
+    const liveFactorVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "—" });
+    const liveTotalQtyVal = el("strong", { className: "tx-live-metric__value", text: "0" });
+    const liveTotalPriceVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0.00 ج.م" });
+    const liveStatusBadge = el("span", { className: "tx-status-pill tx-status-pill--approved", text: statusSelect.value || "معتمد" });
+
+    const receiptTxNoVal = el("strong", { className: "ltr-num", text: initialTxNumber });
+    const receiptTypeVal = el("strong", { text: transactionTypeSelect.value || "—" });
+    const receiptItemVal = el("strong", { text: "لم يُختر بعد" });
+    const receiptFromVal = el("strong", { text: "—" });
+    const receiptToVal = el("strong", { text: "—" });
+    const receiptMathVal = el("strong", { className: "ltr-num", text: "—" });
+    const liveDiffBar = el("div", { className: "tx-live-diff", hidden: true });
+
+    const liveSummaryEl = el("div", { className: "tx-live-summary" }, [
+      el("div", { className: "tx-live-summary__head" }, [
+        el("span", { text: isEdit ? "مقارنة ومعاينة المسودة" : "معاينة السند الحية" }),
+        liveStatusBadge,
+      ]),
+      el("div", { className: "tx-live-summary__metrics" }, [
+        el("div", { className: "tx-live-metric" }, [
+          el("span", { className: "tx-live-metric__label", text: "معامل التحويل" }),
+          liveFactorVal,
+        ]),
+        el("div", { className: "tx-live-metric" }, [
+          el("span", { className: "tx-live-metric__label", text: "إجمالي الكمية" }),
+          liveTotalQtyVal,
+        ]),
+        el("div", { className: "tx-live-metric tx-live-metric--total" }, [
+          el("span", { className: "tx-live-metric__label", text: "إجمالي السعر" }),
+          liveTotalPriceVal,
+        ]),
+      ]),
+      el("div", { className: "tx-live-summary__receipt-rows" }, [
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "رقم العملية" }), receiptTxNoVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "نوع العملية" }), receiptTypeVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الصنف" }), receiptItemVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "من حساب" }), receiptFromVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "إلى حساب" }), receiptToVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الحساب" }), receiptMathVal]),
+      ]),
+      liveDiffBar,
+    ]);
+
+    function updateLiveSummaryUI(factor, qty, unitPrice, totalQuantity, totalPrice) {
+      const baseUnitName = getBaseUnitNameForItem(itemCombo.getValue());
+      liveFactorVal.textContent = Number.isFinite(factor) && factor > 0 ? `×${formatNumber(factor, 4)}` : "— (تلقائي)";
+      liveTotalQtyVal.textContent =
+        Number.isFinite(totalQuantity) && totalQuantity > 0
+          ? baseUnitName
+            ? `${formatNumber(totalQuantity, 4)} ${baseUnitName}`
+            : formatNumber(totalQuantity, 4)
+          : "0";
+      liveTotalPriceVal.textContent =
+        Number.isFinite(totalPrice) && totalPrice >= 0 && Number.isFinite(qty) && qty > 0
+          ? formatCurrency(totalPrice)
+          : "0.00 ج.م";
+
+      const curStatus = statusSelect.value || "معتمد";
+      liveStatusBadge.className = `tx-status-pill ${curStatus === "مسودة" ? "tx-status-pill--draft" : "tx-status-pill--approved"}`;
+      liveStatusBadge.textContent = curStatus;
+
+      receiptTxNoVal.textContent = normalizeText(transactionNumberInput.value) || "—";
+      receiptTypeVal.textContent = transactionTypeSelect.value || "—";
+      const curItemId = itemCombo.getValue();
+      const curItemObj = curItemId ? state.items.find((i) => i.id === curItemId) : null;
+      receiptItemVal.textContent = curItemObj ? curItemObj.name : "لم يُختر بعد";
+      receiptFromVal.textContent = fromAccountCombo.getValue() ? getAccountName(fromAccountCombo.getValue()) : "—";
+      receiptToVal.textContent = toAccountCombo.getValue() ? getAccountName(toAccountCombo.getValue()) : "—";
+      receiptMathVal.textContent =
+        Number.isFinite(qty) && qty > 0 && Number.isFinite(unitPrice) && unitPrice >= 0
+          ? `${formatNumber(qty, 4)} × ${formatNumber(unitPrice, 2)}`
+          : "—";
+
+      if (isEdit) {
+        const oldTotal = Number(existingRecord?.total_price);
+        if (Number.isFinite(oldTotal) && Number.isFinite(totalPrice) && Number.isFinite(qty) && qty > 0) {
+          const delta = totalPrice - oldTotal;
+          if (Math.abs(delta) > 0.004) {
+            liveDiffBar.className = "tx-live-diff";
+            liveDiffBar.textContent = `السابق: ${formatCurrency(oldTotal)} • الفرق: ${delta > 0 ? "+" : ""}${formatCurrency(delta)}`;
+            liveDiffBar.hidden = false;
+          } else {
+            liveDiffBar.className = "tx-live-diff tx-live-diff--neutral";
+            liveDiffBar.textContent = `دون تغيير عن الإجمالي السابق (${formatCurrency(oldTotal)})`;
+            liveDiffBar.hidden = false;
+          }
+        } else {
+          liveDiffBar.hidden = true;
+        }
+      } else {
+        liveDiffBar.hidden = true;
+      }
+    }
+
     function recalculateTotalsUI() {
       const rel = getActiveRelation();
       const snapshotFactor = matchesInitialItemUnit() ? Number(initialData?.conversion_factor) : NaN;
@@ -1124,12 +1308,14 @@ export function createDailyTransactionsPage(container) {
 
       conversionFactorInput.value = Number.isFinite(factor) && factor > 0 ? formatNumber(factor, 6) : "";
 
+      let computedTotalQty = NaN;
       if (Number.isFinite(qty) && qty > 0 && Number.isFinite(factor) && factor > 0) {
         const { total_quantity } = computeTransactionTotals({
           quantity: qty,
           conversionFactor: factor,
           unitPrice: 0,
         });
+        computedTotalQty = total_quantity;
         const baseUnitName = getBaseUnitNameForItem(itemCombo.getValue());
         totalQuantityInput.value = baseUnitName
           ? `${formatNumber(total_quantity, 6)} ${baseUnitName}`
@@ -1138,16 +1324,20 @@ export function createDailyTransactionsPage(container) {
         totalQuantityInput.value = "";
       }
 
+      let computedTotalPrice = NaN;
       if (Number.isFinite(qty) && qty > 0 && Number.isFinite(unitPrice) && unitPrice >= 0) {
         const { total_price } = computeTransactionTotals({
           quantity: qty,
           conversionFactor: 1,
           unitPrice,
         });
+        computedTotalPrice = total_price;
         totalPriceInput.value = formatNumber(total_price, 2);
       } else {
         totalPriceInput.value = "";
       }
+
+      updateLiveSummaryUI(factor, qty, unitPrice, computedTotalQty, computedTotalPrice);
     }
 
     function syncUnitPriceLockAndValue({ clearManualOnSwitch = false } = {}) {
@@ -1240,6 +1430,7 @@ export function createDailyTransactionsPage(container) {
       syncUnitPriceLockAndValue({
         clearManualOnSwitch: clearManualIfSwitched && nextPriceList === "يدوي",
       });
+      syncAllSegPills();
     }
 
     function populateUnitOptions(selectedItemId, preferredUnitId = "", { initialInit = false } = {}) {
@@ -1303,6 +1494,7 @@ export function createDailyTransactionsPage(container) {
       const group = recentGroups.find((g) => g.transaction_number === val);
       txModeSelect.setValue(group ? group.transaction_number : "__auto__", { emit: false });
       syncInvoiceLinkBar();
+      recalculateTotalsUI();
     });
 
     applyInvoiceHeaderBtn.addEventListener("click", () => {
@@ -1318,6 +1510,8 @@ export function createDailyTransactionsPage(container) {
       if (!priceTouchedManually) {
         populatePriceListOptions({ clearManualIfSwitched: false });
       }
+      syncAllSegPills();
+      recalculateTotalsUI();
       showToast("تم تطبيق بيانات الفاتورة (التاريخ والنوع والحسابات) بنجاح.", "info", 2200);
     });
 
@@ -1329,6 +1523,13 @@ export function createDailyTransactionsPage(container) {
       if (!priceTouchedManually && !isEdit && unitSelect.value) {
         populatePriceListOptions({ clearManualIfSwitched: true });
       }
+      syncAllSegPills();
+      recalculateTotalsUI();
+    });
+
+    statusSelect.addEventListener("change", () => {
+      syncAllSegPills();
+      recalculateTotalsUI();
     });
 
     unitSelect.addEventListener("change", () => {
@@ -1339,6 +1540,7 @@ export function createDailyTransactionsPage(container) {
     priceListSelect.addEventListener("change", () => {
       priceTouchedManually = true;
       syncUnitPriceLockAndValue({ clearManualOnSwitch: true });
+      syncAllSegPills();
       if (priceListSelect.value === "يدوي") {
         unitPriceInput.focus({ preventScroll: true });
       }
@@ -1349,6 +1551,8 @@ export function createDailyTransactionsPage(container) {
 
     populateUnitOptions(initialData?.item || "", initialData?.unit || "", { initialInit: true });
     syncInvoiceLinkBar();
+    syncAllSegPills();
+    recalculateTotalsUI();
 
     const submitLabel = isEdit
       ? "حفظ التعديلات"
@@ -1359,8 +1563,11 @@ export function createDailyTransactionsPage(container) {
     const saveBtn = el("button", {
       type: "button",
       className: "btn btn-primary",
-      text: submitLabel,
-    });
+    }, [
+      createIcon("save", { size: 15 }),
+      el("span", { text: submitLabel }),
+      el("kbd", { className: "modal-kbd", text: "Ctrl+↵" }),
+    ]);
     setTooltip(saveBtn, submitLabel, "Ctrl+Enter");
 
     const saveSameInvoiceBtn = !isEdit
@@ -1378,25 +1585,28 @@ export function createDailyTransactionsPage(container) {
       ? el("button", {
           type: "button",
           className: "btn btn-secondary",
-          text: "حفظ وحركة جديدة",
-        })
+        }, [
+          el("span", { text: "حفظ وحركة جديدة" }),
+          el("kbd", { className: "modal-kbd", text: "Ctrl+⇧+↵" }),
+        ])
       : null;
     if (saveAndAnotherBtn) {
       setTooltip(saveAndAnotherBtn, "حفظ الحركة وتوليد رقم عملية جديد لحركة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
+    const setSaveBusy = (busy) => {
+      submitting = busy;
+      saveBtn.disabled = busy;
+      if (saveSameInvoiceBtn) saveSameInvoiceBtn.disabled = busy;
+      if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = busy;
+      const lbl = saveBtn.querySelector("span");
+      if (lbl) lbl.textContent = busy ? "جاري الحفظ..." : submitLabel;
+    };
 
     const form = el(
       "form",
       {
-        className: "form-grid",
+        className: "form-stack",
         onSubmit: async (e) => {
           e.preventDefault();
           if (submitting) return;
@@ -1439,11 +1649,7 @@ export function createDailyTransactionsPage(container) {
           }
 
           errorBanner.hidden = true;
-          submitting = true;
-          saveBtn.disabled = true;
-          if (saveSameInvoiceBtn) saveSameInvoiceBtn.disabled = true;
-          if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = true;
-          saveBtn.textContent = "جاري الحفظ...";
+          setSaveBusy(true);
 
           try {
             if (isEdit) {
@@ -1472,11 +1678,7 @@ export function createDailyTransactionsPage(container) {
               if (saveFollowUpMode === "same_invoice" || saveFollowUpMode === "new") {
                 const mode = saveFollowUpMode;
                 saveFollowUpMode = "close";
-                submitting = false;
-                saveBtn.disabled = false;
-                if (saveSameInvoiceBtn) saveSameInvoiceBtn.disabled = false;
-                if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
-                saveBtn.textContent = submitLabel;
+                setSaveBusy(false);
 
                 await loadData();
 
@@ -1518,125 +1720,144 @@ export function createDailyTransactionsPage(container) {
             saveFollowUpMode = "close";
             errorBanner.textContent = err.message || "تعذر حفظ الحركة اليومية.";
             errorBanner.hidden = false;
-            submitting = false;
-            saveBtn.disabled = false;
-            if (saveSameInvoiceBtn) saveSameInvoiceBtn.disabled = false;
-            if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
-            saveBtn.textContent = submitLabel;
+            setSaveBusy(false);
           }
         },
       },
       [
-        modeInfoBanner ? el("div", { className: "form-field form-field--full" }, [modeInfoBanner]) : null,
-        el("div", { className: "form-field form-field--full" }, [smartFillHintBanner]),
-        el("div", { className: "form-field form-field--full" }, [missingUnitsBanner]),
-        el("div", { className: "form-field form-field--full" }, [errorBanner]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "التاريخ (يوم/شهر/سنة)",
-            el("span", { className: "form-required", text: "*" }),
-          ]),
-          dateControl.element,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "نوع العملية",
-            el("span", { className: "form-required", text: "*" }),
-          ]),
-          transactionTypeSelect,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("div", { className: "tx-accounts-header" }, [
-            el("label", { className: "form-label" }, [
-              "من حساب (المصدر)",
-              el("span", { className: "form-required", text: "*" }),
+        modeInfoBanner,
+        smartFillHintBanner,
+        missingUnitsBanner,
+        errorBanner,
+
+        // Section 1: Basic Info & Account Route
+        el("section", { className: "form-section" }, [
+          el("div", { className: "form-section-head" }, [
+            el("div", { className: "form-section-title" }, [
+              el("span", { className: "form-section-num", text: "1" }),
+              el("span", { text: "البيانات الأساسية ومسار الحركة" }),
             ]),
-            swapAccountsBtn,
+            el("span", { className: "modal-enter-hint", text: "اضغط Enter للتنقل السريع بين الحقول" }),
           ]),
-          fromAccountCombo.element,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "إلى حساب (الوجهة)",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-row-2" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "التاريخ (يوم/شهر/سنة)",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              dateControl.element,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "نوع العملية",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              el("div", { className: "wb-seg-replaces" }, [transactionTypeSelect]),
+              typeSegGroup,
+            ]),
           ]),
-          toAccountCombo.element,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "الصنف",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-flow-box" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "من حساب (المصدر)",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              fromAccountCombo.element,
+            ]),
+            el("div", { className: "form-flow-swap-wrap" }, [swapAccountsBtn]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "إلى حساب (الوجهة)",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              toAccountCombo.element,
+            ]),
           ]),
-          itemCombo.element,
         ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "الوحدة (المرتبطة بالصنف فقط)",
-            el("span", { className: "form-required", text: "*" }),
+
+        // Section 2: Item, Quantity & Pricing
+        el("section", { className: "form-section" }, [
+          el("div", { className: "form-section-head" }, [
+            el("div", { className: "form-section-title" }, [
+              el("span", { className: "form-section-num", text: "2" }),
+              el("span", { text: "تفاصيل الصنف والكمية والتسعير" }),
+            ]),
           ]),
-          unitSelect,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "الكمية",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-row-2" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "الصنف",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              itemCombo.element,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "الوحدة (المرتبطة بالصنف فقط)",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              unitSelect,
+            ]),
           ]),
-          quantityInput,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "معامل التحويل (تلقائي)" }),
-          conversionFactorInput,
-          el("span", { className: "form-help", text: "يُجلب آلياً من جدول علاقة الأصناف بالوحدات ولا يُدخل يدوياً" }),
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "قائمة الأسعار",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-row-3" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "الكمية",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              quantityInput,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "قائمة الأسعار",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              el("div", { className: "wb-seg-replaces" }, [priceListSelect]),
+              priceSegGroup,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "سعر الوحدة",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              unitPriceInput,
+              unitPriceHelp,
+            ]),
           ]),
-          priceListSelect,
         ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "سعر الوحدة",
-            el("span", { className: "form-required", text: "*" }),
+
+        // Section 3: Approval, Invoice Number & Notes
+        el("section", { className: "form-section" }, [
+          el("div", { className: "form-section-head" }, [
+            el("div", { className: "form-section-title" }, [
+              el("span", { className: "form-section-num", text: "3" }),
+              el("span", { text: "الاعتماد والفاتورة والملاحظات" }),
+            ]),
           ]),
-          unitPriceInput,
-          unitPriceHelp,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "إجمالي الكمية (تلقائي)" }),
-          totalQuantityInput,
-          totalQuantityHelp,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "إجمالي السعر (تلقائي)" }),
-          totalPriceInput,
-          el("span", { className: "form-help", text: "سعر الوحدة × الكمية المدخلة" }),
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label" }, [
-            "حالة الاعتماد",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-row-2" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "حالة الاعتماد",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              el("div", { className: "wb-seg-replaces" }, [statusSelect]),
+              statusSegGroup,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "رقم العملية (الفاتورة)",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              el("div", { className: "tx-number-controls" }, [
+                el("div", { className: "tx-number-row" }, [txModeSelect.element, transactionNumberInput]),
+                invoiceLinkBar,
+              ]),
+            ]),
           ]),
-          statusSelect,
-        ]),
-        el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label" }, [
-            "رقم العملية (الفاتورة)",
-            el("span", { className: "form-required", text: "*" }),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "ملاحظات (اختياري)" }),
+            notesInput,
           ]),
-          el("div", { className: "tx-number-controls" }, [
-            el("div", { className: "tx-number-row" }, [txModeSelect.element, transactionNumberInput]),
-            invoiceLinkBar,
-          ]),
-          el("span", {
-            className: "form-help",
-            text: "يتولد آلياً للعملية الجديدة، أو اختر رقم عملية سابقة لربط عدة أصناف في فاتورة واحدة.",
-          }),
-        ]),
-        el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label", text: "ملاحظات (اختياري)" }),
-          notesInput,
         ]),
       ]
     );
@@ -1674,14 +1895,25 @@ export function createDailyTransactionsPage(container) {
 
     const close = openModal({
       title: isEdit
-        ? `تعديل مسودة الحركة: ${existingRecord.transaction_number} — ${getItemName(existingRecord)}`
+        ? `تعديل مسودة الحركة: ${getItemName(existingRecord)}`
         : isSameInvoice
           ? `إضافة صنف للفاتورة: ${sameInvoiceFrom.transaction_number}`
           : isDuplicate
             ? `نسخ الحركة كمسودة: ${duplicateFrom.transaction_number}`
             : presetTitle || "تسجيل حركة يومية جديدة",
+      variant: "form",
+      accentTone: isEdit ? "warning" : "default",
+      eyebrow: isEdit
+        ? "تعديل مسودة"
+        : isSameInvoice
+          ? "بند جديد ضمن فاتورة قائمة"
+          : "دفتر الحركات اليومية",
+      badges: isEdit
+        ? [renderTransactionTypeBadge(existingRecord.transaction_type), renderStatusBadge("مسودة")]
+        : null,
       body: [form],
-      footer: [cancelBtn, saveAndAnotherBtn, saveSameInvoiceBtn, saveBtn],
+      summary: liveSummaryEl,
+      footerEnd: [saveBtn, saveSameInvoiceBtn, saveAndAnotherBtn].filter(Boolean),
       onClose: () => {
         fromAccountCombo.destroy();
         toAccountCombo.destroy();
@@ -1699,8 +1931,16 @@ export function createDailyTransactionsPage(container) {
       } else {
         itemCombo.focus({ preventScroll: true });
       }
-    } else {
+    } else if (transactionTypeSelect.offsetParent !== null) {
       transactionTypeSelect.focus({ preventScroll: true });
+    } else if (!fromAccountCombo.getValue()) {
+      fromAccountCombo.focus({ preventScroll: true });
+    } else if (!toAccountCombo.getValue()) {
+      toAccountCombo.focus({ preventScroll: true });
+    } else if (!itemCombo.getValue()) {
+      itemCombo.focus({ preventScroll: true });
+    } else {
+      quantityInput.focus({ preventScroll: true });
     }
   }
 
@@ -1760,13 +2000,6 @@ export function createDailyTransactionsPage(container) {
       className: "btn btn-danger",
       text: "تأكيد الإلغاء الموثق",
     });
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "تراجع",
-      onClick: () => close(),
-    });
-
     const form = el(
       "form",
       {
@@ -1821,8 +2054,12 @@ export function createDailyTransactionsPage(container) {
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
       title: `إلغاء موثق للحركة: ${rec.transaction_number}`,
+      variant: "form",
+      accentTone: "danger",
+      eyebrow: `إجراء رقابي موثق • ${getItemName(rec)}`,
+      badges: [renderTransactionTypeBadge(rec.transaction_type), renderStatusBadge(rec.status)],
       body: [form],
-      footer: [cancelBtn, confirmBtn],
+      footerEnd: [confirmBtn],
     });
     reasonInput.focus({ preventScroll: true });
   }
@@ -1856,13 +2093,6 @@ export function createDailyTransactionsPage(container) {
       className: "btn btn-primary",
       text: "إنشاء الحركة العكسية",
     });
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "تراجع",
-      onClick: () => close(),
-    });
-
     const form = el(
       "form",
       {
@@ -1952,8 +2182,12 @@ export function createDailyTransactionsPage(container) {
     confirmBtn.addEventListener("click", () => form.requestSubmit());
     const close = openModal({
       title: `حركة عكسية للحركة: ${rec.transaction_number}`,
+      variant: "form",
+      accentTone: "warning",
+      eyebrow: `عكس قيد معتمد • ${getItemName(rec)}`,
+      badges: [renderTransactionTypeBadge(rec.transaction_type), renderStatusBadge(rec.status)],
       body: [form],
-      footer: [cancelBtn, confirmBtn],
+      footerEnd: [confirmBtn],
     });
     reasonInput.focus({ preventScroll: true });
   }
@@ -2279,7 +2513,112 @@ export function createDailyTransactionsPage(container) {
     defaultSort: { key: "transaction_date", direction: "desc" },
     columns: transactionColumns,
     isRowInactive: (rec) => rec.status === "ملغى",
-    detailTitle: (rec) => `${rec.transaction_number || "حركة"} — ${getItemName(rec)}`,
+    detailShowStatusBadge: false,
+    detailTitle: (rec) => getItemName(rec) || rec.transaction_number || "تفاصيل الحركة",
+    detailMeta: (rec) => {
+      const counts = getInvoiceLineCounts();
+      const lineCount = counts.get(normalizeText(rec.transaction_number)) || 1;
+      return el("span", { className: "invoice-no-with-count" }, [
+        el("span", { text: "رقم العملية:" }),
+        el("strong", { className: "ltr-num", text: rec.transaction_number || "—" }),
+        el("span", { text: "•" }),
+        el("span", { className: "ltr-num", text: formatDateDmy(rec.transaction_date) || "—" }),
+        lineCount > 1
+          ? el("span", { className: "tx-invoice-badge", text: `${formatNumber(lineCount, 0)} بنود بالفاتورة` })
+          : null,
+      ]);
+    },
+    detailBadges: (rec) => [
+      renderTransactionTypeBadge(rec.transaction_type),
+      renderStatusBadge(rec.status),
+      rec.reversed_transaction
+        ? el("span", { className: "tx-invoice-badge", text: "حركة عكسية" })
+        : null,
+    ].filter(Boolean),
+    detailAccentTone: (rec) =>
+      rec.status === "ملغى" ? "danger" : rec.status === "مسودة" ? "warning" : "success",
+    detailHero: (rec) => {
+      const baseUnit = getBaseUnitNameForItem(rec.item);
+      return {
+        label: "إجمالي قيمة الحركة",
+        value: el("span", { className: "ltr-num", text: formatCurrency(rec.total_price ?? 0) }),
+        sub: `${formatNumber(rec.quantity ?? 0, 4)} ${getUnitName(rec)} × ${formatCurrency(rec.unit_price ?? 0)} (${rec.price_list || "يدوي"})`,
+        asideLabel: "إجمالي الكمية الأساسية",
+        asideValue: el("span", { className: "qty-with-unit" }, [
+          el("span", { className: "ltr-num", text: formatNumber(rec.total_quantity ?? 0, 4) }),
+          baseUnit ? el("span", { className: "qty-unit-name", text: baseUnit }) : null,
+        ]),
+        asideSub: `معامل التحويل: ${formatNumber(rec.conversion_factor ?? 1, 4)}`,
+        tone: rec.status === "ملغى" ? "danger" : rec.status === "مسودة" ? "warning" : "default",
+      };
+    },
+    detailSections: (rec) => {
+      const baseUnit = getBaseUnitNameForItem(rec.item);
+      return [
+        {
+          type: "route",
+          title: "مسار الحركة",
+          fromLabel: "من حساب (المصدر)",
+          fromValue: getAccountName(rec.from_account, rec.expand?.from_account),
+          toLabel: "إلى حساب (الوجهة)",
+          toValue: getAccountName(rec.to_account, rec.expand?.to_account),
+        },
+        {
+          type: "metrics",
+          title: "الكميات والتسعير",
+          items: [
+            {
+              label: "الكمية المدخلة",
+              value: `${formatNumber(rec.quantity ?? 0, 4)} ${getUnitName(rec)}`,
+              sub: `معامل التحويل: ${formatNumber(rec.conversion_factor ?? 1, 4)}`,
+            },
+            {
+              label: "إجمالي الكمية",
+              value: baseUnit ? `${formatNumber(rec.total_quantity ?? 0, 4)} ${baseUnit}` : formatNumber(rec.total_quantity ?? 0, 4),
+              sub: `الوحدة: ${getUnitName(rec)}`,
+            },
+            {
+              label: "سعر الوحدة",
+              value: el("span", { className: "ltr-num", text: formatCurrency(rec.unit_price ?? 0) }),
+              sub: `قائمة الأسعار: ${rec.price_list || "—"}`,
+            },
+            {
+              label: "إجمالي السعر",
+              value: el("span", { className: "ltr-num", text: formatCurrency(rec.total_price ?? 0) }),
+              accent: true,
+            },
+          ],
+        },
+        rec.cancel_reason
+          ? { type: "notes", title: "سبب الإلغاء الموثق", tone: "danger", value: rec.cancel_reason }
+          : null,
+        rec.reversed_transaction
+          ? {
+              type: "grid",
+              title: "المرجع المحاسبي",
+              fields: [
+                {
+                  label: "مرجع الحركة المعكوسة",
+                  value: el("span", { className: "ltr-num", text: rec.reversed_transaction }),
+                  fullWidth: true,
+                },
+              ],
+            }
+          : null,
+        {
+          type: "notes",
+          title: "الملاحظات",
+          value: rec.notes || "لا توجد ملاحظات مسجلة.",
+        },
+        {
+          type: "audit",
+          items: [
+            { icon: "clock", label: "تاريخ الإضافة", value: formatDateTime(rec.created) },
+            { icon: "clock", label: "آخر تحديث", value: formatDateTime(rec.updated) },
+          ],
+        },
+      ].filter(Boolean);
+    },
     detailFields: (rec) => {
       const counts = getInvoiceLineCounts();
       const lineCount = counts.get(normalizeText(rec.transaction_number)) || 1;
@@ -2387,6 +2726,7 @@ export function createDailyTransactionsPage(container) {
             id: "reverse",
             label: "إنشاء حركة عكسية (Reversal)",
             icon: "swap",
+            overflow: true,
             onSelect: () => openReversalModal(rec),
           });
         }
@@ -2936,6 +3276,54 @@ export function createDailyTransactionsPage(container) {
           ? "row-alert-warning"
           : "",
     detailTitle: (b) => `${b.item_name} — ${b.warehouse_name}`,
+    detailMeta: (b) => `${b.warehouse_name} • الوحدة الأساسية: ${b.base_unit_name}`,
+    detailBadges: (b) => {
+      const cls =
+        b.health === "negative_error" || b.health === "critical"
+          ? "badge-alert-critical"
+          : b.health === "warning"
+            ? "badge-alert-warning"
+            : "badge-alert-ok";
+      return [
+        el("span", { className: `badge ${cls}` }, [
+          el("span", { className: "badge-alert-dot", "aria-hidden": "true" }),
+          el("span", { text: b.health_label }),
+        ]),
+      ];
+    },
+    detailAccentTone: (b) =>
+      b.is_negative || b.health === "critical" ? "danger" : b.health === "warning" ? "warning" : "success",
+    detailHero: (b) => ({
+      label: "الرصيد الصافي (الوارد − المنصرف)",
+      value: `${formatNumber(b.net_balance_base, 4)} ${b.base_unit_name}`,
+      sub: `${formatNumber(b.approved_tx_count, 0)} حركة معتمدة على هذا المخزن`,
+      asideLabel: "حد الطلب",
+      asideValue: b.reorder_point_base !== null ? `${formatNumber(b.reorder_point_base, 2)} ${b.base_unit_name}` : "غير معيّن",
+      tone: b.is_negative || b.health === "critical" ? "danger" : b.health === "warning" ? "warning" : "default",
+    }),
+    detailSections: (b) => [
+      {
+        type: "metrics",
+        title: "تحليل الرصيد المخزني",
+        items: [
+          { label: "إجمالي الوارد المعتمد", value: formatNumber(b.incoming_base, 4), sub: b.base_unit_name },
+          { label: "إجمالي المنصرف المعتمد", value: formatNumber(b.outgoing_base, 4), sub: b.base_unit_name },
+          { label: "الرصيد الصافي", value: formatNumber(b.net_balance_base, 4), sub: b.base_unit_name, accent: true },
+          {
+            label: "الرصيد بحدود الطلب",
+            value: b.synced_current_stock !== null ? formatNumber(b.synced_current_stock, 4) : "غير مرتبط",
+          },
+        ],
+      },
+      b.is_negative
+        ? {
+            type: "notes",
+            title: "تشخيص الخطأ والإجراء المقترح",
+            tone: "danger",
+            value: "الرصيد بالسالب لأن المنصرف يتجاوز الوارد المعتمد. راجع حركات الصرف من هذا المخزن أو قم بعمل حركة تسوية جردية.",
+          }
+        : null,
+    ].filter(Boolean),
     detailFields: (b) => [
       { label: "المخزن", value: el("strong", { text: b.warehouse_name }) },
       { label: "الصنف", value: el("strong", { text: b.item_name }) },
@@ -3061,7 +3449,7 @@ export function createDailyTransactionsPage(container) {
     onRetry: () => loadData(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const alertSlot = el("div");
   const presetsSlot = el("div");
   const tabsSlot = el("div");

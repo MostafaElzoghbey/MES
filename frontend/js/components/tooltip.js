@@ -13,6 +13,7 @@ let activeTarget = null;
 let showTimer = null;
 let hideTimer = null;
 let tooltipSeq = 0;
+let lastPointerType = "";
 
 function ensureTooltipNode() {
   if (tooltipEl && document.body.contains(tooltipEl)) return tooltipEl;
@@ -199,6 +200,7 @@ export function initTooltips() {
   });
 
   document.addEventListener("focusin", (e) => {
+    if (lastPointerType === "touch") return;
     const target = findTooltipTarget(e.target);
     if (!target) return;
     // Show on keyboard focus-visible (or any focus on buttons/controls)
@@ -212,11 +214,13 @@ export function initTooltips() {
     hideTooltipImmediate();
   });
 
-  document.addEventListener("pointerdown", () => {
+  document.addEventListener("pointerdown", (e) => {
+    lastPointerType = e.pointerType || "";
     hideTooltipImmediate();
   }, true);
 
   document.addEventListener("keydown", (e) => {
+    lastPointerType = "";
     if (e.key === "Escape") {
       hideTooltipImmediate();
     }

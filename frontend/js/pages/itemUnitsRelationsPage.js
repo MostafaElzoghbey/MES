@@ -413,14 +413,6 @@ export function createItemUnitsRelationsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه العلاقة والبدء فوراً في إضافة علاقة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -574,8 +566,10 @@ export function createItemUnitsRelationsPage(container) {
         : isDuplicate
           ? `نسخ علاقة وحدة: ${getItemName(duplicateFrom)}`
           : "إضافة علاقة صنف بوحدة",
+      variant: "form",
+      eyebrow: "وحدات الأصناف ومعاملات التحويل",
       body: [form],
-      footer: [cancelBtn, saveAndAnotherBtn, saveBtn],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     if (isBaseEditing) {
@@ -694,6 +688,14 @@ export function createItemUnitsRelationsPage(container) {
     defaultSort: null,
     columns: relationColumns,
     detailTitle: (rel) => `${getItemName(rel)} — ${rel.unit ? getUnitName(rel) : "غير معينة"}`,
+    detailMeta: (rel) => `ربط وحدات الأصناف • ${rel.is_base ? "وحدة أساسية" : "وحدة فرعية"}`,
+    detailHero: (rel) => ({
+      label: "معامل التحويل",
+      value: `× ${formatNumber(rel.conversion_factor ?? 1, 6)}`,
+      sub: rel.is_base ? "الوحدة المرجعية الأساسية للصنف" : `مقابل الوحدة الأساسية للصنف`,
+      asideLabel: "سعر الشراء الاسترشادي",
+      asideValue: formatOptionalPriceDisplay(rel.purchase_price),
+    }),
     detailFields: (rel) => [
       { label: "اسم الصنف", value: el("strong", { text: getItemName(rel) }) },
       { label: "الوحدة", value: rel.unit ? getUnitName(rel) : "غير معينة" },
@@ -975,7 +977,7 @@ export function createItemUnitsRelationsPage(container) {
     onRetry: () => loadRelations(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

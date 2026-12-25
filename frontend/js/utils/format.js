@@ -7,6 +7,22 @@ export function normalizeText(value) {
 }
 
 /**
+ * تطبيع النص لأغراض البحث العربي واللاتيني:
+ * يوحّد الأرقام والهمزات والألف المقصورة والتاء المربوطة ويزيل التشكيل والتطويل.
+ */
+export function normalizeSearchText(value) {
+  return normalizeText(toWesternDigits(String(value ?? "")))
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ؤ/g, "و")
+    .replace(/ئ/g, "ي")
+    .replace(/ء/g, "")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه");
+}
+
+/**
  * تحويل الأرقام العربية/الفارسية إلى أرقام قياسية لتسهيل الحسابات عند الإدخال.
  */
 export function toWesternDigits(value) {
