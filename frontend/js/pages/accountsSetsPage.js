@@ -306,12 +306,10 @@ export function createAccountsSetsPage(container) {
         : isDuplicate
           ? `نسخ فئة: ${duplicateFrom.name}`
           : "إضافة فئة حساب جديدة",
+      variant: "form",
+      eyebrow: "فئات الحسابات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -397,7 +395,8 @@ export function createAccountsSetsPage(container) {
     defaultSort: null,
     columns: accountSetColumns,
     isRowInactive: (accountSet) => !accountSet.is_active,
-    detailTitle: (accountSet) => `بيانات الفئة: ${accountSet.name}`,
+    detailTitle: (accountSet) => accountSet.name,
+    detailMeta: () => "فئات الحسابات",
     detailFields: (accountSet) => [
       { label: "اسم فئة الحساب", value: el("strong", { text: accountSet.name }) },
       { label: "الملاحظات", value: accountSet.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },

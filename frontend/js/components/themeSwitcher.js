@@ -7,7 +7,7 @@ import { setTooltip } from "./tooltip.js";
  * مكون اختيار الثيم في الشريط العلوي (قائمة منبثقة على سطح المكتب ولوحة سفلية على الجوال).
  * يُعرض داخل document.body كـ Portal لتجنب تأثير backdrop-filter في الشريط العلوي على position: fixed.
  */
-export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
+export function mountThemeSwitcher(container, { onThemeChange = null, onOpenSettings = null } = {}) {
   if (!container) return { destroy() {} };
 
   let currentThemeId = getStoredThemeId();
@@ -174,6 +174,21 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
         closeThemeBtn,
       ]),
       optionsList,
+      typeof onOpenSettings === "function"
+        ? el("div", { className: "theme-popover-footer" }, [
+            el("button", {
+              type: "button",
+              className: "theme-popover-settings-link",
+              onClick: () => {
+                closePopover();
+                onOpenSettings();
+              },
+            }, [
+              createIcon("settings", { size: 15 }),
+              el("span", { text: "إعدادات النوافذ والمظهر ←" }),
+            ]),
+          ])
+        : null,
     ]);
 
     document.body.appendChild(backdropEl);
@@ -217,6 +232,11 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
 
   return {
     getCurrentTheme: () => getThemeById(currentThemeId),
+    syncTheme: (themeId) => {
+      const next = getThemeById(themeId);
+      currentThemeId = next.id;
+      renderTrigger();
+    },
     toggle: openPopover,
     destroy: closePopover,
   };

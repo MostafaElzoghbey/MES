@@ -775,14 +775,9 @@ export function openPrintPreviewModal({
   const close = openModal({
     title: "إعدادات ومعاينة الطباعة",
     wide: true,
+    variant: "utility",
     body: [layout],
     footer: [
-      el("button", {
-        type: "button",
-        className: "btn btn-ghost",
-        text: "إغلاق",
-        onClick: () => close(),
-      }),
       openWindowBtn,
       printNowBtn,
     ],

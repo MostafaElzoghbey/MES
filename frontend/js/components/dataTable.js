@@ -29,6 +29,7 @@ import { confirmDialog, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
 import { openPrintPreviewModal } from "./printModal.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
+import { getStoredRowNavigation } from "../services/modalStyleService.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
 
@@ -144,6 +145,12 @@ export function createDataTable(config) {
     enableRowDetails = true,
     detailTitle = null,
     detailFields = null,
+    detailMeta = null,
+    detailBadges = null,
+    detailHero = null,
+    detailSections = null,
+    detailAccentTone = null,
+    detailShowStatusBadge = true,
     selectable = false,
     bulkEdit = null,
     onBulkDelete = null,
@@ -201,6 +208,7 @@ export function createDataTable(config) {
     selectedIds: new Set(),
     hiddenColumns: initialHiddenColumns,
     focusedRowId: null,
+    inspectingRowId: null,
     toolbarOpen: false,
     quickEntryOpen: false,
     quickEntryCarryOver: false,
@@ -1021,15 +1029,7 @@ export function createDataTable(config) {
     const close = openModal({
       title: `تعديل جماعي (${formatNumber(selectedRows.length, 0)} عنصر)`,
       body: [form],
-      footer: [
-        el("button", {
-          type: "button",
-          className: "btn btn-secondary",
-          text: "إلغاء",
-          onClick: () => close(),
-        }),
-        saveBtn,
-      ],
+      footerEnd: [saveBtn],
     });
   }
 
@@ -1065,7 +1065,123 @@ export function createDataTable(config) {
   /* Row Details Modal (Click on Row or Card)                                 */
   /* ------------------------------------------------------------------------ */
 
-  function openRowDetailsModal(row) {
+  function syncInspectingRowHighlight(nextRowId) {
+    state.inspectingRowId = nextRowId ?? null;
+    if (!bodySlot) return;
+    bodySlot.querySelectorAll(".data-row-inspecting").forEach((node) => {
+      node.classList.remove("data-row-inspecting");
+    });
+    if (state.inspectingRowId !== null && state.inspectingRowId !== undefined && state.inspectingRowId !== "") {
+      const target = bodySlot.querySelector(`[data-row-id="${CSS.escape(String(state.inspectingRowId))}"]`);
+      target?.classList.add("data-row-inspecting");
+    }
+  }
+
+  function renderDetailFieldValue(val) {
+    return val instanceof Node
+      ? val
+      : el("span", { text: val === undefined || val === null || val === "" ? "—" : String(val) });
+  }
+
+  function buildDetailSectionNode(sec, idx) {
+    if (!sec) return null;
+    const titleNode = sec.title
+      ? el("div", { className: "detail-section-title" }, [
+          el("span", { className: "form-section-num", text: String(idx + 1) }),
+          el("span", { text: sec.title }),
+        ])
+      : null;
+
+    let contentNode = null;
+    if (sec.type === "route") {
+      contentNode = el("div", { className: "detail-route-box" }, [
+        el("div", { className: "detail-route-node" }, [
+          el("span", { className: "detail-route-label", text: sec.fromLabel || "من حساب (المصدر)" }),
+          el("strong", { className: "detail-route-name", text: sec.fromValue || "—" }),
+        ]),
+        el("div", { className: "detail-route-arrow", "aria-hidden": "true", text: "←" }),
+        el("div", { className: "detail-route-node detail-route-node--end" }, [
+          el("span", { className: "detail-route-label", text: sec.toLabel || "إلى حساب (الوجهة)" }),
+          el("strong", { className: "detail-route-name", text: sec.toValue || "—" }),
+        ]),
+      ]);
+    } else if (sec.type === "metrics") {
+      contentNode = el("div", { className: "detail-kpi-strip" }, (sec.items || []).filter(Boolean).map((m) =>
+        el("div", { className: `detail-kpi-cell${m.accent ? " detail-kpi-cell--accent" : ""}` }, [
+          el("span", { className: "detail-kpi-label", text: m.label }),
+          el("div", { className: "detail-kpi-val" }, [renderDetailFieldValue(m.value)]),
+          m.sub ? el("span", { className: "detail-kpi-sub", text: m.sub }) : null,
+        ])
+      ));
+    } else if (sec.type === "notes") {
+      const isDanger = sec.tone === "danger";
+      contentNode = el("div", {
+        className: `detail-notes-block${isDanger ? " detail-notes-block--danger" : ""}`,
+      }, [
+        el("div", { className: "detail-notes-label" }, [
+          createIcon(isDanger ? "alert" : "fileText", { size: 14 }),
+          el("span", { text: sec.title || "الملاحظات" }),
+        ]),
+        el("div", { className: "detail-notes-body" }, [renderDetailFieldValue(sec.value)]),
+      ]);
+    } else if (sec.type === "audit") {
+      contentNode = el("div", { className: "detail-audit-row" }, (sec.items || []).filter(Boolean).map((item) =>
+        el("span", { className: "detail-audit-chip" }, [
+          createIcon(item.icon || "clock", { size: 13 }),
+          el("span", { className: "detail-audit-label", text: `${item.label}:` }),
+          el("span", { className: "detail-audit-value" }, [renderDetailFieldValue(item.value)]),
+        ])
+      ));
+    } else if (sec.type === "custom" && sec.node) {
+      contentNode = sec.node;
+    } else {
+      contentNode = el("div", { className: "detail-grid" }, (sec.fields || []).filter(Boolean).map((field) =>
+        el("div", { className: `detail-item ${field.fullWidth ? "detail-item--full" : ""}` }, [
+          el("span", { className: "detail-item-label", text: field.label }),
+          el("div", { className: "detail-item-value" }, [renderDetailFieldValue(field.value)]),
+        ])
+      ));
+    }
+
+    if (sec.type === "audit" || sec.type === "notes") return contentNode;
+    return el("section", { className: "detail-section" }, [titleNode, contentNode]);
+  }
+
+  function partitionDetailActions(actions = []) {
+    const valid = actions.filter(Boolean);
+    const overflowExplicit = valid.filter((a) => Boolean(a.danger || a.overflow));
+    const safeActions = valid.filter((a) => !a.danger && !a.overflow);
+
+    // Prioritize key safe workflow actions in the footer (max 2)
+    const priorityRank = (a) => {
+      if (a.primary) return 0;
+      if (a.id === "approve") return 1;
+      if (a.id === "edit") return 2;
+      if (a.id === "addSameInvoice") return 3;
+      if (a.id === "inspectTx") return 4;
+      if (a.id === "adjust") return 5;
+      return 10;
+    };
+    const sortedSafe = [...safeActions].sort((a, b) => priorityRank(a) - priorityRank(b));
+    const footerSafeActions = sortedSafe.slice(0, 2);
+    const overflowSafeActions = sortedSafe.slice(2);
+
+    const secondaryOverflow = [...overflowSafeActions, ...overflowExplicit.filter((a) => !a.danger)];
+    const dangerOverflow = overflowExplicit.filter((a) => Boolean(a.danger));
+
+    const overflowActions = [...secondaryOverflow];
+    dangerOverflow.forEach((act, idx) => {
+      overflowActions.push(
+        idx === 0 && secondaryOverflow.length > 0
+          ? { ...act, dividerBefore: true }
+          : act
+      );
+    });
+
+    return { footerSafeActions, overflowActions };
+  }
+
+  function openRowDetailsModal(row, { restoreFocusEl = null } = {}) {
     closeActiveActionMenu();
     closeFilterPopover();
 
@@ -1073,6 +1189,45 @@ export function createDataTable(config) {
       onRowClick(row);
       return;
     }
+
+    const rowId = getRowId(row);
+    syncInspectingRowHighlight(rowId);
+
+    const originFocusEl =
+      restoreFocusEl instanceof HTMLElement
+        ? restoreFocusEl
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+
+    const processedItems = getProcessed().items || [];
+    const currentIndex = processedItems.findIndex((r) => getRowId(r) === rowId);
+    const rowNavEnabled = getStoredRowNavigation();
+    const rowNav =
+      rowNavEnabled && currentIndex >= 0 && processedItems.length > 1
+        ? {
+            currentIndex,
+            total: processedItems.length,
+            canPrev: currentIndex > 0,
+            canNext: currentIndex < processedItems.length - 1,
+            onPrev: () => {
+              const prevRow = processedItems[currentIndex - 1];
+              if (prevRow) {
+                isSteppingRow = true;
+                openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
+              }
+            },
+            onNext: () => {
+              const nextRow = processedItems[currentIndex + 1];
+              if (nextRow) {
+                isSteppingRow = true;
+                openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
+              }
+            },
+          }
+        : null;
+
+    let isSteppingRow = false;
 
     const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
     const primaryCol = allDataColumns().find((c) => c.primary) || allDataColumns()[0];
@@ -1082,84 +1237,185 @@ export function createDataTable(config) {
         ? `تفاصيل: ${String(row?.[primaryCol.key] ?? "")}`
         : "تفاصيل السجل";
 
-    const fieldsToRender = typeof detailFields === "function"
-      ? detailFields(row)
-      : columns
-          .filter((c) => c.detailVisible !== false)
-          .map((c) => ({
-            label: c.label,
-            fullWidth: c.detailFullWidth,
-            value: typeof c.renderDetail === "function"
-              ? c.renderDetail(row)
-              : typeof c.renderCell === "function"
-                ? c.renderCell(row)
-                : c.type === "boolean"
-                  ? (row?.[c.key] ? "نشطة" : "معطلة")
-                  : String(row?.[c.key] ?? "—"),
-          }));
-
-    const detailGrid = el("div", { className: "detail-grid" }, fieldsToRender.map((field) => {
-      const valNode = field.value instanceof Node
-        ? field.value
-        : el("span", { text: field.value === undefined || field.value === null || field.value === "" ? "—" : String(field.value) });
-
-      return el("div", {
-        className: `detail-item ${field.fullWidth ? "detail-item--full" : ""}`,
-      }, [
-        el("span", { className: "detail-item-label", text: field.label }),
-        el("div", { className: "detail-item-value" }, [valNode]),
-      ]);
-    }));
-
-    const statusBanner = typeof isRowInactive === "function"
-      ? el("div", { className: "detail-status-row" }, [
-          el("span", {
+    const eyebrowNode = typeof detailMeta === "function" ? detailMeta(row) : null;
+    const customBadges = typeof detailBadges === "function" ? detailBadges(row) : null;
+    const statusBadge =
+      detailShowStatusBadge && typeof isRowInactive === "function"
+        ? el("span", {
             className: `badge ${inactive ? "badge-inactive" : "badge-active"}`,
-            text: inactive ? "الحالة: معطلة (غير نشطة)" : "الحالة: نشطة ومتاحة",
-          }),
-        ])
-      : null;
+            text: inactive ? "معطلة (غير نشطة)" : "نشطة ومتاحة",
+          })
+        : null;
+
+    const badgesList = [
+      ...(Array.isArray(customBadges) ? customBadges : customBadges ? [customBadges] : []),
+      statusBadge,
+    ].filter(Boolean);
+
+    const heroData = typeof detailHero === "function" ? detailHero(row) : null;
+    let summaryNode = null;
+    if (heroData) {
+      const heroToneClass = heroData.tone === "danger"
+        ? " detail-hero--danger"
+        : heroData.tone === "warning"
+          ? " detail-hero--warning"
+          : "";
+      summaryNode = el("div", { className: `detail-hero${heroToneClass}` }, [
+        el("div", { className: "detail-hero-main" }, [
+          el("span", { className: "detail-hero-label", text: heroData.label || "" }),
+          el("div", { className: "detail-hero-value" }, [renderDetailFieldValue(heroData.value)]),
+          heroData.sub ? el("span", { className: "detail-hero-sub", text: heroData.sub }) : null,
+        ]),
+        heroData.asideValue !== undefined && heroData.asideValue !== null && heroData.asideValue !== ""
+          ? el("div", { className: "detail-hero-aside" }, [
+              el("span", { className: "detail-hero-label", text: heroData.asideLabel || "" }),
+              el("div", { className: "detail-hero-aside-val" }, [renderDetailFieldValue(heroData.asideValue)]),
+              heroData.asideSub ? el("span", { className: "detail-hero-sub", text: heroData.asideSub }) : null,
+            ])
+          : null,
+      ]);
+    }
+
+    const customSections = typeof detailSections === "function" ? (detailSections(row) || []).filter(Boolean) : null;
+    let bodyNodes = [];
+
+    if (customSections && customSections.length > 0) {
+      let numberedIdx = 0;
+      bodyNodes = [
+        el(
+          "div",
+          { className: "detail-stack" },
+          customSections.map((sec) => {
+            const node = buildDetailSectionNode(sec, sec.type === "audit" ? numberedIdx : numberedIdx++);
+            return node;
+          }).filter(Boolean)
+        ),
+      ];
+    } else {
+      const fieldsToRender = typeof detailFields === "function"
+        ? detailFields(row)
+        : columns
+            .filter((c) => c.detailVisible !== false)
+            .map((c) => ({
+              label: c.label,
+              fullWidth: c.detailFullWidth,
+              value: typeof c.renderDetail === "function"
+                ? c.renderDetail(row)
+                : typeof c.renderCell === "function"
+                  ? c.renderCell(row)
+                  : c.type === "boolean"
+                    ? (row?.[c.key] ? "نشطة" : "معطلة")
+                    : String(row?.[c.key] ?? "—"),
+            }));
+
+      const isAuditField = (f) =>
+        /تاريخ الإضافة|تاريخ التسجيل|آخر تحديث|تاريخ الإنشاء|تاريخ التعديل|تاريخ التحديث/.test(String(f?.label || ""));
+      const isNoteField = (f) => /ملاحظات|سبب الإلغاء|الوصف/.test(String(f?.label || ""));
+
+      const regularFields = [];
+      const noteFields = [];
+      const auditFields = [];
+      for (const f of (fieldsToRender || []).filter(Boolean)) {
+        if (isAuditField(f)) auditFields.push(f);
+        else if (isNoteField(f)) noteFields.push(f);
+        else regularFields.push(f);
+      }
+
+      // Extract plain text even when wrapped in <strong>/<span> so we never repeat the modal title as row 1
+      const getFieldPlainText = (val) => {
+        if (val instanceof Node) return String(val.textContent || "").trim();
+        return String(val ?? "").trim();
+      };
+      const normalizedTitle = String(resolvedTitle || "").trim();
+      const specFields =
+        regularFields.length > 1 && getFieldPlainText(regularFields[0]?.value) === normalizedTitle
+          ? regularFields.slice(1)
+          : regularFields;
+
+      const detailSpecCard = specFields.length > 0
+        ? el("div", { className: "detail-spec-list" }, specFields.map((field) =>
+            el("div", { className: `detail-spec-row${field.fullWidth ? " detail-spec-row--full" : ""}` }, [
+              el("span", { className: "detail-spec-label", text: field.label }),
+              el("div", { className: "detail-spec-value" }, [renderDetailFieldValue(field.value)]),
+            ])
+          ))
+        : null;
+
+      const notesNodes = noteFields.map((nf) => {
+        const isCancel = /إلغاء/.test(String(nf.label || ""));
+        return el("div", { className: `detail-notes-block${isCancel ? " detail-notes-block--danger" : ""}` }, [
+          el("div", { className: "detail-notes-label" }, [
+            createIcon(isCancel ? "alert" : "fileText", { size: 14 }),
+            el("span", { text: nf.label }),
+          ]),
+          el("div", { className: "detail-notes-body" }, [renderDetailFieldValue(nf.value)]),
+        ]);
+      });
+
+      const auditNode = auditFields.length > 0
+        ? el("div", { className: "detail-audit-row" }, auditFields.map((af) =>
+            el("span", { className: "detail-audit-chip" }, [
+              createIcon("clock", { size: 13 }),
+              el("span", { className: "detail-audit-label", text: `${af.label}:` }),
+              el("span", { className: "detail-audit-value" }, [renderDetailFieldValue(af.value)]),
+            ])
+          ))
+        : null;
+
+      bodyNodes = [
+        el("div", { className: "detail-stack detail-stack--minimal" }, [detailSpecCard, ...notesNodes, auditNode].filter(Boolean)),
+      ];
+    }
 
     const actions = typeof getRowActions === "function" ? getRowActions(row) : [];
-    const footerButtons = [
+    const { footerSafeActions, overflowActions } = partitionDetailActions(actions);
+
+    const footerEnd = footerSafeActions.map((action, idx) =>
       el("button", {
         type: "button",
-        className: "btn btn-secondary",
-        text: "إغلاق",
-        onClick: () => close(),
-      }),
-    ];
+        className: idx === 0 ? "btn btn-primary" : "btn btn-secondary",
+        disabled: Boolean(action.disabled),
+        onClick: () => {
+          close();
+          if (typeof action.onSelect === "function") {
+            action.onSelect();
+          }
+        },
+      }, [
+        action.icon ? createIcon(action.icon, { size: 15 }) : null,
+        el("span", { text: action.label }),
+      ])
+    );
 
-    for (const action of actions) {
-      if (!action) continue;
-      const btnClass = action.danger
-        ? "btn btn-ghost btn-action-danger"
-        : action.id === "edit"
-          ? "btn btn-primary"
-          : "btn btn-secondary";
-
-      footerButtons.push(
-        el("button", {
-          type: "button",
-          className: btnClass,
-          disabled: Boolean(action.disabled),
-          onClick: () => {
-            close();
-            if (typeof action.onSelect === "function") {
-              action.onSelect();
-            }
-          },
-        }, [
-          action.icon ? createIcon(action.icon, { size: 15 }) : null,
-          el("span", { text: action.label }),
-        ])
-      );
-    }
+    const resolvedTone = typeof detailAccentTone === "function"
+      ? detailAccentTone(row)
+      : inactive
+        ? "danger"
+        : "default";
 
     const close = openModal({
       title: resolvedTitle,
-      body: [statusBanner, detailGrid],
-      footer: footerButtons,
+      variant: "details",
+      eyebrow: eyebrowNode,
+      badges: badgesList.length > 0 ? badgesList : null,
+      accentTone: resolvedTone,
+      rowNav,
+      initialRestoreFocus: originFocusEl,
+      summary: summaryNode,
+      overflowActions,
+      overflowActionHandler: (action) => {
+        close();
+        if (typeof action.onSelect === "function") {
+          action.onSelect();
+        }
+      },
+      body: bodyNodes,
+      footerEnd: footerEnd.length > 0 ? footerEnd : null,
+      onClose: () => {
+        if (!isSteppingRow) {
+          syncInspectingRowHighlight(null);
+        }
+      },
     });
   }
 
@@ -2734,10 +2990,11 @@ export function createDataTable(config) {
       const rowId = getRowId(row);
       const isSelected = selectionEnabled && state.selectedIds.has(rowId);
       const isKbdFocused = state.focusedRowId !== null && state.focusedRowId === rowId;
+      const isInspecting = state.inspectingRowId !== null && state.inspectingRowId === rowId;
       const inactive = typeof isRowInactive === "function" ? Boolean(isRowInactive(row)) : false;
       const extraRowClass = typeof getRowClassName === "function" ? String(getRowClassName(row) || "") : "";
       const tr = el("tr", {
-        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""} ${extraRowClass}`.trim(),
+        className: `${inactive ? "row-inactive" : ""} ${isSelected ? "row-selected" : ""} ${isKbdFocused ? "is-kbd-focused" : ""} ${isInspecting ? "data-row-inspecting" : ""} ${extraRowClass}`.trim(),
         dataset: { rowId: String(rowId) },
       });
 
@@ -3011,6 +3268,9 @@ export function createDataTable(config) {
     if (isSelected) cardEl.classList.add("data-card--selected");
     if (state.focusedRowId !== null && state.focusedRowId === rowId) {
       cardEl.classList.add("is-kbd-focused");
+    }
+    if (state.inspectingRowId !== null && state.inspectingRowId === rowId) {
+      cardEl.classList.add("data-row-inspecting");
     }
     cardEl.dataset.rowId = String(rowId);
     bindClickableSurface(cardEl, row);

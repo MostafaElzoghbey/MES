@@ -435,12 +435,10 @@ export function createAccountsPage(container) {
         : isDuplicate
           ? `نسخ حساب: ${duplicateFrom.name}`
           : "إضافة حساب جديد",
+      variant: "form",
+      eyebrow: "دليل الحسابات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -526,7 +524,8 @@ export function createAccountsPage(container) {
     defaultSort: null,
     columns: accountColumns,
     isRowInactive: (account) => !account.is_active,
-    detailTitle: (account) => `بيانات الحساب: ${account.name}`,
+    detailTitle: (account) => account.name,
+    detailMeta: (account) => `دليل الحسابات • ${getAccountSetName(account) || "بدون فئة"}`,
     detailFields: (account) => [
       { label: "اسم الحساب", value: el("strong", { text: account.name }) },
       { label: "فئة الحساب", value: getAccountSetName(account) },

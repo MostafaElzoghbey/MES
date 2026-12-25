@@ -223,7 +223,7 @@ export function openExcelImportModal({
       footerSlot.appendChild(
         el("button", {
           type: "button",
-          className: "btn btn-ghost",
+          className: "btn btn-primary",
           onClick: () => {
             workbook = null;
             analysis = null;
@@ -237,28 +237,10 @@ export function openExcelImportModal({
           el("span", { text: "استيراد ملف آخر" }),
         ])
       );
-
-      footerSlot.appendChild(
-        el("button", {
-          type: "button",
-          className: "btn btn-primary",
-          text: "إغلاق",
-          onClick: () => close(),
-        })
-      );
       return;
     }
 
-    footerSlot.appendChild(
-      el("button", {
-        type: "button",
-        className: "btn btn-secondary",
-        text: "إلغاء",
-        disabled: importing,
-        onClick: () => close(),
-      })
-    );
-
+    // Pre-import stage footer (close via X / Esc)
     footerSlot.appendChild(
       el("button", {
         type: "button",
@@ -802,6 +784,7 @@ export function openExcelImportModal({
   const close = openModal({
     title,
     wide: true,
+    variant: "utility",
     body: [contentSlot],
     footer: [footerSlot],
   });

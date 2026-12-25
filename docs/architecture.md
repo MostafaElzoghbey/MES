@@ -6,7 +6,7 @@
 1. **الخلفية (`backend/`):**
    - `pb_migrations/`: تعريف الجدول والبيانات التأسيسية (Seed).
    - `pb_hooks/<entity>.pb.js`: قواعد التحقق ومنطق العمل (Validation Hooks).
-   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`, `dailyTransactions`, `operationTypes`, `productionDetails`.
+   - الجداول الحالية: `units`, `itemsSets`, `itemFamilies`, `items`, `itemUnitsRelations`, `accountsSets`, `accounts`, `productionLines`, `reorderLevels`, `dailyTransactions`, `operationTypes`, `productionDetails`, `systemSettings`.
 
 2. **الواجهة الأمامية (`frontend/js/`):**
    - `services/<entity>Service.js`: طبقة الاتصال عبر `api/pbClient.js`.
@@ -31,3 +31,4 @@
 - **بدون Build Step:** الملفات تُحمّل مباشرة كـ ES Modules؛ المكتبات الخارجية (مثل `exceljs.min.js`) موضوعة في `frontend/vendor/`.
 - **الأمان في التطوير:** قواعد الوصول (`listRule / viewRule / createRule / updateRule / deleteRule`) مفتوحة حالياً لتسهيل التطوير المحلي، والتحقق يتم في `pb_hooks`. سيتم تقييدها بـ `@request.auth.id != ""` عند إضافة نظام المستخدمين.
 - **قواعد العمليات الديناميكية (`operationTypes`):** جدول `operationTypes` يدير ديناميكياً أنواع العمليات في `dailyTransactions` وفئات الحسابات المسموحة (`allowed_from_sets` / `allowed_to_sets`) والحسابات الافتراضية وقائمة الأسعار الافتراضية واختصارات المستندات السريعة (`is_quick_preset`)، مع شاشة إدارة كاملة `#operation-types` ومكون البحث الفوري `searchableSelect`.
+- **نظام النوافذ متعدد الأنماط وإعدادات النظام (`systemSettings`):** جدول `systemSettings` (سجل وحيد `key = "default"` محمي من الحذف عبر `deleteRule: null` و`pb_hooks/systemSettings.pb.js`) يحفظ نمط النوافذ (`executive-dialog` الافتراضي، `side-drawer`، `split-receipt`، `compact-workbench`)، الثيم (`theme_id`)، إظهار KPIs افتراضياً، تلميحات `<kbd>`، والتنقل بين الصفوف (`▲/▼` أو `Alt+↑/↓`). تُزامَن القيم عبر `systemSettingsService.js` مع `localStorage` وتُطبَّق على `<html>` داخل `<head>` لمنع الوميض. يدعم `modal.js` + `modals.css` المناطق الدلالية الموحّدة (`eyebrow`, `badges`, `summary`, `overflowActions`, `footerStart`, `footerEnd`, `rowNav`) وتنقل سريع بين الحقول بـ `Enter` / `Shift+Enter` في جميع الأنماط، بينما ينقل `dataTable.js` كل الإجراءات الزائدة عن زرّين وجميع إجراءات الخطر (`danger: true`) تلقائياً إلى قائمة `⋮`.

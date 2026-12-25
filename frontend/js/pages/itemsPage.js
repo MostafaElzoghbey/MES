@@ -458,12 +458,10 @@ export function createItemsPage(container) {
         : isDuplicate
           ? `نسخ صنف: ${duplicateFrom.name}`
           : "إضافة صنف جديد",
+      variant: "form",
+      eyebrow: "الأصناف والخامات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -549,7 +547,8 @@ export function createItemsPage(container) {
     defaultSort: null,
     columns: itemColumns,
     isRowInactive: (item) => !item.is_active,
-    detailTitle: (item) => `بيانات الصنف: ${item.name}`,
+    detailTitle: (item) => item.name,
+    detailMeta: (item) => `الأصناف والخامات • ${getItemSetName(item) || "عام"}`,
     detailFields: (item) => [
       { label: "اسم الصنف", value: el("strong", { text: item.name }) },
       { label: "فئة الصنف", value: getItemSetName(item) },

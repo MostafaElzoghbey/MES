@@ -281,12 +281,10 @@ export function createProductionLinesPage(container) {
         : isDuplicate
           ? `نسخ خط: ${duplicateFrom.name}`
           : "إضافة خط إنتاج جديد",
+      variant: "form",
+      eyebrow: "خطوط الإنتاج",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -374,7 +372,8 @@ export function createProductionLinesPage(container) {
     defaultSort: null,
     columns: productionLineColumns,
     isRowInactive: (productionLine) => !productionLine.is_active,
-    detailTitle: (productionLine) => `بيانات خط الإنتاج: ${productionLine.name}`,
+    detailTitle: (productionLine) => productionLine.name,
+    detailMeta: () => "خطوط الإنتاج",
     detailFields: (productionLine) => [
       { label: "اسم خط الإنتاج", value: el("strong", { text: productionLine.name }) },
       { label: "الملاحظات", value: productionLine.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },

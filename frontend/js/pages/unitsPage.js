@@ -277,12 +277,10 @@ export function createUnitsPage(container) {
         : isDuplicate
           ? `نسخ وحدة: ${duplicateFrom.name}`
           : "إضافة وحدة قياس جديدة",
+      variant: "form",
+      eyebrow: "وحدات القياس",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +366,8 @@ export function createUnitsPage(container) {
     defaultSort: null,
     columns: unitColumns,
     isRowInactive: (unit) => !unit.is_active,
-    detailTitle: (unit) => `بيانات الوحدة: ${unit.name}`,
+    detailTitle: (unit) => unit.name,
+    detailMeta: () => "وحدات القياس",
     detailFields: (unit) => [
       { label: "اسم الوحدة", value: el("strong", { text: unit.name }) },
       { label: "الملاحظات", value: unit.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },

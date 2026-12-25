@@ -574,8 +574,10 @@ export function createItemUnitsRelationsPage(container) {
         : isDuplicate
           ? `نسخ علاقة وحدة: ${getItemName(duplicateFrom)}`
           : "إضافة علاقة صنف بوحدة",
+      variant: "form",
+      eyebrow: "وحدات الأصناف ومعاملات التحويل",
       body: [form],
-      footer: [cancelBtn, saveAndAnotherBtn, saveBtn],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     if (isBaseEditing) {
@@ -694,6 +696,14 @@ export function createItemUnitsRelationsPage(container) {
     defaultSort: null,
     columns: relationColumns,
     detailTitle: (rel) => `${getItemName(rel)} — ${rel.unit ? getUnitName(rel) : "غير معينة"}`,
+    detailMeta: (rel) => `ربط وحدات الأصناف • ${rel.is_base ? "وحدة أساسية" : "وحدة فرعية"}`,
+    detailHero: (rel) => ({
+      label: "معامل التحويل",
+      value: `× ${formatNumber(rel.conversion_factor ?? 1, 6)}`,
+      sub: rel.is_base ? "الوحدة المرجعية الأساسية للصنف" : `مقابل الوحدة الأساسية للصنف`,
+      asideLabel: "سعر الشراء الاسترشادي",
+      asideValue: formatOptionalPriceDisplay(rel.purchase_price),
+    }),
     detailFields: (rel) => [
       { label: "اسم الصنف", value: el("strong", { text: getItemName(rel) }) },
       { label: "الوحدة", value: rel.unit ? getUnitName(rel) : "غير معينة" },

@@ -16,12 +16,20 @@ import { createProductionDetailsPage } from "./pages/productionDetailsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { PENDING_PRODUCTION_RECIPE_KEY, createProductionPage } from "./pages/productionPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
+import { createSystemSettingsPage } from "./pages/systemSettingsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
 import {
   applyKpisVisible,
   getStoredKpisVisible,
   toggleKpisVisible,
 } from "./services/kpiVisibilityService.js";
+import {
+  applyModalStyle,
+  applyShortcutHints,
+  getStoredModalStyleId,
+  getStoredShortcutHints,
+} from "./services/modalStyleService.js";
+import { systemSettingsService } from "./services/systemSettingsService.js";
 import { clearChildren } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
 import { shortcutManager } from "./utils/shortcuts.js";
@@ -105,6 +113,16 @@ const ROUTES = {
     title: "أنواع العمليات وقواعد التوجيه",
     subtitle: "التحكم الديناميكي في قواعد الحسابات المسموحة والحسابات الافتراضية والاختصارات السريعة لكل عملية",
     createPage: createOperationTypesPage,
+  },
+  "system-settings": {
+    title: "إعدادات النظام",
+    subtitle: "تخصيص نمط النوافذ والمظهر وتفضيلات سرعة الإدخال وتجربة الاستخدام في جميع الشاشات",
+    createPage: (el, ctx) =>
+      createSystemSettingsPage(el, {
+        onSettingsApplied: (settings) => {
+          ctx?.onSettingsApplied?.(settings);
+        },
+      }),
   },
 };
 
@@ -262,6 +280,7 @@ function initKpiToggle() {
   const toggleKpis = () => {
     const next = toggleKpisVisible({ persist: true });
     syncKpiToggleUI(next);
+    systemSettingsService.saveSettings({ kpis_visible_default: next }, { applyImmediately: false });
     return next;
   };
 
@@ -275,7 +294,7 @@ function initKpiToggle() {
     }
   });
 
-  return { toggleKpis };
+  return { toggleKpis, syncKpiToggleUI };
 }
 
 async function resolveBackendHealth() {
@@ -302,7 +321,11 @@ async function bootstrap() {
   const themeSlotEl = document.getElementById("theme-switcher-slot");
   const shortcutsBtn = document.getElementById("shortcuts-help-btn");
   const { closeSidebar, toggleSidebar } = initSidebarToggle();
-  const { toggleKpis } = initKpiToggle();
+  const { toggleKpis, syncKpiToggleUI } = initKpiToggle();
+
+  // Apply cached modal style and shortcut hints immediately (zero flash)
+  applyModalStyle(getStoredModalStyleId(), { persist: false });
+  applyShortcutHints(getStoredShortcutHints(), { persist: false });
 
   let activeRoute = null;
   let activePage = null;
@@ -344,14 +367,22 @@ async function bootstrap() {
     document.title = `نظام إدارة التصنيع الذكي | ${title}`;
     activeRoute = route;
     persistRoute(route, { updateHash });
-    activePage = createPage(mainEl, { navigate: navigateToRoute });
+    activePage = createPage(mainEl, {
+      navigate: navigateToRoute,
+      onSettingsApplied: (settings) => {
+        themeSwitcher?.syncTheme?.(settings.theme_id);
+        syncKpiToggleUI(Boolean(settings.kpis_visible_default));
+      },
+    });
     return activePage;
   }
 
   const themeSwitcher = mountThemeSwitcher(themeSlotEl, {
     onThemeChange: (theme) => {
       showToast(`تم تفعيل ثيم "${theme.name}"`, "success", 2500);
+      systemSettingsService.saveSettings({ theme_id: theme.id }, { applyImmediately: false });
     },
+    onOpenSettings: () => navigateToRoute("system-settings"),
   });
 
   if (shortcutsBtn) {
@@ -484,6 +515,14 @@ async function bootstrap() {
   });
 
   backendOnline = await resolveBackendHealth();
+  if (backendOnline) {
+    systemSettingsService.getSettings({ syncDom: true }).then((res) => {
+      if (res?.synced && res.settings) {
+        themeSwitcher?.syncTheme?.(res.settings.theme_id);
+        syncKpiToggleUI(Boolean(res.settings.kpis_visible_default));
+      }
+    });
+  }
   mountRoute(readInitialRoute()).mount();
   renderNav();
 }

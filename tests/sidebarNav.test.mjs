@@ -92,8 +92,9 @@ test("sidebar navigation defaults to daily-transactions, orders sections logical
     // Ensure all live items have valid routes in app.js
     const appSource = fs.readFileSync(path.join(ROOT, "frontend/js/app.js"), "utf8");
     const liveItems = getLiveNavItems();
-    assert.equal(liveItems.length, 13);
+    assert.equal(liveItems.length, 14);
     assert.equal(liveItems[0].id, "daily-transactions");
+    assert.ok(liveItems.some((i) => i.id === "system-settings"));
     // Numeric shortcuts are disabled entirely (positional numbering used
     // to silently reassign keys when screens were inserted).
     assert.ok(liveItems.every((i) => i.shortcutKey === null));

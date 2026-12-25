@@ -277,12 +277,10 @@ export function createItemFamiliesPage(container) {
         : isDuplicate
           ? `نسخ عائلة: ${duplicateFrom.name}`
           : "إضافة عائلة صنف جديدة",
+      variant: "form",
+      eyebrow: "عائلات الأصناف",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +366,8 @@ export function createItemFamiliesPage(container) {
     defaultSort: null,
     columns: familyColumns,
     isRowInactive: (family) => !family.is_active,
-    detailTitle: (family) => `بيانات العائلة: ${family.name}`,
+    detailTitle: (family) => family.name,
+    detailMeta: () => "عائلات الأصناف",
     detailFields: (family) => [
       { label: "اسم عائلة الصنف", value: el("strong", { text: family.name }) },
       { label: "الملاحظات", value: family.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },

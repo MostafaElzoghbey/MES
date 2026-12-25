@@ -324,7 +324,18 @@ export function createSearchableSelect({
 
   trigger.addEventListener("keydown", (e) => {
     if (isDisabled) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+      e.preventDefault();
+      open("");
+    } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.shiftKey) {
+        // Let modal Enter/Shift+Enter navigation move to the previous field
+        return;
+      }
+      if (currentValue && findOption(currentValue) && trigger.closest(".modal-dialog form")) {
+        // Already selected inside a modal form: let central Enter handler advance to next field
+        return;
+      }
       e.preventDefault();
       open("");
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -355,10 +366,12 @@ export function createSearchableSelect({
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
+      e.stopPropagation();
       const chosen = filteredOptions[activeIndex];
       if (chosen && !chosen.disabled) {
         selectValue(chosen.value, { emit: true });
         close({ restoreFocus: true });
+        trigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
       }
     } else if (e.key === "Escape") {
       e.preventDefault();

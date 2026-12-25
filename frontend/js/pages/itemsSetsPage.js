@@ -277,12 +277,10 @@ export function createItemsSetsPage(container) {
         : isDuplicate
           ? `نسخ فئة: ${duplicateFrom.name}`
           : "إضافة فئة صنف جديدة",
+      variant: "form",
+      eyebrow: "فئات الأصناف",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +366,8 @@ export function createItemsSetsPage(container) {
     defaultSort: null,
     columns: itemSetColumns,
     isRowInactive: (itemSet) => !itemSet.is_active,
-    detailTitle: (itemSet) => `بيانات الفئة: ${itemSet.name}`,
+    detailTitle: (itemSet) => itemSet.name,
+    detailMeta: () => "فئات الأصناف",
     detailFields: (itemSet) => [
       { label: "اسم الصنف", value: el("strong", { text: itemSet.name }) },
       { label: "الملاحظات", value: itemSet.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },

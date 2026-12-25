@@ -1238,7 +1238,60 @@ export function createProductionPage(container) {
     defaultSort: { key: "transaction_date", direction: "desc" },
     columns: ledgerColumns,
     isRowInactive: (r) => r.status === "ملغى",
-    detailTitle: (r) => `تفاصيل حركة الإنتاج: ${r.transaction_number || ""}`,
+    detailShowStatusBadge: false,
+    detailTitle: (r) => getItemName(r.item, r.expand?.item) || r.transaction_number || "حركة إنتاج",
+    detailMeta: (r) => {
+      const groupCount = getTransactionGroupCountMap().get(normalizeText(r.transaction_number)) || 1;
+      return `عملية الإنتاج • ${r.transaction_number || "—"} • ${formatDateDmy(r.transaction_date)}${groupCount > 1 ? ` (${formatNumber(groupCount, 0)} سطور)` : ""}`;
+    },
+    detailBadges: (r) => [
+      r.transaction_type ? el("span", { className: "tx-type-pill tx-type-pill--production", text: r.transaction_type }) : null,
+      el("span", {
+        className: `tx-status-pill ${r.status === "ملغى" ? "tx-status-pill--cancelled" : r.status === "مسودة" ? "tx-status-pill--draft" : "tx-status-pill--approved"}`,
+        text: r.status || "معتمد",
+      }),
+    ].filter(Boolean),
+    detailAccentTone: (r) => (r.status === "ملغى" ? "danger" : r.status === "مسودة" ? "warning" : "success"),
+    detailHero: (r) => {
+      const meta = extractProductionMeta(r.notes);
+      return {
+        label: "الكمية المنفّذة",
+        value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+        sub: meta.recipeName ? `الوصفة: ${meta.recipeName} (${meta.sectionLabel})` : "حركة إنتاج فعلية",
+        tone: r.status === "ملغى" ? "danger" : r.status === "مسودة" ? "warning" : "default",
+      };
+    },
+    detailSections: (r) => {
+      const meta = extractProductionMeta(r.notes);
+      return [
+        {
+          type: "route",
+          title: "مسار حركة الإنتاج",
+          fromLabel: "من مخزن / حساب",
+          fromValue: getAccountName(r.from_account, r.expand?.from_account),
+          toLabel: "إلى مخزن / حساب",
+          toValue: getAccountName(r.to_account, r.expand?.to_account),
+        },
+        {
+          type: "metrics",
+          title: "بيانات البند والتشغيل",
+          items: [
+            { label: "الصنف", value: getItemName(r.item, r.expand?.item) },
+            { label: "الكمية", value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`, accent: true },
+            { label: "نوع الحركة", value: r.transaction_type || "—" },
+            { label: "الوصفة", value: meta.recipeName || "—" },
+          ],
+        },
+        { type: "notes", title: "الملاحظات", value: meta.userNotes || "لا توجد ملاحظات." },
+        {
+          type: "audit",
+          items: [
+            { icon: "clock", label: "تاريخ الإضافة", value: formatDateTime(r.created) },
+            { icon: "clock", label: "آخر تحديث", value: formatDateTime(r.updated) },
+          ],
+        },
+      ];
+    },
     detailFields: (r) => {
       const meta = extractProductionMeta(r.notes);
       const groupCount = getTransactionGroupCountMap().get(normalizeText(r.transaction_number)) || 1;
