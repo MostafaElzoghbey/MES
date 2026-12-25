@@ -378,37 +378,61 @@ export function openModal({
   ]);
 
   // Row Navigation Pager (▲/▼)
+  // الحالة حية: قد تتغير الصفوف أثناء فتح النافذة (تحديث جدول خارجي)،
+  // لذا تُحسب من rowNav.getState() عند توفرها وتُحدَّث الأزرار والعداد في مكانها.
+  let rowNavState = rowNav ? { ...rowNav } : null;
   let rowNavEl = null;
+  let rowNavPrevBtn = null;
+  let rowNavNextBtn = null;
+  let rowNavCounterEl = null;
+
+  function refreshRowNavState(nextState = null) {
+    if (!rowNav) return true;
+    const state = nextState || (typeof rowNav.getState === "function" ? rowNav.getState() : rowNavState);
+    if (!state) return true;
+    rowNavState = { ...rowNav, ...state };
+    if (state.exists === false) return false;
+    if (rowNavPrevBtn) rowNavPrevBtn.disabled = !rowNavState.canPrev;
+    if (rowNavNextBtn) rowNavNextBtn.disabled = !rowNavState.canNext;
+    if (rowNavCounterEl) {
+      rowNavCounterEl.textContent = `${(rowNavState.currentIndex ?? -1) + 1}/${rowNavState.total ?? 0}`;
+    }
+    if (rowNavEl) rowNavEl.hidden = !(rowNavState.total > 1);
+    return true;
+  }
+
   if (rowNav && rowNav.total > 1) {
-    const prevBtn = el("button", {
+    rowNavPrevBtn = el("button", {
       type: "button",
       className: "modal-row-nav__btn",
       "aria-label": "السجل السابق",
       disabled: !rowNav.canPrev,
       onClick: () => {
-        if (rowNav.canPrev && typeof rowNav.onPrev === "function") rowNav.onPrev();
+        if (refreshRowNavState() && rowNavState?.canPrev && typeof rowNav.onPrev === "function") rowNav.onPrev();
       },
     }, [createIcon("chevronUp", { size: 14 })]);
-    setTooltip(prevBtn, "السجل السابق", "Alt+↑");
+    setTooltip(rowNavPrevBtn, "السجل السابق", "Alt+↑");
 
-    const nextBtn = el("button", {
+    rowNavNextBtn = el("button", {
       type: "button",
       className: "modal-row-nav__btn",
       "aria-label": "السجل التالي",
       disabled: !rowNav.canNext,
       onClick: () => {
-        if (rowNav.canNext && typeof rowNav.onNext === "function") rowNav.onNext();
+        if (refreshRowNavState() && rowNavState?.canNext && typeof rowNav.onNext === "function") rowNav.onNext();
       },
     }, [createIcon("chevronDown", { size: 14 })]);
-    setTooltip(nextBtn, "السجل التالي", "Alt+↓");
+    setTooltip(rowNavNextBtn, "السجل التالي", "Alt+↓");
+
+    rowNavCounterEl = el("span", {
+      className: "modal-row-nav__counter",
+      text: `${rowNav.currentIndex + 1}/${rowNav.total}`,
+    });
 
     rowNavEl = el("div", { className: "modal-row-nav", role: "group", "aria-label": "التنقل بين السجلات" }, [
-      prevBtn,
-      el("span", {
-        className: "modal-row-nav__counter",
-        text: `${rowNav.currentIndex + 1}/${rowNav.total}`,
-      }),
-      nextBtn,
+      rowNavPrevBtn,
+      rowNavCounterEl,
+      rowNavNextBtn,
     ]);
   }
 
@@ -536,12 +560,14 @@ export function openModal({
     }
 
     if (rowNav && e.altKey && !e.ctrlKey && !e.metaKey) {
-      if (e.key === "ArrowUp" && rowNav.canPrev && typeof rowNav.onPrev === "function") {
+      // حدّث الحالة الحية أولًا حتى لا تعتمد الحركة على لقطة فتح النافذة.
+      if (refreshRowNavState() === false) return;
+      if (e.key === "ArrowUp" && rowNavState?.canPrev && typeof rowNav.onPrev === "function") {
         e.preventDefault();
         rowNav.onPrev();
         return;
       }
-      if (e.key === "ArrowDown" && rowNav.canNext && typeof rowNav.onNext === "function") {
+      if (e.key === "ArrowDown" && rowNavState?.canNext && typeof rowNav.onNext === "function") {
         e.preventDefault();
         rowNav.onNext();
         return;
@@ -624,6 +650,8 @@ export function openModal({
     });
   }
 
+  // على المستدعي تحديث حالة التنقل عند تغيّر الصفوف؛ القيمة false تعني أن الصف الحالي اختفى.
+  handleClose.refreshRowNavState = refreshRowNavState;
   return handleClose;
 }
 

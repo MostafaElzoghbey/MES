@@ -129,6 +129,28 @@ function writeStoredHiddenColumns(tableId, hiddenKeys) {
   }
 }
 
+/**
+ * الحالة الحية لتنقل تفاصيل الصف: تُحسب من الصفوف الحالية في كل مرة
+ * (لا من لقطة فتح النافذة) حتى تبقى الأزرار والعداد صحيحة بعد أي تحديث.
+ */
+export function resolveDetailRowNavState(items = [], currentRowId = null, getRowIdFn = (row) => row?.id) {
+  const list = Array.isArray(items) ? items : [];
+  const idx =
+    currentRowId === null || currentRowId === undefined || currentRowId === ""
+      ? -1
+      : list.findIndex((r) => getRowIdFn(r) === currentRowId);
+  if (idx < 0) {
+    return { exists: false, currentIndex: -1, total: list.length, canPrev: false, canNext: false };
+  }
+  return {
+    exists: true,
+    currentIndex: idx,
+    total: list.length,
+    canPrev: idx > 0,
+    canNext: idx < list.length - 1,
+  };
+}
+
 export function createDataTable(config) {
   const {
     id = "default",
@@ -261,6 +283,9 @@ export function createDataTable(config) {
   let refreshBtnEl = null;
   const quickSelectMap = new Map();
   const shortcutCleanups = [];
+
+  let activeDetailClose = null;
+  let activeDetailRowId = null;
 
   let activeFilterPopoverCleanup = null;
 
@@ -1092,6 +1117,20 @@ export function createDataTable(config) {
     }
   }
 
+  // عند تحديث الصفوف (بحث/فلتر/فرز/بيانات جديدة) حدّث عدّاد وأزرار نافذة
+  // التفاصيل المفتوحة من الصفوف الحالية، وأغلقها إن اختفى صفها الحالي.
+  function syncActiveDetailRowNav(processedItems) {
+    if (!activeDetailClose) return;
+    const navState = resolveDetailRowNavState(processedItems, activeDetailRowId, getRowId);
+    if (!navState.exists) {
+      if (activeDetailRowId === null || activeDetailRowId === undefined || activeDetailRowId === "") return;
+      const closeActive = activeDetailClose;
+      closeActive();
+      return;
+    }
+    activeDetailClose.refreshRowNavState?.(navState);
+  }
+
   function renderDetailFieldValue(val) {
     return val instanceof Node
       ? val
@@ -1225,13 +1264,14 @@ export function createDataTable(config) {
             total: processedItems.length,
             canPrev: currentIndex > 0,
             canNext: currentIndex < processedItems.length - 1,
+            getState: () => resolveDetailRowNavState(getProcessed().items || [], rowId, getRowId),
             onPrev: () => {
               // أعد حساب الصفوف من الحالة الحالية بدل لقطة فتح النافذة:
               // قد تكون تغيّرت البيانات/البحث/الترتيب أثناء التصفح.
               const items = getProcessed().items || [];
-              const idx = items.findIndex((r) => getRowId(r) === rowId);
-              if (idx <= 0) return;
-              const prevRow = items[idx - 1];
+              const navState = resolveDetailRowNavState(items, rowId, getRowId);
+              if (!navState.exists || navState.currentIndex <= 0) return;
+              const prevRow = items[navState.currentIndex - 1];
               if (prevRow) {
                 isSteppingRow = true;
                 openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
@@ -1239,9 +1279,9 @@ export function createDataTable(config) {
             },
             onNext: () => {
               const items = getProcessed().items || [];
-              const idx = items.findIndex((r) => getRowId(r) === rowId);
-              if (idx < 0 || idx >= items.length - 1) return;
-              const nextRow = items[idx + 1];
+              const navState = resolveDetailRowNavState(items, rowId, getRowId);
+              if (!navState.exists || navState.currentIndex >= items.length - 1) return;
+              const nextRow = items[navState.currentIndex + 1];
               if (nextRow) {
                 isSteppingRow = true;
                 openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
@@ -1438,11 +1478,17 @@ export function createDataTable(config) {
       body: bodyNodes,
       footerEnd: footerEnd.length > 0 ? footerEnd : null,
       onClose: () => {
+        if (activeDetailClose === close) {
+          activeDetailClose = null;
+          activeDetailRowId = null;
+        }
         if (!isSteppingRow) {
           syncInspectingRowHighlight(null);
         }
       },
     });
+    activeDetailClose = close;
+    activeDetailRowId = rowId;
   }
 
   function isInteractiveTarget(target) {
@@ -3315,6 +3361,7 @@ export function createDataTable(config) {
     if (!bodySlot) return;
 
     const { processed, pageInfo } = getPagedData();
+    syncActiveDetailRowNav(processed.items);
 
     if (countSubtitleEl) {
       countSubtitleEl.textContent = `يعرض ${formatNumber(processed.filteredCount, 0)} من أصل ${formatNumber(processed.totalCount, 0)} ${itemLabel}`;

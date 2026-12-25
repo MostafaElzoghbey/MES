@@ -453,3 +453,39 @@ test("buildPrintDocumentHtml renders quantity+unit cells number-first instead of
   // Plain numeric cells are untouched.
   assert.match(html, /<td class="col-align-num ltr-num">12\.5<\/td>/);
 });
+
+test("buildPrintDocumentHtml keeps structured quantity+unit rendering for digit-containing units", () => {
+  const html = buildPrintDocumentHtml({
+    title: "سجل الإنتاج",
+    rows: [{ quantity: 4, viaText: 7 }],
+    columns: [
+      {
+        key: "quantity",
+        label: "الكمية والوحدة",
+        type: "number",
+        // Structured parts: unit contains digits and must not fall back to LTR text.
+        printQtyUnit: () => ({ quantity: "4", unit: "شيكارة25ك" }),
+      },
+      {
+        key: "viaText",
+        label: "كمية نصية",
+        type: "number",
+        // Regex fallback path: unit starts with a letter but contains digits later.
+        printValue: () => "7 شيكارة25ك",
+      },
+    ],
+    showRowNumbers: false,
+  });
+
+  assert.match(
+    html,
+    /<span class="qty-with-unit"><span class="ltr-num">4<\/span><span class="qty-unit-name">شيكارة25ك<\/span><\/span>/
+  );
+  assert.match(
+    html,
+    /<span class="qty-with-unit"><span class="ltr-num">7<\/span><span class="qty-unit-name">شيكارة25ك<\/span><\/span>/
+  );
+  // Neither cell uses the plain LTR fallback for the combined text.
+  assert.doesNotMatch(html, /<td class="col-align-num ltr-num">4 شيكارة25ك<\/td>/);
+  assert.doesNotMatch(html, /<td class="col-align-num ltr-num">7 شيكارة25ك<\/td>/);
+});

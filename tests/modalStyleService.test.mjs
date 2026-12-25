@@ -140,6 +140,13 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   assert.doesNotMatch(dtxSrc, /دفتر الحركات اليومية • \$\{initialTxNumber\}/);
   assert.doesNotMatch(dtxSrc, /footerStart:\s*\[cancelBtn\]/);
 
+  // Segmented pills stay keyboard-reachable (roving tabindex) and expose
+  // their selected state to screen readers.
+  const pillsSegment = dtxSrc.match(/function renderSelectPills\([\s\S]*?\n    \}\n\n    const typeSegGroup/);
+  assert.ok(pillsSegment, "renderSelectPills must exist");
+  assert.match(pillsSegment[0], /"aria-pressed":\s*String\(isActive\)/, "segmented pills must expose aria-pressed");
+  assert.match(pillsSegment[0], /tabIndex:\s*isActive \? 0 : -1/, "segmented pills must use roving tabindex");
+
   // systemSettingsPage preserves style across preview tabs and updates in place without jumping scroll
   assert.match(settingsPageSrc, /function syncSettingsUi\(/);
   assert.doesNotMatch(cssSrc, /\.settings-page\s*\{[^}]*max-width:\s*1180px/);

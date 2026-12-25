@@ -113,6 +113,16 @@ export function formatPrintCellValue(row, col) {
     return pv === null || pv === undefined || pv === "" ? "—" : String(pv);
   }
 
+  // أجزاء مهيكلة (كمية + وحدة) لمنع انعكاس ترتيب القراءة في الطباعة؛
+  // النص المجمع هنا لقياس العرض فقط، والبناء يستخدم الأجزاء مباشرة.
+  if (typeof col.printQtyUnit === "function") {
+    const parts = col.printQtyUnit(row);
+    const quantity = parts?.quantity ?? "";
+    const unit = parts?.unit ?? "";
+    const text = `${quantity} ${unit}`.trim();
+    return text === "" ? "—" : text;
+  }
+
   let raw = getColumnRawValue(row, col);
 
   // If the underlying field holds nested objects (e.g. BOM recipe lines), prefer searchValue / exportValue
@@ -629,10 +639,20 @@ export function buildPrintDocumentContent({
                 align === "num" ? "col-align-num" : "col-align-text",
                 isNumericLike ? "ltr-num" : "",
               ].filter(Boolean).join(" ");
+              // أجزاء مهيكلة أولًا: تصلح حتى لو احتوت الوحدة على أرقام (مثل "شيكارة25ك").
+              if (typeof col.printQtyUnit === "function") {
+                const parts = col.printQtyUnit(row);
+                const quantityText = String(parts?.quantity ?? "");
+                const unitText = String(parts?.unit ?? "");
+                if (quantityText.trim() !== "" && unitText.trim() !== "") {
+                  return `<td class="col-align-num"><span class="qty-with-unit"><span class="ltr-num">${escapePrintHtml(quantityText)}</span><span class="qty-unit-name">${escapePrintHtml(unitText)}</span></span></td>`;
+                }
+              }
               // قيمة رقمية بلا وحدة تُطبع كما هي؛ أما "رقم + وحدة" (من printValue)
               // فتُفصل لعنصرين حتى يظهر الرقم أولًا في ترتيب القراءة العربي.
-              const qtyUnitMatch = isNumericLike ? text.match(/^(-?[\d,]+(?:\.\d+)?)\s+(\S.*)$/) : null;
-              if (qtyUnitMatch && !/\d/.test(qtyUnitMatch[2])) {
+              // الوحدة يجب أن تبدأ بحرف (لا برقم) حتى لا تُفصل قيم مثل تاريخين.
+              const qtyUnitMatch = isNumericLike ? text.match(/^(-?[\d,]+(?:\.\d+)?)\s+(\p{L}.*)$/u) : null;
+              if (qtyUnitMatch) {
                 const qtyCls = align === "num" ? "col-align-num" : "col-align-text";
                 return `<td class="${qtyCls}"><span class="qty-with-unit"><span class="ltr-num">${escapePrintHtml(qtyUnitMatch[1])}</span><span class="qty-unit-name">${escapePrintHtml(qtyUnitMatch[2])}</span></span></td>`;
               }

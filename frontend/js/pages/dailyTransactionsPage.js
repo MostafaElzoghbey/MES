@@ -1135,6 +1135,7 @@ export function createDailyTransactionsPage(container) {
             // Roving tabindex: الزر النشط فقط في مسار Tab، وبقية الأزرار
             // تُبلغ بالأسهم. بدونه تضيع لوحة المفاتيح تمامًا إذ تُخفى القائمة الأصلية.
             tabIndex: isActive ? 0 : -1,
+            "aria-pressed": String(isActive),
             className: `wb-seg-btn modal-skip-enter${isActive ? " is-active" : ""}`,
             disabled: Boolean(selectEl.disabled || opt.disabled),
             dataset: { pillValue: opt.value },

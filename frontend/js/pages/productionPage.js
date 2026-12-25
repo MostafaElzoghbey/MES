@@ -1161,8 +1161,12 @@ export function createProductionPage(container) {
       label: "الكمية والوحدة",
       type: "number",
       sortable: true,
-      // الطباعة تعكس الشاشة تمامًا: الكمية بدقة العرض (6) ومعها الوحدة.
-      printValue: (r) => `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+      // الطباعة تعكس الشاشة تمامًا: الكمية بدقة العرض (6) ومعها الوحدة كأجزاء
+      // مهيكلة، حتى لو احتوت الوحدة على أرقام (مثل "شيكارة25ك").
+      printQtyUnit: (r) => ({
+        quantity: formatNumber(r.quantity, 6),
+        unit: getUnitName(r.unit, r.expand?.unit),
+      }),
       renderCell: (r) => renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
     },
     {

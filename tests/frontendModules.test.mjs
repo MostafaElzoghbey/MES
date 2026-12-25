@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveDetailRowNavState } from "../frontend/js/components/dataTable.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -210,7 +211,12 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.doesNotMatch(pmSrc, /print-preview-badge ltr-num/, "print preview badge must stay RTL with isolated numbers");
   assert.match(pmSrc, /attachShadow\(\{\s*mode:\s*"open"\s*\}\)/, "live preview must use isolated Shadow DOM to eliminate nested iframe scroll traps");
   assert.doesNotMatch(pmSrc, /<iframe|el\("iframe"/, "print preview must not nest a scrollable iframe");
-  assert.match(cssSrc, /\.print-preview-canvas\s*\{[^}]*overflow-x:\s*auto;\s*[^}]*overflow-y:\s*hidden;/, "mobile preview must only scroll horizontally so vertical scroll never traps the modal");
+  // Scoped to the mobile (max-width: 960px) block: a matching rule elsewhere
+  // in the stylesheet must not satisfy this assertion.
+  const mobilePrintBlock = cssSrc.match(/@media\s*\(max-width:\s*960px\)\s*\{[\s\S]*?(?=\n@media\s*\(max-width:\s*540px\))/);
+  assert.ok(mobilePrintBlock, "mobile print-preview media block (max-width: 960px) must exist");
+  assert.match(mobilePrintBlock[0], /\.print-preview-canvas\s*\{[^}]*overflow-x:\s*auto;\s*[^}]*overflow-y:\s*hidden;/, "mobile preview must only scroll horizontally so vertical scroll never traps the modal");
+  assert.doesNotMatch(mobilePrintBlock[0], /\.print-preview-canvas\s*\{[^}]*overflow-y:\s*visible;/, "mobile preview must not compute overflow-y:visible to auto and trap vertical scrolling");
   assert.match(pmSrc, /onPreviewPointerDown/, "print preview must support direct mouse drag horizontal scrolling");
   assert.doesNotMatch(pmSrc, /e\.pointerType !== "mouse" \|\| !e\.shiftKey/, "direct mouse drag must work without Shift");
   assert.match(pmSrc, /onPreviewWheel/, "print preview must support Shift+MouseWheel horizontal scrolling");
@@ -223,4 +229,47 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.match(msSrc, /showSearch === "auto"/, "multiSelect must support auto search visibility");
   assert.match(msSrc, /close\(\)\s*\{/, "multiSelect must expose close() for sibling popover coordination");
   assert.match(cssSrc, /\.multi-select__search-wrap\[hidden\]\s*\{\s*display:\s*none;/, "hidden multiSelect search wrap must stay hidden");
+});
+
+test("resolveDetailRowNavState recomputes modal navigation from live rows and marks removed rows", () => {
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+
+  // Middle row: both directions available, counter reflects the live position.
+  assert.deepEqual(resolveDetailRowNavState(rows, "b"), {
+    exists: true,
+    currentIndex: 1,
+    total: 3,
+    canPrev: true,
+    canNext: true,
+  });
+
+  // After the set shrinks, the same row id repositions instead of keeping a
+  // stale modal-open snapshot (buttons and counter follow current state).
+  assert.deepEqual(resolveDetailRowNavState([{ id: "b" }, { id: "c" }], "c"), {
+    exists: true,
+    currentIndex: 1,
+    total: 2,
+    canPrev: true,
+    canNext: false,
+  });
+
+  // A removed row is reported as not existing so the open modal can close.
+  assert.deepEqual(resolveDetailRowNavState([{ id: "a" }, { id: "c" }], "b"), {
+    exists: false,
+    currentIndex: -1,
+    total: 2,
+    canPrev: false,
+    canNext: false,
+  });
+
+  // Edges and empty input never enable navigation.
+  assert.deepEqual(resolveDetailRowNavState(rows, "a"), {
+    exists: true,
+    currentIndex: 0,
+    total: 3,
+    canPrev: false,
+    canNext: true,
+  });
+  assert.equal(resolveDetailRowNavState([], "a").exists, false);
+  assert.equal(resolveDetailRowNavState(rows, null).exists, false);
 });
