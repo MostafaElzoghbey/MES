@@ -236,6 +236,11 @@ export function mountThemeSwitcher(container, { onThemeChange = null, onOpenSett
       const next = getThemeById(themeId);
       currentThemeId = next.id;
       renderTrigger();
+      // إن كانت القائمة مفتوحة أعد بناءها حتى تعكس الثيم الجديد فورًا.
+      if (isOpen) {
+        closePopover();
+        openPopover();
+      }
     },
     toggle: openPopover,
     destroy: closePopover,

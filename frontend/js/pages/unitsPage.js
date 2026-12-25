@@ -165,14 +165,6 @@ export function createUnitsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه الوحدة والبدء فوراً في إضافة وحدة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {

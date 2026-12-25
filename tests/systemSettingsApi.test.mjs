@@ -105,11 +105,18 @@ test("PocketBase systemSettings API, migration seed, validation, and delete prot
   });
   assert.equal(badThemeRes.status, 400);
 
-  // 4. Deleting default singleton record is blocked (deleteRule is null)
+  // 4. Deleting default singleton record is blocked (deleteRule is null).
+  // A denied response alone is not enough (404 could also mean "record is
+  // missing"), so verify the seeded record still exists afterwards.
   const delRes = await fetch(`${BASE_URL}/api/collections/systemSettings/records/${def.id}`, {
     method: "DELETE",
   });
-  assert.ok(delRes.status === 403 || delRes.status === 404 || delRes.status === 400);
+  assert.ok([400, 403, 404].includes(delRes.status), `delete must be denied, got HTTP ${delRes.status}`);
+  const afterDeleteRes = await fetch(`${BASE_URL}/api/collections/systemSettings/records/${def.id}`);
+  assert.equal(afterDeleteRes.status, 200);
+  const afterDelete = await afterDeleteRes.json();
+  assert.equal(afterDelete.id, def.id);
+  assert.equal(afterDelete.key, "default");
 
   // 5. Static CSS and JS assets for new settings page are served cleanly
   const cssRes = await fetch(`${BASE_URL}/css/modals.css`);

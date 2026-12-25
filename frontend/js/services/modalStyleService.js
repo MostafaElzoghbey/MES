@@ -2,6 +2,8 @@
  * خدمة إدارة أنماط النوافذ وتفضيلات تجربة الاستخدام السريعة (حفظ فوري محلياً + مزامنة مع الإعدادات).
  */
 
+import { resolveStorage } from "../utils/storage.js";
+
 export const MODAL_STYLE_STORAGE_KEY = "mes_modal_style";
 export const DEFAULT_MODAL_STYLE_ID = "executive-dialog";
 export const MODAL_STYLE_ATTR = "data-modal-style";
@@ -60,9 +62,9 @@ export function getModalStyleById(styleId) {
   return MODAL_STYLES.find((s) => s.id === styleId) || MODAL_STYLES.find((s) => s.id === DEFAULT_MODAL_STYLE_ID) || MODAL_STYLES[0];
 }
 
-export function getStoredModalStyleId(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function getStoredModalStyleId(storage = undefined) {
   try {
-    const saved = storage?.getItem(MODAL_STYLE_STORAGE_KEY);
+    const saved = resolveStorage(storage)?.getItem(MODAL_STYLE_STORAGE_KEY);
     return isValidModalStyleId(saved) ? saved : DEFAULT_MODAL_STYLE_ID;
   } catch (_) {
     return DEFAULT_MODAL_STYLE_ID;
@@ -73,11 +75,12 @@ export function applyModalStyle(
   styleId,
   {
     root = typeof document !== "undefined" ? document.documentElement : null,
-    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    storage = undefined,
     persist = true,
   } = {}
 ) {
   const style = getModalStyleById(styleId);
+  storage = resolveStorage(storage);
 
   if (root) {
     root.setAttribute(MODAL_STYLE_ATTR, style.id);
@@ -94,9 +97,9 @@ export function applyModalStyle(
   return style;
 }
 
-export function getStoredShortcutHints(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function getStoredShortcutHints(storage = undefined) {
   try {
-    const saved = storage?.getItem(SHORTCUT_HINTS_STORAGE_KEY);
+    const saved = resolveStorage(storage)?.getItem(SHORTCUT_HINTS_STORAGE_KEY);
     if (saved === "1") return true;
     if (saved === "0") return false;
     return DEFAULT_SHORTCUT_HINTS;
@@ -109,11 +112,12 @@ export function applyShortcutHints(
   enabled,
   {
     root = typeof document !== "undefined" ? document.documentElement : null,
-    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    storage = undefined,
     persist = true,
   } = {}
 ) {
   const next = Boolean(enabled);
+  storage = resolveStorage(storage);
   if (root) {
     root.setAttribute(SHORTCUT_HINTS_ATTR, next ? "true" : "false");
   }
@@ -129,7 +133,7 @@ export function applyShortcutHints(
 
 export function isShortcutHintsEnabled({
   root = typeof document !== "undefined" ? document.documentElement : null,
-  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  storage = undefined,
 } = {}) {
   const attr = root?.getAttribute?.(SHORTCUT_HINTS_ATTR);
   if (attr === "true") return true;
@@ -137,9 +141,9 @@ export function isShortcutHintsEnabled({
   return getStoredShortcutHints(storage);
 }
 
-export function getStoredRowNavigation(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function getStoredRowNavigation(storage = undefined) {
   try {
-    const saved = storage?.getItem(ROW_NAVIGATION_STORAGE_KEY);
+    const saved = resolveStorage(storage)?.getItem(ROW_NAVIGATION_STORAGE_KEY);
     if (saved === "1") return true;
     if (saved === "0") return false;
     return DEFAULT_ROW_NAVIGATION;
@@ -151,11 +155,12 @@ export function getStoredRowNavigation(storage = typeof localStorage !== "undefi
 export function applyRowNavigation(
   enabled,
   {
-    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    storage = undefined,
     persist = true,
   } = {}
 ) {
   const next = Boolean(enabled);
+  storage = resolveStorage(storage);
   if (persist && storage) {
     try {
       storage.setItem(ROW_NAVIGATION_STORAGE_KEY, next ? "1" : "0");

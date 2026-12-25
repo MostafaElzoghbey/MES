@@ -53,6 +53,56 @@ function getFormNavigableFields(formEl) {
   });
 }
 
+/**
+ * المنطق النقي لقرار التنقل بين الحقول (Enter / Shift+Enter / field-commit):
+ * - "focus": انتقل إلى الحقل صاحب الرقم index
+ * - "primary": انتهت الحقول — ركّز زر الحفظ الرئيسي في الفوتر
+ * - "none": لا انتقال
+ */
+export function resolveFieldAdvanceTarget({ currentIndex = -1, fieldCount = 0, direction = 1 } = {}) {
+  const count = Number(fieldCount);
+  const current = Number(currentIndex);
+  if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(current) || current < 0 || current >= count) {
+    return { action: "none" };
+  }
+  const target = current + (direction < 0 ? -1 : 1);
+  if (target >= count) return direction < 0 ? { action: "none" } : { action: "primary" };
+  if (target < 0) return { action: "none" };
+  return { action: "focus", index: target };
+}
+
+/**
+ * المنطق النقي لمصيدة Tab داخل النافذة:
+ * يعيد رقم العنصر المستهدف عند الالتفاف، أو null لترك السلوك الافتراضي.
+ */
+export function resolveTabTrapTarget({ activeIndex = -1, count = 0, shiftKey = false, inside = true } = {}) {
+  const total = Number(count);
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const current = Number(activeIndex);
+  if (!inside || !Number.isFinite(current) || current < 0 || current >= total) {
+    return shiftKey ? total - 1 : 0;
+  }
+  if (shiftKey && current === 0) return total - 1;
+  if (!shiftKey && current === total - 1) return 0;
+  return null;
+}
+
+/** المنطق النقي لمفاتيح قائمة «المزيد من الإجراءات» داخل النافذة. */
+export function getOverflowMenuKeyAction(key) {
+  switch (key) {
+    case "Escape":
+      return "close-restore";
+    case "Tab":
+      return "close";
+    case "ArrowDown":
+      return "next";
+    case "ArrowUp":
+      return "prev";
+    default:
+      return null;
+  }
+}
+
 function focusControlFast(target) {
   if (!target) return;
   target.focus({ preventScroll: false });
@@ -122,19 +172,26 @@ function createOverflowMenuControl(actions = [], onActionInvoke = null) {
 
   function onMenuKey(e) {
     if (!open || !menuEl) return;
-    if (e.key === "Escape") {
+    const action = getOverflowMenuKeyAction(e.key);
+    if (action === "close-restore") {
       e.preventDefault();
       e.stopPropagation();
       closeMenu({ restoreFocus: true });
       return;
     }
+    if (action === "close") {
+      // Tab: أغلق القائمة قبل أن تعالج مصيدة تركيز النافذة الحدث،
+      // ولا تمنع الافتراضي حتى ينتقل التركيز بصورة طبيعية.
+      closeMenu();
+      return;
+    }
     const items = [...menuEl.querySelectorAll(".modal-overflow-item:not(:disabled)")];
     if (items.length === 0) return;
     const idx = items.indexOf(document.activeElement);
-    if (e.key === "ArrowDown") {
+    if (action === "next") {
       e.preventDefault();
       items[(idx + 1) % items.length].focus();
-    } else if (e.key === "ArrowUp") {
+    } else if (action === "prev") {
       e.preventDefault();
       items[(idx <= 0 ? items.length : idx) - 1].focus();
     }
@@ -433,19 +490,17 @@ export function openModal({
     const idx = fields.indexOf(currentControl);
     if (idx === -1) return false;
 
-    const targetIdx = idx + direction;
-    if (targetIdx >= fields.length) {
-      if (direction > 0) {
-        const primaryBtn = dialog.querySelector('.modal-footer .btn-primary:not(:disabled)');
-        if (primaryBtn) {
-          primaryBtn.focus({ preventScroll: false });
-          return true;
-        }
+    const decision = resolveFieldAdvanceTarget({ currentIndex: idx, fieldCount: fields.length, direction });
+    if (decision.action === "primary") {
+      const primaryBtn = dialog.querySelector('.modal-footer .btn-primary:not(:disabled)');
+      if (primaryBtn) {
+        primaryBtn.focus({ preventScroll: false });
+        return true;
       }
       return false;
     }
-    if (targetIdx < 0) return false;
-    focusControlFast(fields[targetIdx]);
+    if (decision.action !== "focus") return false;
+    focusControlFast(fields[decision.index]);
     return true;
   }
 
@@ -534,14 +589,15 @@ export function openModal({
     if (e.key === "Tab") {
       const focusables = getFocusableElements(dialog);
       if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      const targetIndex = resolveTabTrapTarget({
+        activeIndex: focusables.indexOf(document.activeElement),
+        count: focusables.length,
+        shiftKey: e.shiftKey,
+        inside: dialog.contains(document.activeElement),
+      });
+      if (targetIndex !== null) {
         e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
-        e.preventDefault();
-        first.focus();
+        focusables[targetIndex].focus();
       }
     }
   };

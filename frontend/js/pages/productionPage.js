@@ -171,6 +171,15 @@ export function createProductionPage(container) {
     return getUnitMap().get(id)?.name || "وحدة غير معروفة";
   }
 
+  // كمية + وحدة بترتيب قراءة عربي صحيح: الرقم أولًا ثم الوحدة.
+  // النص العادي "4 كيلو" داخل صندوق LTR يجعل الوحدة يمين الرقم فتُقرأ قبله (نمط qty-with-unit في base.css).
+  function renderQtyWithUnit(quantity, unitName) {
+    return el("span", { className: "qty-with-unit" }, [
+      el("span", { className: "ltr-num", text: formatNumber(quantity, 6) }),
+      el("span", { className: "qty-unit-name", text: unitName }),
+    ]);
+  }
+
   function getAccountName(id, expanded = null) {
     if (expanded?.name) return expanded.name;
     if (!id) return "—";
@@ -1152,11 +1161,9 @@ export function createProductionPage(container) {
       label: "الكمية والوحدة",
       type: "number",
       sortable: true,
-      renderCell: (r) =>
-        el("span", {
-          className: "ltr-num",
-          text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
-        }),
+      // الطباعة تعكس الشاشة تمامًا: الكمية بدقة العرض (6) ومعها الوحدة.
+      printValue: (r) => `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+      renderCell: (r) => renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
     },
     {
       key: "status",
@@ -1245,7 +1252,7 @@ export function createProductionPage(container) {
       return `عملية الإنتاج • ${r.transaction_number || "—"} • ${formatDateDmy(r.transaction_date)}${groupCount > 1 ? ` (${formatNumber(groupCount, 0)} سطور)` : ""}`;
     },
     detailBadges: (r) => [
-      r.transaction_type ? el("span", { className: "tx-type-pill tx-type-pill--production", text: r.transaction_type }) : null,
+      r.transaction_type ? el("span", { className: `tx-type-pill tx-type-pill--${getOpTypeTone(r.transaction_type)}`, text: r.transaction_type }) : null,
       el("span", {
         className: `tx-status-pill ${r.status === "ملغى" ? "tx-status-pill--cancelled" : r.status === "مسودة" ? "tx-status-pill--draft" : "tx-status-pill--approved"}`,
         text: r.status || "معتمد",
@@ -1256,7 +1263,7 @@ export function createProductionPage(container) {
       const meta = extractProductionMeta(r.notes);
       return {
         label: "الكمية المنفّذة",
-        value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+        value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
         sub: meta.recipeName ? `الوصفة: ${meta.recipeName} (${meta.sectionLabel})` : "حركة إنتاج فعلية",
         tone: r.status === "ملغى" ? "danger" : r.status === "مسودة" ? "warning" : "default",
       };
@@ -1277,7 +1284,7 @@ export function createProductionPage(container) {
           title: "بيانات البند والتشغيل",
           items: [
             { label: "الصنف", value: getItemName(r.item, r.expand?.item) },
-            { label: "الكمية", value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`, accent: true },
+            { label: "الكمية", value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)), accent: true },
             { label: "نوع الحركة", value: r.transaction_type || "—" },
             { label: "الوصفة", value: meta.recipeName || "—" },
           ],
@@ -1310,7 +1317,7 @@ export function createProductionPage(container) {
         { label: "الصنف", value: el("strong", { text: getItemName(r.item, r.expand?.item) }) },
         {
           label: "الكمية والوحدة",
-          value: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
+          value: renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
         },
         { label: "الحالة", value: r.status || "—" },
         { label: "الملاحظات", fullWidth: true, value: meta.userNotes || "—" },
@@ -1355,10 +1362,7 @@ export function createProductionPage(container) {
           el("div", { className: "data-card-body" }, [
             el("div", { className: "tx-card-flow" }, [
               el("strong", { text: getItemName(r.item, r.expand?.item) }),
-              el("span", {
-                className: "ltr-num",
-                text: `${formatNumber(r.quantity, 6)} ${getUnitName(r.unit, r.expand?.unit)}`,
-              }),
+              renderQtyWithUnit(r.quantity, getUnitName(r.unit, r.expand?.unit)),
             ]),
             el("div", { className: "tx-card-flow" }, [
               el("span", { text: getAccountName(r.from_account, r.expand?.from_account) }),

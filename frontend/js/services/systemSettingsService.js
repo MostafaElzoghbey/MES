@@ -22,6 +22,7 @@ import {
   getStoredThemeId,
   isValidThemeId,
 } from "./themeService.js";
+import { resolveStorage } from "../utils/storage.js";
 
 const COLLECTION = "systemSettings";
 export const SETTINGS_KEY = "default";
@@ -63,7 +64,38 @@ export function normalizeSystemSettings(raw = null, fallback = DEFAULT_SYSTEM_SE
   };
 }
 
-export function getLocalSystemSettings(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+const SETTINGS_FIELDS = [
+  "modal_style",
+  "theme_id",
+  "kpis_visible_default",
+  "show_shortcut_hints",
+  "enable_row_navigation",
+];
+
+/**
+ * يستخرج من أي `patch` الحقول الصالحة فقط، بالقيم بعد التحقق.
+ * يُستخدم لإرسال الحقول المتغيرة فقط عند التعديل (PATCH)، حتى لا
+ * تطغى لقطة قديمة كاملة على خيارات غيّرها متصفح آخر في هذه الأثناء.
+ */
+export function validateSettingsPatch(patch = {}) {
+  const safePatch = patch && typeof patch === "object" ? patch : {};
+  const validated = {};
+  if (isValidModalStyleId(safePatch.modal_style)) validated.modal_style = safePatch.modal_style;
+  if (isValidThemeId(safePatch.theme_id)) validated.theme_id = safePatch.theme_id;
+  if (typeof safePatch.kpis_visible_default === "boolean") {
+    validated.kpis_visible_default = safePatch.kpis_visible_default;
+  }
+  if (typeof safePatch.show_shortcut_hints === "boolean") {
+    validated.show_shortcut_hints = safePatch.show_shortcut_hints;
+  }
+  if (typeof safePatch.enable_row_navigation === "boolean") {
+    validated.enable_row_navigation = safePatch.enable_row_navigation;
+  }
+  return validated;
+}
+
+export function getLocalSystemSettings(storage = undefined) {
+  storage = resolveStorage(storage);
   return normalizeSystemSettings({
     key: SETTINGS_KEY,
     modal_style: getStoredModalStyleId(storage),
@@ -78,10 +110,11 @@ export function applySettingsToDom(
   settings,
   {
     root = typeof document !== "undefined" ? document.documentElement : null,
-    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    storage = undefined,
     persist = true,
   } = {}
 ) {
+  storage = resolveStorage(storage);
   const normalized = normalizeSystemSettings(settings, DEFAULT_SYSTEM_SETTINGS);
   applyModalStyle(normalized.modal_style, { root, storage, persist });
   applyTheme(normalized.theme_id, { root, storage, persist });
@@ -103,10 +136,13 @@ export function applySettingsToDom(
 export function createSystemSettingsService({
   client = pbClient,
   root = typeof document !== "undefined" ? document.documentElement : null,
-  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  storage = undefined,
 } = {}) {
+  const resolvedStorage = resolveStorage(storage);
   let cachedRecordId = null;
   let saveSeq = 0;
+  let saveChain = Promise.resolve();
+  let hasUnsyncedLocalChanges = false;
 
   async function fetchDefaultRecord() {
     const query = new URLSearchParams({
@@ -120,33 +156,51 @@ export function createSystemSettingsService({
   }
 
   async function getSettings({ syncDom = false } = {}) {
-    const local = getLocalSystemSettings(storage);
     const seqAtStart = saveSeq;
     try {
       const record = await fetchDefaultRecord();
       if (!record) {
-        return { settings: local, synced: false, missing: true };
+        return { settings: getLocalSystemSettings(resolvedStorage), synced: false, missing: true };
       }
-      const normalized = normalizeSystemSettings(record, local);
-      if (syncDom && seqAtStart === saveSeq) {
-        applySettingsToDom(normalized, { root, storage, persist: true });
+      // لا تطغى استجابة خادم أبطأ/أقدم على:
+      // - حفظ محلي حدث أثناء الطلب (saveSeq تغيّر)، أو
+      // - تغيير محلي لم يُزامن بعد لفشل حفظ سابق (المتصفح هو المالك الاحتياطي).
+      if (seqAtStart !== saveSeq || hasUnsyncedLocalChanges) {
+        return {
+          settings: getLocalSystemSettings(resolvedStorage),
+          synced: false,
+          missing: false,
+          pending: hasUnsyncedLocalChanges,
+          stale: seqAtStart !== saveSeq,
+        };
+      }
+      const normalized = normalizeSystemSettings(record, getLocalSystemSettings(resolvedStorage));
+      if (syncDom) {
+        applySettingsToDom(normalized, { root, storage: resolvedStorage, persist: true });
       }
       return { settings: normalized, synced: true, missing: false };
     } catch (err) {
-      return { settings: local, synced: false, error: err };
+      return { settings: getLocalSystemSettings(resolvedStorage), synced: false, error: err };
     }
   }
 
   async function saveSettings(patch = {}, { applyImmediately = true } = {}) {
     const seq = ++saveSeq;
-    const current = getLocalSystemSettings(storage);
-    const merged = normalizeSystemSettings({ ...current, ...patch, key: SETTINGS_KEY }, DEFAULT_SYSTEM_SETTINGS);
+    const current = getLocalSystemSettings(resolvedStorage);
+    const validatedPatch = validateSettingsPatch(patch);
+    const merged = normalizeSystemSettings(
+      { ...current, ...validatedPatch, key: SETTINGS_KEY },
+      DEFAULT_SYSTEM_SETTINGS
+    );
 
+    // تحديث الواجهة محليًا فورًا — لا ينتظر شبكة أو تسلسل الطلبات.
     if (applyImmediately) {
-      applySettingsToDom(merged, { root, storage, persist: true });
+      applySettingsToDom(merged, { root, storage: resolvedStorage, persist: true });
     }
 
-    const body = JSON.stringify({
+    // PATCH: الحقول المتغيرة الصالحة فقط. POST (إنشاء السجل): الجسم الكامل.
+    const patchBody = JSON.stringify(validatedPatch);
+    const createBody = JSON.stringify({
       key: SETTINGS_KEY,
       modal_style: merged.modal_style,
       theme_id: merged.theme_id,
@@ -155,35 +209,50 @@ export function createSystemSettingsService({
       enable_row_navigation: merged.enable_row_navigation,
     });
 
-    try {
-      let recordId = cachedRecordId || merged.id;
-      if (!recordId) {
-        const existing = await fetchDefaultRecord();
-        recordId = existing?.id || null;
-      }
+    const runSave = async () => {
+      try {
+        let recordId = cachedRecordId || merged.id;
+        if (!recordId) {
+          const existing = await fetchDefaultRecord();
+          recordId = existing?.id || null;
+        }
 
-      let savedRecord;
-      if (recordId) {
-        savedRecord = await client.request(`/api/collections/${COLLECTION}/records/${recordId}`, {
-          method: "PATCH",
-          body,
-        });
-      } else {
-        savedRecord = await client.request(`/api/collections/${COLLECTION}/records`, {
-          method: "POST",
-          body,
-        });
-      }
+        let savedRecord;
+        if (recordId) {
+          savedRecord = await client.request(`/api/collections/${COLLECTION}/records/${recordId}`, {
+            method: "PATCH",
+            body: patchBody,
+          });
+        } else {
+          savedRecord = await client.request(`/api/collections/${COLLECTION}/records`, {
+            method: "POST",
+            body: createBody,
+          });
+        }
 
-      if (savedRecord?.id) cachedRecordId = savedRecord.id;
-      const normalized = normalizeSystemSettings(savedRecord, merged);
-      if (seq === saveSeq) {
-        applySettingsToDom(normalized, { root, storage, persist: true });
+        if (savedRecord?.id) cachedRecordId = savedRecord.id;
+        hasUnsyncedLocalChanges = false;
+        const normalized = normalizeSystemSettings(savedRecord, merged);
+        if (seq === saveSeq) {
+          applySettingsToDom(normalized, { root, storage: resolvedStorage, persist: true });
+        }
+        return { settings: normalized, synced: true };
+      } catch (err) {
+        // لا إعادة محاولة تلقائية هنا؛ يُبلَّغ المستدعي أن التغيير محلي فقط
+        // ويُحتفظ به محليًا (لا يُستبدل برد خادم لاحق) حتى يعيد المستخدم الحفظ.
+        hasUnsyncedLocalChanges = true;
+        return { settings: merged, synced: false, error: err };
       }
-      return { settings: normalized, synced: true };
-    } catch (err) {
-      return { settings: merged, synced: false, error: err };
-    }
+    };
+
+    // تسلسل كتابات نفس السجل: لا يبدأ طلب حتى ينتهي ما قبله،
+    // وفشل طلب لا يمنع ما بعده من التنفيذ.
+    const resultPromise = saveChain.then(runSave, runSave);
+    saveChain = resultPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return resultPromise;
   }
 
   async function resetSettings() {
@@ -194,8 +263,8 @@ export function createSystemSettingsService({
     getSettings,
     saveSettings,
     resetSettings,
-    getLocalSettings: () => getLocalSystemSettings(storage),
-    applySettingsToDom: (s, opts) => applySettingsToDom(s, { root, storage, ...opts }),
+    getLocalSettings: () => getLocalSystemSettings(resolvedStorage),
+    applySettingsToDom: (s, opts) => applySettingsToDom(s, { root, storage: resolvedStorage, ...opts }),
   };
 }
 

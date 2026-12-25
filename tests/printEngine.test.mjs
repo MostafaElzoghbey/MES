@@ -393,3 +393,63 @@ test("print preferences default showMeta to false and persist/degrade safely whe
   assert.equal(readStoredPrintPrefs(brokenStorage).fontSizePt, PRINT_FONT_SIZE_DEFAULT);
   assert.equal(readStoredPrintPrefs(brokenStorage).fontBold, false);
 });
+
+test("buildPrintDocumentHtml escapes malicious title, subtitle, system name, column labels, filters, search, and cell values", () => {
+  const imgPayload = `<img src=x onerror="alert(1)">`;
+  const scriptPayload = `<script>alert(2)</script>`;
+  const svgPayload = `<svg onload="alert(3)">`;
+  const attrPayload = `" onclick="alert(4)`;
+
+  const html = buildPrintDocumentHtml({
+    title: imgPayload,
+    subtitle: scriptPayload,
+    systemName: svgPayload,
+    rows: [{ name: scriptPayload }],
+    columns: [{ key: "name", label: `<b onclick="alert(5)">الصنف</b>`, type: "text" }],
+    filters: { name: { operator: "contains", value: attrPayload } },
+    search: imgPayload,
+    sort: { key: "name", direction: "asc" },
+    showMeta: true,
+  });
+
+  // No raw tags or attributes from user-controlled values anywhere in the document.
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.doesNotMatch(html, /<script>alert\(2\)<\/script>/);
+  assert.doesNotMatch(html, /<svg onload=/);
+  assert.doesNotMatch(html, /<b onclick=/);
+  assert.doesNotMatch(html, /onerror="alert\(1\)"/);
+  assert.doesNotMatch(html, /onclick="alert\(4\)"/);
+
+  // The same values are present only in escaped form.
+  assert.match(html, /<title>&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;<\/title>/);
+  assert.match(html, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
+  assert.match(html, /&lt;svg onload=&quot;alert\(3\)&quot;&gt;/);
+  assert.match(html, /&lt;b onclick=&quot;alert\(5\)&quot;&gt;الصنف&lt;\/b&gt;/);
+  assert.match(html, /&quot; onclick=&quot;alert\(4\)&quot;/);
+});
+
+test("buildPrintDocumentHtml renders quantity+unit cells number-first instead of reversed unit-before-number", () => {
+  const html = buildPrintDocumentHtml({
+    title: "سجل الإنتاج",
+    rows: [{ quantity: 4, plain: 12.5 }],
+    columns: [
+      {
+        key: "quantity",
+        label: "الكمية والوحدة",
+        type: "number",
+        printValue: (r) => `${r.quantity} كيلو`,
+      },
+      { key: "plain", label: "قيمة", type: "number" },
+    ],
+    showRowNumbers: false,
+  });
+
+  // DOM order inside the RTL flex row: number span first, unit span second.
+  assert.match(
+    html,
+    /<span class="qty-with-unit"><span class="ltr-num">4<\/span><span class="qty-unit-name">كيلو<\/span><\/span>/
+  );
+  assert.match(html, /\.qty-with-unit\s*\{[^}]*display:\s*inline-flex;/);
+  // Plain numeric cells are untouched.
+  assert.match(html, /<td class="col-align-num ltr-num">12\.5<\/td>/);
+});

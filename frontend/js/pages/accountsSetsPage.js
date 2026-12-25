@@ -187,14 +187,6 @@ export function createAccountsSetsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه الفئة والبدء فوراً في إضافة فئة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {

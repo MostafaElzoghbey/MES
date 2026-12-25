@@ -330,14 +330,6 @@ export function createItemsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذا الصنف والبدء فوراً في إضافة صنف آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -548,7 +540,10 @@ export function createItemsPage(container) {
     columns: itemColumns,
     isRowInactive: (item) => !item.is_active,
     detailTitle: (item) => item.name,
-    detailMeta: (item) => `الأصناف والخامات • ${getItemSetName(item) || "عام"}`,
+    detailMeta: (item) => {
+      const setName = getItemSetName(item);
+      return `الأصناف والخامات • ${setName && setName !== "—" ? setName : "عام"}`;
+    },
     detailFields: (item) => [
       { label: "اسم الصنف", value: el("strong", { text: item.name }) },
       { label: "فئة الصنف", value: getItemSetName(item) },

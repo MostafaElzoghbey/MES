@@ -1,5 +1,6 @@
 import { formatDateDmy, formatDateTime, formatNumber, toWesternDigits } from "./format.js";
 import { formatFilterChipLabel, getColumnRawValue, isFilterSpecActive } from "./tableEngine.js";
+import { resolveStorage } from "./storage.js";
 
 /**
  * محرك طباعة التقارير القياسي (RTL Arabic Print Engine).
@@ -220,9 +221,9 @@ export function describePrintFilters(columns = [], filters = {}, search = "") {
   return items;
 }
 
-export function readStoredPrintPrefs(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function readStoredPrintPrefs(storage = undefined) {
   try {
-    const raw = storage?.getItem(PRINT_PREFS_STORAGE_KEY);
+    const raw = resolveStorage(storage)?.getItem(PRINT_PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PRINT_PREFS };
     const parsed = JSON.parse(raw);
     return {
@@ -242,8 +243,9 @@ export function readStoredPrintPrefs(storage = typeof localStorage !== "undefine
   }
 }
 
-export function writeStoredPrintPrefs(prefs = {}, storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function writeStoredPrintPrefs(prefs = {}, storage = undefined) {
   try {
+    storage = resolveStorage(storage);
     storage?.setItem(
       PRINT_PREFS_STORAGE_KEY,
       JSON.stringify({
@@ -627,6 +629,13 @@ export function buildPrintDocumentContent({
                 align === "num" ? "col-align-num" : "col-align-text",
                 isNumericLike ? "ltr-num" : "",
               ].filter(Boolean).join(" ");
+              // قيمة رقمية بلا وحدة تُطبع كما هي؛ أما "رقم + وحدة" (من printValue)
+              // فتُفصل لعنصرين حتى يظهر الرقم أولًا في ترتيب القراءة العربي.
+              const qtyUnitMatch = isNumericLike ? text.match(/^(-?[\d,]+(?:\.\d+)?)\s+(\S.*)$/) : null;
+              if (qtyUnitMatch && !/\d/.test(qtyUnitMatch[2])) {
+                const qtyCls = align === "num" ? "col-align-num" : "col-align-text";
+                return `<td class="${qtyCls}"><span class="qty-with-unit"><span class="ltr-num">${escapePrintHtml(qtyUnitMatch[1])}</span><span class="qty-unit-name">${escapePrintHtml(qtyUnitMatch[2])}</span></span></td>`;
+              }
               return `<td class="${cls}">${escapePrintHtml(text)}</td>`;
             }),
           ].join("");
@@ -889,6 +898,20 @@ export function buildPrintDocumentContent({
       font-variant-numeric: tabular-nums;
     }
 
+    /* نفس نمط الشاشة في base.css: الرقم أولًا (يمين في RTL) ثم الوحدة،
+       حتى لا تُقرأ الوحدة قبل الرقم مثل "كيلو 4". */
+    .qty-with-unit {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.28em;
+      flex-wrap: wrap;
+    }
+
+    .qty-with-unit .qty-unit-name {
+      direction: rtl;
+      unicode-bidi: normal;
+    }
+
     .empty-cell {
       text-align: center;
       padding: 20px;
@@ -1087,10 +1110,20 @@ export function openPrintWindow(html) {
   if (typeof window === "undefined") return false;
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
-  const win = window.open(url, "_blank", "noopener,noreferrer");
-  if (!win) {
-    URL.revokeObjectURL(url);
-    return false;
+  try {
+    // رابط مؤقت مع عزل opener: على عكس window.open(... "noopener")
+    // لا تكون القيمة المرجعة الفارغة مقياسًا خاطئًا لحظر النافذة،
+    // ولا نحذف رابط التقرير فورًا من تحت النافذة المفتوحة بنجاح.
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.style.display = "none";
+    (document.body || document.documentElement).appendChild(link);
+    link.click();
+    link.remove();
+  } catch (_) {
+    // يُجدول إلغاء الرابط في الأسفل على أي حال.
   }
   setTimeout(() => URL.revokeObjectURL(url), 60000);
   return true;

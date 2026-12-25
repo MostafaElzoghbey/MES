@@ -703,6 +703,8 @@ export function createDailyTransactionsPage(container) {
         if (!isEdit && txModeSelect.getValue() === "__auto__" && iso) {
           transactionNumberInput.value = generateNextTransactionNumber(state.records, iso);
           syncInvoiceLinkBar();
+          // تغيير الرقم برمجيًا لا يطلق حدث input؛ حدّث الإيصال كما يفعل الإدخال اليدوي.
+          recalculateTotalsUI();
         }
       },
     });
@@ -760,6 +762,7 @@ export function createDailyTransactionsPage(container) {
           transactionNumberInput.value = val;
         }
         syncInvoiceLinkBar();
+        recalculateTotalsUI();
       },
     });
 
@@ -1014,6 +1017,9 @@ export function createDailyTransactionsPage(container) {
         priceTouchedManually = false;
         populateUnitOptions(nextItemVal, "", { initialInit: false });
         maybeApplyTransferReorderSuggestion();
+        // الاقتراح قد غيّر حساب المصدر بعد تحديث populateUnitOptions؛
+        // حدّث الإيصال ليعكس المصدر المختار قبل الحفظ.
+        recalculateTotalsUI();
       },
     });
 
@@ -1126,17 +1132,51 @@ export function createDailyTransactionsPage(container) {
           const isActive = opt.value === selectEl.value;
           const btn = el("button", {
             type: "button",
-            tabIndex: -1,
+            // Roving tabindex: الزر النشط فقط في مسار Tab، وبقية الأزرار
+            // تُبلغ بالأسهم. بدونه تضيع لوحة المفاتيح تمامًا إذ تُخفى القائمة الأصلية.
+            tabIndex: isActive ? 0 : -1,
             className: `wb-seg-btn modal-skip-enter${isActive ? " is-active" : ""}`,
             disabled: Boolean(selectEl.disabled || opt.disabled),
+            dataset: { pillValue: opt.value },
             text: typeof getLabel === "function" ? getLabel(opt) : opt.text,
-            onClick: () => {
+            onClick: (e) => {
               if (selectEl.disabled || opt.disabled) return;
+              const restoreFocusToPill = document.activeElement === btn || e?.detail === 0;
               if (selectEl.value !== opt.value) {
                 selectEl.value = opt.value;
                 selectEl.dispatchEvent(new Event("change", { bubbles: true }));
               }
               syncAllSegPills();
+              // إعادة البناء تستبدل الزر المركّز؛ أعده لنظيره الجديد.
+              if (restoreFocusToPill) {
+                const replacement = [...containerEl.querySelectorAll(".wb-seg-btn")].find(
+                  (node) => node.dataset.pillValue === opt.value && !node.disabled
+                );
+                replacement?.focus({ preventScroll: true });
+              }
+            },
+            onKeyDown: (e) => {
+              const pills = [...containerEl.querySelectorAll(".wb-seg-btn:not(:disabled)")];
+              const idx = pills.indexOf(btn);
+              if (idx === -1 || pills.length === 0) return;
+              let targetIndex = null;
+              if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                // في واجهة RTL السهم الأيسر يتقدّم بصريًا.
+                targetIndex = (idx + 1) % pills.length;
+              } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                targetIndex = (idx - 1 + pills.length) % pills.length;
+              } else if (e.key === "Home") {
+                targetIndex = 0;
+              } else if (e.key === "End") {
+                targetIndex = pills.length - 1;
+              }
+              if (targetIndex === null) return;
+              e.preventDefault();
+              pills.forEach((node) => {
+                node.tabIndex = -1;
+              });
+              pills[targetIndex].tabIndex = 0;
+              pills[targetIndex].focus({ preventScroll: true });
             },
           });
           return btn;
@@ -1553,16 +1593,6 @@ export function createDailyTransactionsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ الحركة وتوليد رقم عملية جديد لحركة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-ghost",
-      onClick: () => close(),
-    }, [
-      el("span", { text: "إلغاء" }),
-      el("kbd", { className: "modal-kbd", text: "Esc" }),
-    ]);
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const setSaveBusy = (busy) => {
       submitting = busy;
       saveBtn.disabled = busy;
@@ -1969,13 +1999,6 @@ export function createDailyTransactionsPage(container) {
       className: "btn btn-danger",
       text: "تأكيد الإلغاء الموثق",
     });
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "تراجع",
-      onClick: () => close(),
-    });
-
     const form = el(
       "form",
       {
@@ -2069,13 +2092,6 @@ export function createDailyTransactionsPage(container) {
       className: "btn btn-primary",
       text: "إنشاء الحركة العكسية",
     });
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "تراجع",
-      onClick: () => close(),
-    });
-
     const form = el(
       "form",
       {

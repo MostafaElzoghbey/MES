@@ -148,14 +148,24 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   const cssSrc = fs.readFileSync(path.join(ROOT, "frontend", "css", "components.css"), "utf8");
   const msSrc = fs.readFileSync(path.join(FRONTEND_JS, "components", "multiSelect.js"), "utf8");
 
-  // Bug fix #1: setSearch is defined and exported for callers like dailyTransactionsPage.js
+  // Bug fix #1: setSearch is defined AND present in the factory's returned API object.
+  // Anchor the check to that returned object segment so merely declaring the
+  // function somewhere in the file (without returning it) cannot pass.
   assert.match(dtSrc, /function\s+setSearch\s*\(/);
-  assert.match(dtSrc, /return\s*\{[\s\S]*\bsetSearch\b[\s\S]*\};/);
+  const returnedApiMatch = dtSrc.match(/\n  return \{\n    get element\(\)[\s\S]*?\n  \};\n\}/);
+  assert.ok(returnedApiMatch, "createDataTable must return its public API object");
+  assert.match(returnedApiMatch[0], /^\s{4}setSearch,$/m);
 
-  // Bug fix #2: renderBulkBar defines selectedRows before calling canEdit/canBulkDelete
+  // Bug fix #2: renderBulkBar declares selectedRows BEFORE both guard calls.
   const bulkBarMatch = dtSrc.match(/function renderBulkBar\([\s\S]*?\n  function renderPaginationBar/);
   assert.ok(bulkBarMatch, "renderBulkBar must exist");
-  assert.match(bulkBarMatch[0], /const selectedRows = getSelectedRows\(\);/);
+  const bulkBarSrc = bulkBarMatch[0];
+  const selectedRowsDeclIdx = bulkBarSrc.indexOf("const selectedRows = getSelectedRows();");
+  const canEditIdx = bulkBarSrc.indexOf("bulkEdit.canEdit(selectedRows)");
+  const canBulkDeleteIdx = bulkBarSrc.indexOf("canBulkDelete(selectedRows)");
+  assert.ok(selectedRowsDeclIdx >= 0, "renderBulkBar must declare selectedRows");
+  assert.ok(canEditIdx > selectedRowsDeclIdx, "selectedRows must be declared before bulkEdit.canEdit guard");
+  assert.ok(canBulkDeleteIdx > selectedRowsDeclIdx, "selectedRows must be declared before canBulkDelete guard");
 
   // Unified Solution 1 contract checks
   assert.doesNotMatch(dtSrc, /col-filter-sort-row/, "sort row must not be duplicated inside column filter popover");
@@ -200,7 +210,7 @@ test("dataTable enforces unified filter/sort/search contract and fixes setSearch
   assert.doesNotMatch(pmSrc, /print-preview-badge ltr-num/, "print preview badge must stay RTL with isolated numbers");
   assert.match(pmSrc, /attachShadow\(\{\s*mode:\s*"open"\s*\}\)/, "live preview must use isolated Shadow DOM to eliminate nested iframe scroll traps");
   assert.doesNotMatch(pmSrc, /<iframe|el\("iframe"/, "print preview must not nest a scrollable iframe");
-  assert.match(cssSrc, /\.print-preview-canvas\s*\{[^}]*overflow-x:\s*auto;\s*overflow-y:\s*visible;/, "mobile preview must only scroll horizontally so vertical scroll never traps the modal");
+  assert.match(cssSrc, /\.print-preview-canvas\s*\{[^}]*overflow-x:\s*auto;\s*[^}]*overflow-y:\s*hidden;/, "mobile preview must only scroll horizontally so vertical scroll never traps the modal");
   assert.match(pmSrc, /onPreviewPointerDown/, "print preview must support direct mouse drag horizontal scrolling");
   assert.doesNotMatch(pmSrc, /e\.pointerType !== "mouse" \|\| !e\.shiftKey/, "direct mouse drag must work without Shift");
   assert.match(pmSrc, /onPreviewWheel/, "print preview must support Shift+MouseWheel horizontal scrolling");

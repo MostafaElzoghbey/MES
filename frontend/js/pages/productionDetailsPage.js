@@ -839,13 +839,6 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     let dirtyCloseArmedUntil = 0;
     const isFormDirty = () => !savedSuccessfully && JSON.stringify(editor.getPayload()) !== initialSnapshot;
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => closeModalFn?.(),
-    });
-
     const saveBtn = el("button", {
       type: "button",
       className: "btn btn-primary",

@@ -202,12 +202,22 @@ export function createMultiSelect({
         checked: isSelected,
         disabled: opt.disabled,
       });
+      cb.dataset.value = opt.value;
       cb.addEventListener("change", () => {
+        const hadFocus = document.activeElement === cb;
         if (cb.checked) selected.add(opt.value);
         else selected.delete(opt.value);
         syncTriggerUi();
         emitChange();
         renderList();
+        // إعادة بناء القائمة تحذف عنصر الاختيار المركّز؛ أعد التركيز لنظيره الجديد
+        // حتى يستطيع مستخدم لوحة المفاتيح متابعة التحديد بالمسافة/الأسهم.
+        if (hadFocus) {
+          const replacement = [...listEl.querySelectorAll("input[type='checkbox']")].find(
+            (node) => node.dataset.value === opt.value && !node.disabled
+          );
+          replacement?.focus({ preventScroll: true });
+        }
       });
       listEl.appendChild(
         el("label", { className: `multi-select__option${isSelected ? " is-selected" : ""}` }, [
@@ -297,7 +307,9 @@ export function createMultiSelect({
     }
   });
 
-  listEl.addEventListener("keydown", (e) => {
+  // على مستوى الحاوية كلها: عند خلو القائمة بلا بحث يقع التركيز على زر
+  // "تفريغ" (خارج listEl)، ويجب أن يستمر Escape في إغلاق القائمة من هناك أيضًا.
+  popover.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

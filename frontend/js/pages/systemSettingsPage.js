@@ -27,6 +27,9 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
   let isSynced = false;
   let lastError = null;
   let destroyed = false;
+  let updateSeq = 0;
+  let settingsVersion = 0;
+  let activePreviewClose = null;
 
   const pageEl = el("div", { className: "settings-page" });
 
@@ -106,6 +109,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     const detailsTabBtn = el("button", {
       type: "button",
       role: "tab",
+      "aria-selected": String(mode === "details"),
       className: `modal-tab-btn${mode === "details" ? " is-active" : ""}`,
       text: "معاينة تفاصيل صف",
       onClick: () => {
@@ -116,6 +120,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     const formTabBtn = el("button", {
       type: "button",
       role: "tab",
+      "aria-selected": String(mode === "form"),
       className: `modal-tab-btn${mode === "form" ? " is-active" : ""}`,
       text: "معاينة نموذج إدخال",
       onClick: () => {
@@ -230,12 +235,12 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
             ]),
             el("div", { className: "form-row-2" }, [
               el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "التاريخ" }),
-                el("input", { className: "input ltr-num", type: "text", value: "21/12/2026" }),
+                el("label", { className: "form-label", for: "settings-live-preview-date", text: "التاريخ" }),
+                el("input", { className: "input ltr-num", type: "text", id: "settings-live-preview-date", value: "21/12/2026" }),
               ]),
               el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "نوع العملية" }),
-                el("select", { className: "select" }, [
+                el("label", { className: "form-label", for: "settings-live-preview-type", text: "نوع العملية" }),
+                el("select", { className: "select", id: "settings-live-preview-type" }, [
                   el("option", { text: "بيع" }),
                   el("option", { text: "شراء" }),
                   el("option", { text: "صرف إنتاج" }),
@@ -250,16 +255,16 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
             ]),
             el("div", { className: "form-row-3" }, [
               el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "الكمية" }),
-                el("input", { className: "input ltr-num", type: "number", value: "8" }),
+                el("label", { className: "form-label", for: "settings-live-preview-qty", text: "الكمية" }),
+                el("input", { className: "input ltr-num", type: "number", id: "settings-live-preview-qty", value: "8" }),
               ]),
               el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "سعر الوحدة" }),
-                el("input", { className: "input ltr-num", type: "number", value: "1360" }),
+                el("label", { className: "form-label", for: "settings-live-preview-price", text: "سعر الوحدة" }),
+                el("input", { className: "input ltr-num", type: "number", id: "settings-live-preview-price", value: "1360" }),
               ]),
               el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "ملاحظات" }),
-                el("input", { className: "input", type: "text", placeholder: "اضغط Enter للانتقال..." }),
+                el("label", { className: "form-label", for: "settings-live-preview-notes", text: "ملاحظات" }),
+                el("input", { className: "input", type: "text", id: "settings-live-preview-notes", placeholder: "اضغط Enter للانتقال..." }),
               ]),
             ]),
           ]),
@@ -296,11 +301,13 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
         }, [createIcon("check", { size: 15 }), el("span", { text: "اعتماد هذا النمط" })]),
       ],
       onClose: () => {
+        if (activePreviewClose === previewClose) activePreviewClose = null;
         if (!keepingChosen && !switchingTab && document.documentElement.getAttribute(MODAL_STYLE_ATTR) !== currentSettings.modal_style) {
           applyModalStyle(originalStyle, { persist: false });
         }
       },
     });
+    activePreviewClose = previewClose;
   }
 
   let refs = null;
@@ -358,8 +365,14 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
   }
 
   async function updateSetting(patch, successMessage = "تم حفظ الإعداد بنجاح.") {
+    const seq = ++updateSeq;
+    settingsVersion += 1;
     const savedY = window.scrollY;
     const result = await systemSettingsService.saveSettings(patch);
+    // الصفحة دُمرت أثناء الطلب: أكمل الحفظ في الخلفية لكن لا تلمس الواجهة.
+    if (destroyed) return;
+    // رد أقدم من طلب لاحق: تجاهله حتى لا يطغى على الاختيار الأحدث.
+    if (seq !== updateSeq) return;
     currentSettings = result.settings;
     isSynced = result.synced;
     lastError = result.error || null;
@@ -376,7 +389,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     if (result.synced) {
       showToast(successMessage, "success", 2400);
     } else {
-      showToast(`${successMessage} (محفوظ محلياً؛ تعذر الوصول للخادم حالياً).`, "warning", 3800);
+      showToast("حُفظ هذا التغيير محلياً فقط ولم يصل إلى الخادم — أعد حفظه عند توفر الاتصال.", "warning", 3800);
     }
   }
 
@@ -403,7 +416,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     const errorText = el("span", {
       className: "settings-meta-text",
       style: "color:var(--color-warning);",
-      text: "سيُحفظ تلقائياً عند توفر الاتصال.",
+      text: "التغيير محفوظ محلياً فقط — أعد حفظه عند توفر الاتصال.",
       hidden: true,
     });
 
@@ -625,8 +638,11 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     buildPage();
     window.addEventListener("mes:settings-changed", onExternalSettingsChange);
 
+    const versionAtStart = settingsVersion;
     const res = await systemSettingsService.getSettings({ syncDom: true });
     if (destroyed) return;
+    // حدث حفظ أثناء الجلب: القيم المحلية الأحدث هي المعتمدة، لا تستبدلها برد أقدم.
+    if (versionAtStart !== settingsVersion) return;
     currentSettings = res.settings;
     isSynced = res.synced;
     lastError = res.error || null;
@@ -641,6 +657,14 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     destroy() {
       destroyed = true;
       window.removeEventListener("mes:settings-changed", onExternalSettingsChange);
+      // أغلق أي معاينة حية مفتوحة (تستعيد نمط النافذة الأصلي عبر onClose)
+      // حتى لا تغطي شاشة الإعدادات الصفحة التالية.
+      try {
+        activePreviewClose?.();
+      } catch (_) {
+        // ignore preview teardown errors during route changes
+      }
+      activePreviewClose = null;
     },
   };
 }

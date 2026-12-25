@@ -775,8 +775,10 @@
   transition: background-color var(--transition);
 }
 
-.filter-chip-edit:hover {
-  background: var(--color-primary-ring);
+@media (hover: hover) and (pointer: fine) {
+  .filter-chip-edit:hover {
+    background: var(--color-primary-ring);
+  }
 }
 
 .filter-chip-edit:focus-visible {
@@ -6454,7 +6456,8 @@ select.qe-cell-input.qe-cell-input--readonly {
   .print-preview-canvas {
     max-height: none;
     overflow-x: auto;
-    overflow-y: visible;
+    /* visible يتحول عمليًا إلى auto بجانب overflow-x:auto فيُحبس التمرير الرأسي هنا */
+    overflow-y: hidden;
     padding: 0.5rem;
     touch-action: pan-x pan-y;
   }

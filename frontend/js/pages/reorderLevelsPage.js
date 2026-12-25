@@ -689,14 +689,6 @@ export function createReorderLevelsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ حد الطلب والبدء فوراً في إضافة حد آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el(
       "form",
       {

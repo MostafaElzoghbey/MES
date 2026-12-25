@@ -263,6 +263,14 @@ test("matchesGlobalSearch handles accessor/getValue/searchValue, enum labels, Ar
       searchable: true,
     },
     {
+      // No accessor/searchValue: the raw object value itself reaches the
+      // search-string conversion branch (must become "" — never "[object Object]").
+      key: "nested_obj",
+      label: "كائن خام",
+      type: "text",
+      searchable: true,
+    },
+    {
       key: "tx_date",
       label: "التاريخ",
       type: "date",
@@ -288,6 +296,7 @@ test("matchesGlobalSearch handles accessor/getValue/searchValue, enum labels, Ar
       sets_summary: "موردو التعبئة",
       input_names: ["شيكارة دقيق", "سكر أبيض"],
       input_items: [{ item: "nested_id" }],
+      nested_obj: { item: "nested_id" },
       tx_date: "2026-12-24",
       tx_date_dmy: "24/12/2026",
       hidden_id_col: "مخزن الخامات",
@@ -297,6 +306,9 @@ test("matchesGlobalSearch handles accessor/getValue/searchValue, enum labels, Ar
 
   // Accessor display name works (and normalizes hamza / taa marbuta / diacritics)
   assert.equal(processTableData(rows, { columns: cols, search: "احمد" }).filteredCount, 1);
+  // Diacritic-laden query normalizes to the same plain form
+  assert.equal(processTableData(rows, { columns: cols, search: "أَحْمَد" }).filteredCount, 1);
+  assert.equal(processTableData(rows, { columns: cols, search: "احْمَدٌ" }).filteredCount, 1);
   // getValue works (operationTypesPage pattern)
   assert.equal(processTableData(rows, { columns: cols, search: "التعبئه" }).filteredCount, 1);
   // searchValue works (productionDetailsPage pattern)
@@ -311,6 +323,9 @@ test("matchesGlobalSearch handles accessor/getValue/searchValue, enum labels, Ar
   // Does NOT leak raw PocketBase IDs from enum filterValue
   assert.equal(processTableData(rows, { columns: cols, search: "xyz999" }).filteredCount, 0);
   assert.equal(processTableData(rows, { columns: cols, search: "secret777" }).filteredCount, 0);
-  // Does NOT falsely match [object Object]
+  // Does NOT falsely match [object Object] — this reaches the raw-object
+  // column conversion (nested_obj has no custom searchValue/accessor).
   assert.equal(processTableData(rows, { columns: cols, search: "object" }).filteredCount, 0);
+  // Raw object contents are not stringified into searchable text either.
+  assert.equal(processTableData(rows, { columns: cols, search: "nested_id" }).filteredCount, 0);
 });

@@ -507,12 +507,6 @@ export function createOperationTypesPage(container) {
       text: isEdit ? "حفظ التعديلات" : "إضافة نوع العملية",
     });
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-    });
-
     const form = el(
       "form",
       {
@@ -650,7 +644,6 @@ export function createOperationTypesPage(container) {
       footerEnd: [saveBtn],
     });
 
-    cancelBtn.addEventListener("click", () => close());
     saveBtn.addEventListener("click", () => form.requestSubmit());
 
     nameInput.focus({ preventScroll: true });

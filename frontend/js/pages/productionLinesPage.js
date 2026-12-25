@@ -165,14 +165,6 @@ export function createProductionLinesPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذا الخط والبدء فوراً في إضافة خط آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -374,8 +366,8 @@ export function createProductionLinesPage(container) {
     isRowInactive: (productionLine) => !productionLine.is_active,
     detailTitle: (productionLine) => productionLine.name,
     detailMeta: () => "خطوط الإنتاج",
+    // الاسم ظاهر أصلًا في عنوان النافذة (detailTitle) فلا نكرره كأول حقل.
     detailFields: (productionLine) => [
-      { label: "اسم خط الإنتاج", value: el("strong", { text: productionLine.name }) },
       { label: "الملاحظات", value: productionLine.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
       { label: "تاريخ الإضافة", value: formatDateTime(productionLine.created) },
       { label: "آخر تحديث", value: formatDateTime(productionLine.updated) },

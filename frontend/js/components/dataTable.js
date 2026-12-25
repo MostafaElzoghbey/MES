@@ -457,6 +457,15 @@ export function createDataTable(config) {
     renderDataViews();
   }
 
+  // زر «إلغاء التصفية» في شريط الأدوات يمسح تصفية الأعمدة فقط؛
+  // نص البحث يُمسح من زر × المجاور لحقل البحث (أو اختصار X الشامل).
+  function clearColumnFilters() {
+    state.filters = {};
+    state.page = 1;
+    syncToolbarControls();
+    renderDataViews();
+  }
+
   function setViewMode(mode) {
     if (mode !== "table" && mode !== "cards") return;
     if (state.viewMode === mode) return;
@@ -609,16 +618,22 @@ export function createDataTable(config) {
       closeMenu();
     }
 
+    // حالة الفتح تُعلن على الزر الفعلي الذي فُتحت منه القائمة (قد يكون الزر
+    // الاحتياطي للتصفية/الأعمدة عند إخفاء زر الفرز)، حتى يقرأها قارئ الشاشة.
+    const expandedAnchors = [sortTriggerBtn, anchor].filter(
+      (node, idx, arr) => node && node.tagName === "BUTTON" && arr.indexOf(node) === idx
+    );
+
     function closeMenu() {
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", onScroll, true);
       popover.remove();
       backdrop.remove();
-      sortTriggerBtn?.setAttribute("aria-expanded", "false");
+      expandedAnchors.forEach((node) => node.setAttribute("aria-expanded", "false"));
     }
 
-    sortTriggerBtn?.setAttribute("aria-expanded", "true");
+    expandedAnchors.forEach((node) => node.setAttribute("aria-expanded", "true"));
     document.body.appendChild(backdrop);
     document.body.appendChild(popover);
     position();
@@ -1211,14 +1226,22 @@ export function createDataTable(config) {
             canPrev: currentIndex > 0,
             canNext: currentIndex < processedItems.length - 1,
             onPrev: () => {
-              const prevRow = processedItems[currentIndex - 1];
+              // أعد حساب الصفوف من الحالة الحالية بدل لقطة فتح النافذة:
+              // قد تكون تغيّرت البيانات/البحث/الترتيب أثناء التصفح.
+              const items = getProcessed().items || [];
+              const idx = items.findIndex((r) => getRowId(r) === rowId);
+              if (idx <= 0) return;
+              const prevRow = items[idx - 1];
               if (prevRow) {
                 isSteppingRow = true;
                 openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
               }
             },
             onNext: () => {
-              const nextRow = processedItems[currentIndex + 1];
+              const items = getProcessed().items || [];
+              const idx = items.findIndex((r) => getRowId(r) === rowId);
+              if (idx < 0 || idx >= items.length - 1) return;
+              const nextRow = items[idx + 1];
               if (nextRow) {
                 isSteppingRow = true;
                 openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
@@ -1286,7 +1309,10 @@ export function createDataTable(config) {
           "div",
           { className: "detail-stack" },
           customSections.map((sec) => {
-            const node = buildDetailSectionNode(sec, sec.type === "audit" ? numberedIdx : numberedIdx++);
+            const node = buildDetailSectionNode(
+              sec,
+              sec.type === "audit" || sec.type === "notes" ? numberedIdx : numberedIdx++
+            );
             return node;
           }).filter(Boolean)
         ),
@@ -3718,12 +3744,12 @@ export function createDataTable(config) {
       type: "button",
       className: "btn btn-ghost btn-sm toolbar-clear-filters-btn",
       hidden: true,
-      onClick: clearAllFilters,
+      onClick: clearColumnFilters,
     }, [
       createIcon("close", { size: 13 }),
       el("span", { text: "إلغاء التصفية" }),
     ]);
-    setTooltip(clearFiltersBtnEl, "إلغاء التصفية والبحث", "X");
+    setTooltip(clearFiltersBtnEl, "إلغاء تصفية الأعمدة");
 
     columnsBtnEl = el("button", {
       type: "button",

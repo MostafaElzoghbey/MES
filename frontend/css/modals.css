@@ -1406,6 +1406,14 @@ html[data-modal-style="compact-workbench"] .modal-dialog--stylable .modal-accent
   display: block;
 }
 
+/* على الجوال يظهر مقبض السحب المشترك للمودالات (.modal-dialog::before)
+   فلا نكرره بشريط التمييز العلوي الثاني في نفس الوقت. */
+@media (max-width: 640px) {
+  html[data-modal-style="compact-workbench"] .modal-dialog--stylable .modal-accent-bar {
+    display: none;
+  }
+}
+
 html[data-modal-style="compact-workbench"] .modal-dialog--stylable .modal-header {
   padding: 0.72rem 1.05rem;
   background: var(--color-surface-muted);

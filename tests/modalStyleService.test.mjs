@@ -22,6 +22,11 @@ import {
   getStoredShortcutHints,
   isValidModalStyleId,
 } from "../frontend/js/services/modalStyleService.js";
+import {
+  getOverflowMenuKeyAction,
+  resolveFieldAdvanceTarget,
+  resolveTabTrapTarget,
+} from "../frontend/js/components/modal.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -102,10 +107,9 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   assert.match(indexHtml, /href="\.\/css\/modals\.css/);
   assert.match(indexHtml, /data-modal-style="executive-dialog"/);
 
-  // modal.js supports Enter / Shift+Enter field navigation, visible autofocus, rowNav focus restore, and mes:field-commit
-  assert.match(modalSrc, /function advanceFromControl\(/);
+  // modal.js wiring contracts (behavior itself is exercised by the pure-logic
+  // tests below: Enter/Shift+Enter advance, Tab trap, overflow-menu keys).
   assert.match(modalSrc, /mes:field-commit/);
-  assert.match(modalSrc, /function createOverflowMenuControl\(/);
   assert.match(modalSrc, /variant: "confirm"/);
   assert.match(modalSrc, /initialRestoreFocus/);
   assert.match(modalSrc, /\.find\(isElementVisible\)/);
@@ -146,4 +150,34 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   for (const styleId of ["side-drawer", "executive-dialog", "split-receipt", "compact-workbench"]) {
     assert.ok(cssSrc.includes(`data-modal-style="${styleId}"`), `modals.css must style ${styleId}`);
   }
+});
+
+test("modal pure navigation logic: Enter advance, field-commit target, Tab trap, and overflow-menu keys", () => {
+  // Enter moves to the next field; Shift+Enter moves back.
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 0, fieldCount: 3, direction: 1 }), { action: "focus", index: 1 });
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 2, fieldCount: 3, direction: -1 }), { action: "focus", index: 1 });
+  // Advancing past the last field targets the primary footer action (field-commit end state).
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 2, fieldCount: 3, direction: 1 }), { action: "primary" });
+  // Boundaries and invalid input never move focus.
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 0, fieldCount: 3, direction: -1 }), { action: "none" });
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: -1, fieldCount: 3, direction: 1 }), { action: "none" });
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 0, fieldCount: 0, direction: 1 }), { action: "none" });
+  assert.deepEqual(resolveFieldAdvanceTarget({ currentIndex: 5, fieldCount: 3, direction: 1 }), { action: "none" });
+
+  // Tab trap wraps only at the edges (or when focus is outside the dialog).
+  assert.equal(resolveTabTrapTarget({ activeIndex: 2, count: 3, shiftKey: false, inside: true }), 0);
+  assert.equal(resolveTabTrapTarget({ activeIndex: 0, count: 3, shiftKey: true, inside: true }), 2);
+  assert.equal(resolveTabTrapTarget({ activeIndex: 1, count: 3, shiftKey: false, inside: true }), null);
+  assert.equal(resolveTabTrapTarget({ activeIndex: 1, count: 3, shiftKey: true, inside: true }), null);
+  assert.equal(resolveTabTrapTarget({ activeIndex: -1, count: 3, shiftKey: false, inside: false }), 0);
+  assert.equal(resolveTabTrapTarget({ activeIndex: -1, count: 3, shiftKey: true, inside: false }), 2);
+  assert.equal(resolveTabTrapTarget({ activeIndex: 0, count: 0, shiftKey: false, inside: true }), null);
+
+  // Overflow menu: Tab closes the menu (focus trap then handles the Tab),
+  // Escape closes and restores focus, arrows move within the menu.
+  assert.equal(getOverflowMenuKeyAction("Tab"), "close");
+  assert.equal(getOverflowMenuKeyAction("Escape"), "close-restore");
+  assert.equal(getOverflowMenuKeyAction("ArrowDown"), "next");
+  assert.equal(getOverflowMenuKeyAction("ArrowUp"), "prev");
+  assert.equal(getOverflowMenuKeyAction("Enter"), null);
 });

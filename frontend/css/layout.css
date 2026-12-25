@@ -309,7 +309,7 @@ html[data-kpis-visible="false"] .kpi-grid {
   display: none;
 }
 
-.kpi-toggle-btn {
+.btn.kpi-toggle-btn {
   color: var(--color-text-secondary);
 }
 
