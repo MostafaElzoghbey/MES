@@ -237,6 +237,24 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   // operationTypes preserves duplicateFrom.is_active when duplicating an inactive operation.
   assert.match(opSrc, /isDuplicate\s*\?\s*duplicateFrom\.is_active\s*!==\s*false\s*:\s*true/);
 
+  // All basic entity pages also preserve duplicateFrom.is_active on duplicate.
+  for (const relPath of [
+    "frontend/js/pages/accountsPage.js",
+    "frontend/js/pages/accountsSetsPage.js",
+    "frontend/js/pages/itemFamiliesPage.js",
+    "frontend/js/pages/itemsPage.js",
+    "frontend/js/pages/itemsSetsPage.js",
+    "frontend/js/pages/productionLinesPage.js",
+    "frontend/js/pages/unitsPage.js",
+  ]) {
+    const src = fs.readFileSync(path.join(ROOT, relPath), "utf8");
+    assert.match(
+      src,
+      /isDuplicate\s*\?\s*duplicateFrom\.is_active\s*!==\s*false\s*:\s*true/,
+      `${relPath} must preserve duplicateFrom.is_active on duplicate`
+    );
+  }
+
   // searchableSelect restores focus without scrolling when closing a scrolled-out trigger.
   assert.match(ssSrc, /restoreFocusWithoutScroll/);
   assert.match(ssSrc, /preventScroll:\s*true/);

@@ -173,7 +173,11 @@ export function createUnitsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          is_active: isEdit ? Boolean(existingUnit.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingUnit.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 

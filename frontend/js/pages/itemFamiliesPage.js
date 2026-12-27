@@ -173,7 +173,11 @@ export function createItemFamiliesPage(container) {
 
         const payload = {
           name: nameInput.value,
-          is_active: isEdit ? Boolean(existingFamily.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingFamily.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 

@@ -195,7 +195,11 @@ export function createAccountsSetsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          is_active: isEdit ? Boolean(existingAccountSet.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingAccountSet.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           is_stock_holding: Boolean(stockHoldingInput.checked),
           notes: notesInput.value,
         };

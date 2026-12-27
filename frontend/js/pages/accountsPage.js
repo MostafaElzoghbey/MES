@@ -309,7 +309,11 @@ export function createAccountsPage(container) {
           contact_name: contactNameInput.value,
           phone: phoneInput.value,
           address: addressInput.value,
-          is_active: isEdit ? Boolean(existingAccount.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingAccount.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 

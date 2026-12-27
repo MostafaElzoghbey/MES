@@ -341,7 +341,11 @@ export function createItemsPage(container) {
           item_set: itemSetSelect.value,
           item_family: itemFamilySelect.value,
           net_weight: netWeightInput.value,
-          is_active: isEdit ? Boolean(existingItem.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingItem.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 
