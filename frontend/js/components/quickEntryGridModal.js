@@ -563,6 +563,67 @@ export function openQuickEntryGridModal({
     });
   }
 
+  function refreshColumnOptions(colIdx) {
+    const f = fields[colIdx];
+    if (!f || (f.type !== "enum" && f.type !== "multi-enum")) return;
+    rows.forEach((rowData, rIdx) => {
+      const cellEl = getCellInput(rIdx, colIdx);
+      if (!cellEl) return;
+      const val = rowData[f.key] ?? "";
+      const isRO = isQuickEntryFieldReadOnly(f, rowData);
+      if (f.type === "enum") {
+        const opts = getQuickEntryFieldOptions(f, rowData);
+        const ph = typeof f.getPlaceholder === "function"
+          ? f.getPlaceholder(rowData)
+          : (f.placeholder || `اختر ${f.label}...`);
+        cellEl.replaceChildren(
+          el("option", { value: "", text: ph, selected: String(val) === "" }),
+          ...opts.map((opt) =>
+            el("option", {
+              value: String(opt.value),
+              text: opt.label,
+              selected: String(opt.value) === String(val),
+            })
+          )
+        );
+        cellEl.value = String(val);
+        cellEl.disabled = isRO;
+        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+      } else if (f.type === "multi-enum" && cellEl.__multiSelect) {
+        cellEl.__multiSelect.setOptions(getQuickEntryFieldOptions(f, rowData), {
+          values: Array.isArray(val) ? val : [],
+        });
+        cellEl.__multiSelect.setDisabled(isRO);
+      }
+    });
+  }
+
+  function applyInlineCreateValue(rowIdx, colIdx, nextVal, { emit = true, append = false } = {}) {
+    if (!table?.isConnected) return;
+    const f = fields[colIdx];
+    const rowData = rows[rowIdx];
+    if (!f || !rowData) return;
+    if (append) {
+      const cur = Array.isArray(rowData[f.key]) ? rowData[f.key] : [];
+      if (!cur.includes(nextVal)) rowData[f.key] = [...cur, nextVal];
+    } else {
+      rowData[f.key] = nextVal;
+    }
+    refreshColumnOptions(colIdx);
+    if (emit && typeof onFieldChange === "function") {
+      onFieldChange(rowData, f.key, rows, rowIdx);
+      syncRowCellsInDom(rowIdx, colIdx);
+    }
+    if (rowIdx === rows.length - 1 && !isQuickEntryRowEmpty(rowData, fields)) {
+      rows.push(buildQuickEntryDefaults(fields));
+      renderBody();
+      focusCell(rowIdx, colIdx);
+      return;
+    }
+    runValidationAndSyncSummary();
+    focusCell(rowIdx, colIdx);
+  }
+
   function syncRowCellsInDom(rowIdx, changedColIdx = -1) {
     const rowData = rows[rowIdx];
     if (!rowData) return;
@@ -708,6 +769,23 @@ export function openQuickEntryGridModal({
           });
         } else if (field.type === "multi-enum") {
           const isRO = isQuickEntryFieldReadOnly(field, rowData);
+          const wrappedInlineCreate = field.inlineCreate && typeof field.inlineCreate.onCreate === "function"
+            ? {
+                ...field.inlineCreate,
+                onCreate: ({ query = "", trigger = null } = {}) => {
+                  field.inlineCreate.onCreate({
+                    query,
+                    rowData,
+                    trigger,
+                    addValue: (nextId) => applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: true, append: true }),
+                    select: {
+                      setValue: (nextId, opts = {}) =>
+                        applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false, append: true }),
+                    },
+                  });
+                },
+              }
+            : null;
           const multi = createMultiSelect({
             options: getQuickEntryFieldOptions(field, rowData),
             values: Array.isArray(val) ? val : [],
@@ -716,6 +794,7 @@ export function openQuickEntryGridModal({
             allSelectedLabel: field.allSelectedLabel || "",
             ariaLabel: `${field.label} - صف ${rowIdx + 1}`,
             disabled: isRO,
+            inlineCreate: wrappedInlineCreate,
             onChange: (values) => {
               rowData[field.key] = values;
               if (typeof onFieldChange === "function") {
@@ -733,6 +812,12 @@ export function openQuickEntryGridModal({
           }, [multi.element]);
           inputEl.__multiSelect = multi;
           inputEl.addEventListener("keydown", (e) => {
+            if (wrappedInlineCreate && !isRO && matchesShortcutEvent(e, wrappedInlineCreate.shortcut || "Alt+C")) {
+              e.preventDefault();
+              e.stopPropagation();
+              wrappedInlineCreate.onCreate({ query: "", trigger: inputEl });
+              return;
+            }
             if (e.key === "Enter" || e.key === " " || e.key === "Space") {
               const trigger = inputEl.querySelector(".multi-select__trigger");
               if (trigger) {
@@ -875,6 +960,26 @@ export function openQuickEntryGridModal({
         });
 
         inputEl.addEventListener("keydown", (e) => {
+          if (
+            field.type === "enum"
+            && field.inlineCreate
+            && typeof field.inlineCreate.onCreate === "function"
+            && !isQuickEntryFieldReadOnly(field, rowData)
+            && matchesShortcutEvent(e, field.inlineCreate.shortcut || "Alt+C")
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            field.inlineCreate.onCreate({
+              query: "",
+              rowData,
+              trigger: inputEl,
+              select: {
+                setValue: (nextId, opts = {}) =>
+                  applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
+              },
+            });
+            return;
+          }
           if (e.key === "Escape" && hasMultiSelection()) {
             e.preventDefault();
             e.stopPropagation();
@@ -1173,10 +1278,20 @@ export function openQuickEntryGridModal({
   const colHeaderThs = fields.map((f, colIdx) => {
     const th = el("th", {
       dataset: { colIdx: String(colIdx) },
-      title: `اضغط أو اسحب لتحديد عمود ${f.label} بالكامل`,
+      title: f.inlineCreate
+        ? `اضغط لتحديد العمود بالكامل • Alt+C: ${f.inlineCreate.label || "إنشاء فوري"}`
+        : `اضغط أو اسحب لتحديد عمود ${f.label} بالكامل`,
     }, [
       el("span", { text: f.label }),
       f.required ? el("span", { className: "form-required", text: " *" }) : null,
+      f.inlineCreate
+        ? el("span", {
+            className: "qe-col-inline-badge",
+            text: "+",
+            "aria-label": `${f.inlineCreate.label || "إنشاء فوري"} (Alt+C)`,
+            title: `${f.inlineCreate.label || "إنشاء فوري"} (${f.inlineCreate.shortcut || "Alt+C"})`,
+          })
+        : null,
     ]);
     th.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
@@ -1229,7 +1344,7 @@ export function openQuickEntryGridModal({
 
   const tipBanner = el("div", { className: "bulk-info-banner qe-tip-banner" }, [
     el("span", {
-      text: "مثل Excel: انسخ والصق من Excel (Ctrl+V)، حدد خلايا أو صفوفاً أو أعمدة بالسحب أو Shift+الأسهم، اضغط Delete لمسح المحدد، Ctrl+D للتعبئة لأسفل، وCtrl+C للنسخ.",
+      text: "مثل Excel: انسخ والصق من Excel (Ctrl+V)، حدد خلايا أو صفوفاً أو أعمدة بالسحب أو Shift+الأسهم، Delete لمسح المحدد، Ctrl+D للتعبئة لأسفل، Ctrl+C للنسخ، وAlt+C لإنشاء سجل جديد داخل الأعمدة المعلَّمة بـ (+).",
     }),
   ]);
 

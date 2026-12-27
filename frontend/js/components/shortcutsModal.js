@@ -14,6 +14,8 @@ const BUILTIN_CONTEXT_SHORTCUTS = [
     items: [
       { label: "حفظ النموذج وإغلاقه", keys: "Ctrl+Enter", altKeys: ["Ctrl+S"] },
       { label: "حفظ وإضافة سجل آخر مباشرة", keys: "Ctrl+Shift+Enter" },
+      { label: "الإنشاء الفوري داخل أي قائمة اختيار دون مغادرة الشاشة", keys: "Alt+C" },
+      { label: "تعديل أو توسيع السجل المختار (مثل بطاقة الصنف الكاملة)", keys: "Alt+E" },
       { label: "إغلاق النافذة أو القائمة المفتوحة", keys: "Escape" },
       { label: "التنقل بين الحقول", keys: "Tab" },
     ],
@@ -24,6 +26,7 @@ const BUILTIN_CONTEXT_SHORTCUTS = [
       { label: "حفظ السطر والانتقال للسطر التالي", keys: "Enter" },
       { label: "لصق صفوف وأعمدة مباشرة من Excel", keys: "Ctrl+V" },
       { label: "تكرار بيانات السطر الحالي للسطر التالي", keys: "Ctrl+D" },
+      { label: "الإنشاء الفوري في الأعمدة المعلَّمة بـ (+)", keys: "Alt+C" },
       { label: "حفظ جميع الصفوف المدخلة دفعة واحدة", keys: "Ctrl+Enter" },
       { label: "التنقل بين الخلايا كجدول بيانات (فوق/تحت/يمين/يسار)", keys: "ArrowUp", altKeys: ["ArrowLeft"] },
     ],

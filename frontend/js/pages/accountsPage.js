@@ -4,6 +4,9 @@ import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js"
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
 import { accountsService, validateAccountPayload } from "../services/accountsService.js";
+import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createDuplicateWarningBanner } from "../components/duplicateWarningBanner.js";
+import { createSearchableSelect } from "../components/searchableSelect.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
@@ -223,23 +226,40 @@ export function createAccountsPage(container) {
       });
     }
 
+    const dupBanner = createDuplicateWarningBanner({
+      input: nameInput,
+      getExistingRecords: () => state.accounts,
+      excludeId: existingAccount?.id || null,
+      getMeta: (acc) => getAccountSetName(acc),
+    });
+
     const availableSets = state.accountSets.filter(
       (s) => s.is_active !== false || s.id === initialData?.account_set
     );
-    const accountSetSelect = el(
-      "select",
-      { className: "select", required: true },
-      [
-        el("option", { value: "", text: "اختر فئة الحساب..." }),
-        ...availableSets.map((s) =>
-          el("option", {
-            value: s.id,
-            text: s.is_active === false ? `${s.name} (معطلة)` : s.name,
-            selected: s.id === initialData?.account_set,
-          })
-        ),
-      ]
-    );
+    const toSetOptions = () =>
+      availableSets.map((s) => ({
+        value: s.id,
+        label: s.is_active === false ? `${s.name} (معطلة)` : s.name,
+      }));
+    const accountSetCombo = createSearchableSelect({
+      options: toSetOptions(),
+      value: initialData?.account_set || "",
+      placeholder: "اختر فئة الحساب...",
+      searchPlaceholder: "ابحث عن فئة أو اضغط Alt+C...",
+      required: true,
+      ariaLabel: "فئة الحساب",
+      inlineCreate: createInlineCreateConfig({
+        entity: "accountSet",
+        getContext: () => ({ accountSets: state.accountSets }),
+        onCreated: ({ record, select }) => {
+          if (!state.accountSets.some((s) => s.id === record.id)) state.accountSets.push(record);
+          if (!availableSets.some((s) => s.id === record.id)) availableSets.push(record);
+          syncAccountSetOptions();
+          select.setOptions(toSetOptions(), { value: record.id });
+          select.focus({ preventScroll: true });
+        },
+      }),
+    });
 
     const contactNameInput = el("input", {
       className: "input",
@@ -305,7 +325,7 @@ export function createAccountsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          account_set: accountSetSelect.value,
+          account_set: accountSetCombo.getValue(),
           contact_name: contactNameInput.value,
           phone: phoneInput.value,
           address: addressInput.value,
@@ -348,6 +368,7 @@ export function createAccountsPage(container) {
               if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
               saveBtn.textContent = submitLabel;
               nameInput.value = "";
+              dupBanner.checkNow();
               contactNameInput.value = "";
               phoneInput.value = "";
               addressInput.value = "";
@@ -377,6 +398,7 @@ export function createAccountsPage(container) {
           el("span", { className: "form-required", text: "*" }),
         ]),
         nameInput,
+        dupBanner.element,
         isDuplicate && uniqueOriginals.get("name")
           ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("name")}` })
           : null,
@@ -386,7 +408,7 @@ export function createAccountsPage(container) {
           "فئة الحساب",
           el("span", { className: "form-required", text: "*" }),
         ]),
-        accountSetSelect,
+        accountSetCombo.element,
       ]),
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label", text: "اسم المسؤول" }),
@@ -435,6 +457,10 @@ export function createAccountsPage(container) {
       eyebrow: "دليل الحسابات",
       body: [form],
       footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+      onClose: () => {
+        dupBanner.destroy();
+        accountSetCombo.destroy();
+      },
     });
 
     nameInput.focus({ preventScroll: true });
@@ -749,7 +775,23 @@ export function createAccountsPage(container) {
       gridTitle: "إدخال سريع متعدد — الحسابات",
       fields: [
         { key: "name", label: "اسم الحساب", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: مزارع النيل" },
-        { key: "account_set", label: "فئة الحساب", type: "enum", required: true, options: accountSetSelectOptions, placeholder: "اختر فئة الحساب...", carryOver: true },
+        {
+          key: "account_set",
+          label: "فئة الحساب",
+          type: "enum",
+          required: true,
+          options: accountSetSelectOptions,
+          placeholder: "اختر فئة الحساب...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "accountSet",
+            getContext: () => ({ accountSets: state.accountSets }),
+            onCreated: ({ record }) => {
+              if (!state.accountSets.some((s) => s.id === record.id)) state.accountSets.push(record);
+              syncAccountSetOptions();
+            },
+          }),
+        },
         { key: "contact_name", label: "اسم المسؤول", type: "text", maxLength: 120, placeholder: "اسم المسؤول" },
         { key: "phone", label: "رقم الهاتف", type: "text", maxLength: 40, placeholder: "010..." },
         { key: "address", label: "العنوان", type: "text", maxLength: 250, placeholder: "العنوان" },

@@ -2685,3 +2685,73 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
     padding: 0;
   }
 }
+
+/* ==========================================================================
+   Phase 2: Inline Quick-Create Affordances & Checklist Actions
+   ========================================================================== */
+.form-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.inline-create-label-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px dashed color-mix(in srgb, var(--color-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--color-primary-soft) 65%, transparent);
+  color: var(--color-primary-text);
+  border-radius: var(--radius-full);
+  padding: 0.12rem 0.52rem;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.inline-create-label-btn:hover {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+}
+
+.op-sets-checklist__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.missing-units-banner-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.qe-col-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 0.28rem;
+  border-radius: var(--radius-full);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  font-size: 0.74rem;
+  font-weight: 800;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.ic-quick-extra {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: 0.25rem;
+  border-top: 1px dashed var(--color-border);
+}

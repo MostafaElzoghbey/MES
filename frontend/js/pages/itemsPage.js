@@ -8,6 +8,7 @@ import { uomGroupsService } from "../services/uomGroupsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
 import { itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
+import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
 import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -670,8 +671,46 @@ export function createItemsPage(container) {
       gridTitle: "إدخال سريع متعدد — الأصناف",
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: لبن جاموسي خام" },
-        { key: "item_set", label: "فئة الصنف", type: "enum", required: false, options: itemSetSelectOptions, placeholder: "بدون فئة (اختياري)...", carryOver: true },
-        { key: "item_family", label: "عائلة الصنف", type: "enum", required: false, options: itemFamilySelectOptions, placeholder: "بدون عائلة...", carryOver: true },
+        {
+          key: "item_set",
+          label: "فئة الصنف",
+          type: "enum",
+          required: false,
+          options: itemSetSelectOptions,
+          placeholder: "بدون فئة (اختياري)...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "itemSet",
+            label: "إضافة فئة صنف",
+            getContext: () => ({ itemSets: state.itemSets }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.itemSets.some((s) => s.id === record.id)) state.itemSets.push(record);
+              syncItemSetOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "item_family",
+          label: "عائلة الصنف",
+          type: "enum",
+          required: false,
+          options: itemFamilySelectOptions,
+          placeholder: "بدون عائلة...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "itemFamily",
+            label: "إضافة عائلة صنف",
+            getContext: () => ({ itemFamilies: state.itemFamilies }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.itemFamilies.some((f) => f.id === record.id)) state.itemFamilies.push(record);
+              syncItemFamilyOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
         { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],

@@ -15,6 +15,7 @@ import {
 } from "../services/itemUnitsRelationsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
 import { openUnitQuickModal } from "../components/masterQuickModals.js";
+import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
@@ -1066,8 +1067,58 @@ export function createItemUnitsRelationsPage(container) {
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — وحدات الأصناف الفرعية",
       fields: [
-        { key: "item", label: "اسم الصنف", type: "enum", required: true, options: itemSelectOptions, placeholder: "اختر الصنف...", carryOver: true },
-        { key: "unit", label: "الوحدة", type: "enum", required: true, options: unitSelectOptions, placeholder: "اختر الوحدة..." },
+        {
+          key: "item",
+          label: "اسم الصنف",
+          type: "enum",
+          required: true,
+          options: itemSelectOptions,
+          placeholder: "اختر الصنف...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "item",
+            label: "إنشاء صنف",
+            getContext: () => ({
+              mode: "compact",
+              items: state.items,
+              itemSets: state.itemSets,
+              itemFamilies: state.itemFamilies,
+              units: state.units,
+              uomGroups: state.uomGroups,
+              relations: state.relations,
+            }),
+            onCreated: ({ record, meta, select }) => {
+              if (!record?.id) return;
+              if (!state.items.some((i) => i.id === record.id)) state.items.push(record);
+              if (Array.isArray(meta?.relations)) {
+                for (const r of meta.relations) {
+                  if (!state.relations.some((x) => x.id === r.id)) state.relations.push(r);
+                }
+              }
+              syncSelectOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "unit",
+          label: "الوحدة",
+          type: "enum",
+          required: true,
+          options: unitSelectOptions,
+          placeholder: "اختر الوحدة...",
+          inlineCreate: createInlineCreateConfig({
+            entity: "unit",
+            label: "إضافة وحدة",
+            getContext: () => ({ units: state.units }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.units.some((u) => u.id === record.id)) state.units.push(record);
+              syncSelectOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
         { key: "conversion_factor", label: "معامل التحويل", type: "number", required: true, placeholder: "24" },
         { key: "purchase_price", label: "سعر الشراء", type: "number", placeholder: "اختياري" },
         { key: "retail_price", label: "سعر قطاعي", type: "number", placeholder: "اختياري" },

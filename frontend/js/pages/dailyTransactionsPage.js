@@ -6,7 +6,10 @@ import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService, isStockHoldingAccountSet } from "../services/accountsSetsService.js";
 import { itemsService } from "../services/itemsService.js";
+import { itemsSetsService } from "../services/itemsSetsService.js";
+import { itemFamiliesService } from "../services/itemFamiliesService.js";
 import { unitsService } from "../services/unitsService.js";
+import { uomGroupsService } from "../services/uomGroupsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
 import { operationTypesService } from "../services/operationTypesService.js";
 import { reorderLevelsService } from "../services/reorderLevelsService.js";
@@ -24,6 +27,7 @@ import {
   findOperationTypeRecord,
   findReorderSourceWarehouse,
   generateNextTransactionNumber,
+  getAllowedAccountSetIdsForTransaction,
   getAvailablePriceOptionsForRelation,
   getDailyTransactionsBulkDeleteGuard,
   getDailyTransactionsBulkEditGuard,
@@ -45,6 +49,7 @@ import {
 import { createDateInput } from "../components/dateInput.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
+import { createInlineCreateConfig, openInlineCreate } from "../services/inlineCreateRegistry.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -62,7 +67,10 @@ export function createDailyTransactionsPage(container) {
     accounts: [],
     accountSets: [],
     items: [],
+    itemSets: [],
+    itemFamilies: [],
     units: [],
+    uomGroups: [],
     itemUnitsRelations: [],
     reorderLevels: [],
     operationTypes: [],
@@ -224,7 +232,7 @@ export function createDailyTransactionsPage(container) {
     }
 
     try {
-      const [records, accounts, accountSets, items, units, relations, reorderLevels, operationTypes] =
+      const [records, accounts, accountSets, items, units, relations, reorderLevels, operationTypes, itemSets, itemFamilies, uomGroups] =
         await Promise.all([
           dailyTransactionsService.list(),
           accountsService.list(),
@@ -234,6 +242,9 @@ export function createDailyTransactionsPage(container) {
           itemUnitsRelationsService.list(),
           reorderLevelsService.list(),
           operationTypesService.list(),
+          itemsSetsService.list(),
+          itemFamiliesService.list(),
+          uomGroupsService.list(),
         ]);
       state.records = records;
       state.accounts = accounts;
@@ -243,6 +254,9 @@ export function createDailyTransactionsPage(container) {
       state.itemUnitsRelations = relations;
       state.reorderLevels = reorderLevels;
       state.operationTypes = operationTypes;
+      state.itemSets = itemSets;
+      state.itemFamilies = itemFamilies;
+      state.uomGroups = uomGroups;
       state.stockBalances = computeWarehouseStockBalances({
         records,
         accounts,
@@ -667,11 +681,73 @@ export function createDailyTransactionsPage(container) {
     let priceTouchedManually = Boolean(!isQuickPreset && initialData?.price_list);
 
     const errorBanner = el("div", { className: "form-error", hidden: true });
+    const mergeMasterById = (list, rec) => {
+      if (!rec?.id) return;
+      const idx = list.findIndex((x) => x.id === rec.id);
+      if (idx >= 0) list[idx] = rec;
+      else list.push(rec);
+    };
+
+    const handleMasterDataChanged = (evt) => {
+      if (!evt?.record?.id) return;
+      if (evt.type === "unit") mergeMasterById(state.units, evt.record);
+      if (evt.type === "itemSet") mergeMasterById(state.itemSets, evt.record);
+      if (evt.type === "itemFamily") mergeMasterById(state.itemFamilies, evt.record);
+      if (evt.type === "uomGroup") mergeMasterById(state.uomGroups, evt.record);
+      if (evt.type === "accountSet") mergeMasterById(state.accountSets, evt.record);
+      if (evt.type === "account") mergeMasterById(state.accounts, evt.record);
+      syncOptions();
+    };
+
+    const mergeItemBundle = (record, meta) => {
+      if (record?.id) mergeMasterById(state.items, record);
+      if (Array.isArray(meta?.relations)) {
+        for (const r of meta.relations) mergeMasterById(state.itemUnitsRelations, r);
+      }
+      if (Array.isArray(meta?.deletedRelationIds)) {
+        const delSet = new Set(meta.deletedRelationIds);
+        state.itemUnitsRelations = state.itemUnitsRelations.filter((r) => !delSet.has(r.id));
+      }
+      syncOptions();
+    };
+
+    const assignUnitNowBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm modal-skip-enter",
+      text: "تعيين وحدة لهذا الصنف الآن",
+      onClick: () => {
+        const curItemId = itemCombo.getValue();
+        if (!curItemId) return;
+        openInlineCreate("itemUnitRelation", {
+          context: {
+            itemId: curItemId,
+            item: state.items.find((i) => i.id === curItemId) || null,
+            units: state.units,
+            relations: state.itemUnitsRelations,
+            onMasterDataChanged: handleMasterDataChanged,
+          },
+          onResult: ({ record }) => {
+            if (!record?.id) return;
+            mergeMasterById(state.itemUnitsRelations, record);
+            syncOptions();
+            populateUnitOptions(curItemId, record.unit || "", { initialInit: false });
+            quantityInput.focus({ preventScroll: true });
+          },
+        });
+      },
+    });
+
     const missingUnitsBanner = el("div", {
       className: "bulk-info-banner",
       hidden: true,
-      text: "هذا الصنف لا يملك وحدات قياس معيّنة في جدول وحدات الأصناف بعد. يرجى تعيين وحدة له أولاً.",
-    });
+    }, [
+      el("div", { className: "missing-units-banner-inner" }, [
+        el("span", {
+          text: "هذا الصنف لا يملك وحدات قياس معيّنة بعد. يمكنك ربط وحدته الأساسية فوراً دون مغادرة الحركة.",
+        }),
+        assignUnitNowBtn,
+      ]),
+    ]);
     const smartFillHintBanner = el("div", {
       className: "bulk-info-banner",
       hidden: true,
@@ -854,11 +930,46 @@ export function createDailyTransactionsPage(container) {
       }
     }
 
+    const makeAccountInlineCreate = (side, getCombo) =>
+      createInlineCreateConfig({
+        entity: "account",
+        label: side === "from" ? "إضافة حساب مصدر" : "إضافة حساب وجهة",
+        getContext: () => ({
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          allowedSetIds: getAllowedAccountSetIdsForTransaction(transactionTypeSelect.value, side, {
+            operationTypes: state.operationTypes,
+          }),
+          sideLabel: side === "from" ? "من حساب" : "إلى حساب",
+          onMasterDataChanged: handleMasterDataChanged,
+        }),
+        onCreated: ({ record, select }) => {
+          if (!record?.id) return;
+          mergeMasterById(state.accounts, record);
+          syncOptions();
+          const curFrom = fromAccountCombo.getValue();
+          const curTo = toAccountCombo.getValue();
+          populateAccountSelects(transactionTypeSelect.value, {
+            preferredFrom: side === "from" ? record.id : curFrom,
+            preferredTo: side === "to" ? record.id : curTo,
+            applySmartDefaults: false,
+          });
+          const targetCombo = select || getCombo();
+          if (targetCombo.getValue() === record.id) {
+            targetCombo.setValue(record.id, { emit: true });
+          } else {
+            showToast(`تمت إضافة "${record.name}" لكنه غير مسموح لهذا الطرف حسب قواعد العملية.`, "warning", 3200);
+          }
+          recalculateTotalsUI();
+        },
+      });
+
     const fromAccountCombo = createSearchableSelect({
       placeholder: "اختر حساب المصدر (من حساب)...",
       searchPlaceholder: "ابحث عن الحساب أو الفئة...",
       required: true,
       ariaLabel: "من حساب (المصدر)",
+      inlineCreate: makeAccountInlineCreate("from", () => fromAccountCombo),
       onChange: () => {
         if (typeof updateLiveSummaryUI === "function") recalculateTotalsUI();
       },
@@ -869,6 +980,7 @@ export function createDailyTransactionsPage(container) {
       searchPlaceholder: "ابحث عن الحساب أو الفئة...",
       required: true,
       ariaLabel: "إلى حساب (الوجهة)",
+      inlineCreate: makeAccountInlineCreate("to", () => toAccountCombo),
       onChange: () => {
         maybeApplyTransferReorderSuggestion();
         if (typeof updateLiveSummaryUI === "function") recalculateTotalsUI();
@@ -913,13 +1025,13 @@ export function createDailyTransactionsPage(container) {
       currentValidTo = validTo;
 
       fromAccountCombo.setOptions(toAccountComboOptions(validFrom), {
-        placeholder: validFrom.length > 0 ? "اختر حساب المصدر (من حساب)..." : "لا توجد حسابات مصدر متاحة لهذا النوع",
+        placeholder: validFrom.length > 0 ? "اختر حساب المصدر (من حساب)..." : "لا توجد حسابات — اضغط Alt+C للإضافة",
       });
       toAccountCombo.setOptions(toAccountComboOptions(validTo), {
-        placeholder: validTo.length > 0 ? "اختر حساب الوجهة (إلى حساب)..." : "لا توجد حسابات وجهة متاحة لهذا النوع",
+        placeholder: validTo.length > 0 ? "اختر حساب الوجهة (إلى حساب)..." : "لا توجد حسابات — اضغط Alt+C للإضافة",
       });
-      fromAccountCombo.setDisabled(validFrom.length === 0);
-      toAccountCombo.setDisabled(validTo.length === 0);
+      fromAccountCombo.setDisabled(false);
+      toAccountCombo.setDisabled(false);
 
       let nextFrom = curFrom && validFrom.some((a) => a.id === curFrom) ? curFrom : "";
       let nextTo = curTo && validTo.some((a) => a.id === curTo) ? curTo : "";
@@ -1000,20 +1112,84 @@ export function createDailyTransactionsPage(container) {
     setTooltip(swapAccountsBtn, "تبديل حساب المصدر مع حساب الوجهة");
 
     // 5. Item & Unit (searchable item combobox + STRICTLY linked units only)
-    const availableItems = state.items.filter(
-      (i) => i.is_active !== false || i.id === initialData?.item
-    );
+    const getItemComboOptions = (keepId = "") =>
+      state.items
+        .filter((i) => i.is_active !== false || i.id === keepId)
+        .map((i) => ({
+          value: i.id,
+          label: i.is_active === false ? `${i.name} (معطل)` : i.name,
+          subLabel: i.expand?.item_set?.name || "",
+        }));
+
+    const getPreferredPriceFieldForOp = () => {
+      const opRec = findOperationTypeRecord(state.operationTypes, transactionTypeSelect.value);
+      const tone = opRec?.tone || "";
+      if (tone === "sale" || tone === "return-sale") return "wholesale_price";
+      return "purchase_price";
+    };
+
     const itemCombo = createSearchableSelect({
-      options: availableItems.map((i) => ({
-        value: i.id,
-        label: i.is_active === false ? `${i.name} (معطل)` : i.name,
-        subLabel: i.expand?.item_set?.name || "",
-      })),
+      options: getItemComboOptions(initialData?.item || ""),
       value: initialData?.item || "",
       placeholder: "اختر الصنف...",
       searchPlaceholder: "ابحث باسم الصنف...",
       required: true,
       ariaLabel: "الصنف",
+      inlineCreate: createInlineCreateConfig({
+        entity: "item",
+        label: "إنشاء صنف جديد",
+        allowEditSelected: true,
+        getContext: () => ({
+          mode: "compact",
+          preferredPriceField: getPreferredPriceFieldForOp(),
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          units: state.units,
+          uomGroups: state.uomGroups,
+          relations: state.itemUnitsRelations,
+          onMasterDataChanged: handleMasterDataChanged,
+        }),
+        onCreated: ({ record, meta, select }) => {
+          mergeItemBundle(record, meta);
+          itemCombo.setOptions(getItemComboOptions(record?.id || ""), {
+            value: itemCombo.getValue(),
+          });
+          if (record?.id) {
+            priceTouchedManually = false;
+            (select || itemCombo).setValue(record.id, { emit: true });
+            if (unitCombo.getValue()) {
+              quantityInput.focus({ preventScroll: true });
+            } else {
+              unitCombo.focus({ preventScroll: true });
+            }
+          }
+        },
+        onEditSelected: ({ value }) => {
+          const existingItem = state.items.find((i) => i.id === value);
+          if (!existingItem) return;
+          openInlineCreate("item", {
+            context: {
+              existingItem,
+              mode: "full",
+              items: state.items,
+              itemSets: state.itemSets,
+              itemFamilies: state.itemFamilies,
+              units: state.units,
+              uomGroups: state.uomGroups,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
+            },
+            onResult: ({ record, meta }) => {
+              mergeItemBundle(record, meta);
+              itemCombo.setOptions(getItemComboOptions(record?.id || value), {
+                value: record?.id || value,
+              });
+              populateUnitOptions(itemCombo.getValue(), unitCombo.getValue(), { initialInit: false });
+            },
+          });
+        },
+      }),
       onChange: (nextItemVal) => {
         priceTouchedManually = false;
         populateUnitOptions(nextItemVal, "", { initialInit: false });
@@ -1030,7 +1206,48 @@ export function createDailyTransactionsPage(container) {
       applySmartDefaults: !isEdit && !isDuplicate && !isSameInvoice && !adjustmentPreset,
     });
 
-    const unitSelect = el("select", { className: "select", required: true });
+    const unitCombo = createSearchableSelect({
+      placeholder: "اختر الصنف أولاً...",
+      searchPlaceholder: "ابحث باسم الوحدة...",
+      required: true,
+      ariaLabel: "الوحدة (المرتبطة بالصنف فقط)",
+      inlineCreate: {
+        label: "إضافة / تعيين وحدة للصنف",
+        shortcut: "Alt+C",
+        onCreate: ({ query = "", select }) => {
+          const curItemId = itemCombo.getValue();
+          if (!curItemId) {
+            showToast("اختر الصنف أولاً ثم اضغط Alt+C لإضافة أو تعيين وحدة له.", "info", 2600);
+            itemCombo.focus({ preventScroll: true });
+            return;
+          }
+          openInlineCreate("itemUnitRelation", {
+            query,
+            context: {
+              itemId: curItemId,
+              item: state.items.find((i) => i.id === curItemId) || null,
+              units: state.units,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
+            },
+            onResult: ({ record }) => {
+              if (!record?.id) return;
+              mergeMasterById(state.itemUnitsRelations, record);
+              syncOptions();
+              populateUnitOptions(curItemId, record.unit || "", { initialInit: false });
+              if (record.unit) {
+                (select || unitCombo).setValue(record.unit, { emit: true });
+                quantityInput.focus({ preventScroll: true });
+              }
+            },
+          });
+        },
+      },
+      onChange: () => {
+        priceTouchedManually = false;
+        populatePriceListOptions({ clearManualIfSwitched: true });
+      },
+    });
 
     // 6. Conversion factor & Quantity & Total quantity
     const conversionFactorInput = el("input", {
@@ -1101,7 +1318,7 @@ export function createDailyTransactionsPage(container) {
     notesInput.value = initialData?.notes || "";
 
     function getActiveRelation() {
-      return findItemUnitRelation(state.itemUnitsRelations, itemCombo.getValue(), unitSelect.value);
+      return findItemUnitRelation(state.itemUnitsRelations, itemCombo.getValue(), unitCombo.getValue());
     }
 
     // When editing a draft, the server freezes the economics captured at
@@ -1114,7 +1331,7 @@ export function createDailyTransactionsPage(container) {
         initialData?.item &&
         initialData?.unit &&
         normalizeText(itemCombo.getValue()) === normalizeText(initialData.item) &&
-        normalizeText(unitSelect.value) === normalizeText(initialData.unit)
+        normalizeText(unitCombo.getValue()) === normalizeText(initialData.unit)
       );
     }
 
@@ -1441,49 +1658,42 @@ export function createDailyTransactionsPage(container) {
         includeUnitId: initialData?.unit || "",
       });
 
-      unitSelect.replaceChildren();
-
       if (!selectedItemId) {
-        unitSelect.disabled = true;
+        unitCombo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
+        unitCombo.setDisabled(true);
         missingUnitsBanner.hidden = true;
-        unitSelect.appendChild(el("option", { value: "", text: "اختر الصنف أولاً..." }));
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: initialInit ? initialData?.price_list || "" : "" });
         return;
       }
 
       if (linkedRelations.length === 0) {
-        unitSelect.disabled = true;
+        unitCombo.setOptions([], { value: "", placeholder: "لا توجد وحدات — اضغط Alt+C للربط" });
+        unitCombo.setDisabled(false);
         missingUnitsBanner.hidden = false;
-        unitSelect.appendChild(el("option", { value: "", text: "لا توجد وحدات مرتبطة بهذا الصنف" }));
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: "يدوي" });
         return;
       }
 
-      unitSelect.disabled = false;
-      missingUnitsBanner.hidden = true;
-      unitSelect.appendChild(el("option", { value: "", text: "اختر الوحدة..." }));
-
-      for (const rel of linkedRelations) {
+      const opts = linkedRelations.map((rel) => {
         const unitName = getUnitNameById(rel.unit, rel.expand?.unit);
         const factorLabel = formatNumber(rel.conversion_factor, 4);
         const baseSuffix = rel.is_base ? " — الأساسية" : "";
-        unitSelect.appendChild(
-          el("option", {
-            value: rel.unit,
-            text: `${unitName} (× ${factorLabel}${baseSuffix})`,
-          })
-        );
-      }
+        return {
+          value: rel.unit,
+          label: `${unitName} (× ${factorLabel}${baseSuffix})`,
+        };
+      });
 
       const validPreferred =
         preferredUnitId && linkedRelations.some((r) => r.unit === preferredUnitId) ? preferredUnitId : "";
       const defaultRel = linkedRelations.find((r) => Boolean(r.is_base)) || linkedRelations[0];
       const chosenUnit = validPreferred || (defaultRel ? defaultRel.unit : "");
-      if (chosenUnit) {
-        unitSelect.value = chosenUnit;
-      }
+
+      unitCombo.setOptions(opts, { value: chosenUnit, placeholder: "اختر الوحدة..." });
+      unitCombo.setDisabled(false);
+      missingUnitsBanner.hidden = true;
 
       const initialPriceList = initialInit ? initialData?.price_list || "" : "";
       populatePriceListOptions({
@@ -1523,7 +1733,7 @@ export function createDailyTransactionsPage(container) {
         applySmartDefaults: !isEdit,
         resetExisting: !isEdit,
       });
-      if (!priceTouchedManually && !isEdit && unitSelect.value) {
+      if (!priceTouchedManually && !isEdit && unitCombo.getValue()) {
         populatePriceListOptions({ clearManualIfSwitched: true });
       }
       syncAllSegPills();
@@ -1533,11 +1743,6 @@ export function createDailyTransactionsPage(container) {
     statusSelect.addEventListener("change", () => {
       syncAllSegPills();
       recalculateTotalsUI();
-    });
-
-    unitSelect.addEventListener("change", () => {
-      priceTouchedManually = false;
-      populatePriceListOptions({ clearManualIfSwitched: true });
     });
 
     priceListSelect.addEventListener("change", () => {
@@ -1621,7 +1826,7 @@ export function createDailyTransactionsPage(container) {
             from_account: fromAccountCombo.getValue(),
             to_account: toAccountCombo.getValue(),
             item: itemCombo.getValue(),
-            unit: unitSelect.value,
+            unit: unitCombo.getValue(),
             quantity: quantityInput.value,
             price_list: priceListSelect.value,
             unit_price: unitPriceInput.value,
@@ -1751,9 +1956,43 @@ export function createDailyTransactionsPage(container) {
               dateControl.element,
             ]),
             el("div", { className: "form-field" }, [
-              el("label", { className: "form-label" }, [
-                "نوع العملية",
-                el("span", { className: "form-required", text: "*" }),
+              el("div", { className: "form-label-row" }, [
+                el("label", { className: "form-label" }, [
+                  "نوع العملية",
+                  el("span", { className: "form-required", text: "*" }),
+                ]),
+                el("button", {
+                  type: "button",
+                  className: "inline-create-label-btn modal-skip-enter",
+                  text: "+ نوع عملية",
+                  title: "إضافة نوع عملية جديد دون مغادرة الحركة (Alt+C)",
+                  onClick: () => {
+                    openInlineCreate("operationType", {
+                      context: {
+                        operationTypes: state.operationTypes,
+                        accountSets: state.accountSets,
+                        accounts: state.accounts,
+                        onMasterDataChanged: handleMasterDataChanged,
+                      },
+                      onResult: ({ record }) => {
+                        if (!record?.id) return;
+                        mergeMasterById(state.operationTypes, record);
+                        syncOptions();
+                        const nextName = normalizeText(record.name);
+                        if (nextName && ![...transactionTypeSelect.options].some((o) => o.value === nextName)) {
+                          transactionTypeSelect.appendChild(
+                            el("option", { value: nextName, text: nextName })
+                          );
+                        }
+                        if (nextName) {
+                          transactionTypeSelect.value = nextName;
+                          transactionTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+                        }
+                        syncAllSegPills();
+                      },
+                    });
+                  },
+                }),
               ]),
               el("div", { className: "wb-seg-replaces" }, [transactionTypeSelect]),
               typeSegGroup,
@@ -1799,7 +2038,7 @@ export function createDailyTransactionsPage(container) {
                 "الوحدة (المرتبطة بالصنف فقط)",
                 el("span", { className: "form-required", text: "*" }),
               ]),
-              unitSelect,
+              unitCombo.element,
             ]),
           ]),
           el("div", { className: "form-row-3" }, [
@@ -1919,6 +2158,7 @@ export function createDailyTransactionsPage(container) {
         fromAccountCombo.destroy();
         toAccountCombo.destroy();
         itemCombo.destroy();
+        unitCombo.destroy();
       },
     });
 
@@ -2342,6 +2582,21 @@ export function createDailyTransactionsPage(container) {
       defaultValue: () => operationTypeSelectOptions[0]?.value || "شراء",
       placeholder: "اختر النوع...",
       carryOver: true,
+      inlineCreate: createInlineCreateConfig({
+        entity: "operationType",
+        label: "إضافة نوع عملية",
+        getContext: () => ({
+          operationTypes: state.operationTypes,
+          accountSets: state.accountSets,
+          accounts: state.accounts,
+        }),
+        onCreated: ({ record, select }) => {
+          if (!record?.id) return;
+          if (!state.operationTypes.some((op) => op.id === record.id)) state.operationTypes.push(record);
+          syncOptions();
+          select?.setValue(normalizeText(record.name), { emit: true });
+        },
+      }),
     },
     {
       key: "from_account",
@@ -2368,6 +2623,29 @@ export function createDailyTransactionsPage(container) {
       getPlaceholder: (row) => (row?.transaction_type ? "اختر من حساب..." : "اختر نوع العملية أولاً..."),
       isReadOnly: (row) => !row?.transaction_type,
       carryOver: true,
+      inlineCreate: createInlineCreateConfig({
+        entity: "account",
+        label: "إضافة حساب مصدر",
+        getContext: ({ rowData }) => ({
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          allowedSetIds: getAllowedAccountSetIdsForTransaction(rowData?.transaction_type, "from", {
+            operationTypes: state.operationTypes,
+          }),
+          sideLabel: "من حساب",
+        }),
+        onCreated: ({ record, select, rowData }) => {
+          if (!record?.id) return;
+          if (!state.accounts.some((a) => a.id === record.id)) state.accounts.push(record);
+          syncOptions();
+          const allowed = getAllowedAccountSetIdsForTransaction(rowData?.transaction_type, "from", {
+            operationTypes: state.operationTypes,
+          });
+          if (!allowed || allowed.includes(record.account_set)) {
+            select?.setValue(record.id, { emit: true });
+          }
+        },
+      }),
     },
     {
       key: "to_account",
@@ -2394,6 +2672,29 @@ export function createDailyTransactionsPage(container) {
       getPlaceholder: (row) => (row?.transaction_type ? "اختر إلى حساب..." : "اختر نوع العملية أولاً..."),
       isReadOnly: (row) => !row?.transaction_type,
       carryOver: true,
+      inlineCreate: createInlineCreateConfig({
+        entity: "account",
+        label: "إضافة حساب وجهة",
+        getContext: ({ rowData }) => ({
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          allowedSetIds: getAllowedAccountSetIdsForTransaction(rowData?.transaction_type, "to", {
+            operationTypes: state.operationTypes,
+          }),
+          sideLabel: "إلى حساب",
+        }),
+        onCreated: ({ record, select, rowData }) => {
+          if (!record?.id) return;
+          if (!state.accounts.some((a) => a.id === record.id)) state.accounts.push(record);
+          syncOptions();
+          const allowed = getAllowedAccountSetIdsForTransaction(rowData?.transaction_type, "to", {
+            operationTypes: state.operationTypes,
+          });
+          if (!allowed || allowed.includes(record.account_set)) {
+            select?.setValue(record.id, { emit: true });
+          }
+        },
+      }),
     },
     {
       key: "item",
@@ -2403,6 +2704,30 @@ export function createDailyTransactionsPage(container) {
       options: itemSelectOptions,
       placeholder: "اختر الصنف...",
       carryOver: false,
+      inlineCreate: createInlineCreateConfig({
+        entity: "item",
+        label: "إنشاء صنف",
+        getContext: () => ({
+          mode: "compact",
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          units: state.units,
+          uomGroups: state.uomGroups,
+          relations: state.itemUnitsRelations,
+        }),
+        onCreated: ({ record, meta, select }) => {
+          if (!record?.id) return;
+          if (!state.items.some((i) => i.id === record.id)) state.items.push(record);
+          if (Array.isArray(meta?.relations)) {
+            for (const r of meta.relations) {
+              if (!state.itemUnitsRelations.some((x) => x.id === r.id)) state.itemUnitsRelations.push(r);
+            }
+          }
+          syncOptions();
+          select?.setValue(record.id, { emit: true });
+        },
+      }),
     },
     {
       key: "unit",
@@ -2416,9 +2741,31 @@ export function createDailyTransactionsPage(container) {
           label: `${getUnitNameById(r.unit, r.expand?.unit)} (×${formatNumber(r.conversion_factor, 4)})`,
         }));
       },
-      getPlaceholder: (row) => (row?.item ? "اختر الوحدة..." : "اختر الصنف أولاً..."),
-      isReadOnly: (row) => !row?.item || getItemLinkedUnitRelations(state.itemUnitsRelations, row?.item).length === 0,
+      getPlaceholder: (row) => {
+        if (!row?.item) return "اختر الصنف أولاً...";
+        const linked = getItemLinkedUnitRelations(state.itemUnitsRelations, row.item);
+        return linked.length === 0 ? "لا توجد وحدات — Alt+C" : "اختر الوحدة...";
+      },
+      isReadOnly: (row) => !row?.item,
       carryOver: false,
+      inlineCreate: createInlineCreateConfig({
+        entity: "itemUnitRelation",
+        label: "إضافة / تعيين وحدة للصنف",
+        getContext: ({ rowData }) => ({
+          itemId: rowData?.item || "",
+          item: state.items.find((i) => i.id === rowData?.item) || null,
+          units: state.units,
+          relations: state.itemUnitsRelations,
+        }),
+        onCreated: ({ record, select }) => {
+          if (!record?.id) return;
+          if (!state.itemUnitsRelations.some((r) => r.id === record.id)) {
+            state.itemUnitsRelations.push(record);
+          }
+          syncOptions();
+          if (record.unit) select?.setValue(record.unit, { emit: true });
+        },
+      }),
     },
     {
       key: "quantity",

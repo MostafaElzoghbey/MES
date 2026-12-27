@@ -4,20 +4,19 @@ import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js"
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { isTextInputElement, matchesShortcutEvent } from "../utils/shortcuts.js";
 import { itemsService } from "../services/itemsService.js";
+import { itemsSetsService } from "../services/itemsSetsService.js";
+import { itemFamiliesService } from "../services/itemFamiliesService.js";
 import { unitsService } from "../services/unitsService.js";
+import { uomGroupsService } from "../services/uomGroupsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
 import { OPERATION_TONE_LABELS, OPERATION_TONES, operationTypesService } from "../services/operationTypesService.js";
-import { getItemLinkedUnitRelations } from "../services/dailyTransactionsService.js";
 import {
   OUTPUT_PRODUCT_TYPES,
   buildProductionDetailBody,
   formatRecipeLinesForExcel,
-  getAllowedAccountsForRecipeRole,
-  getDefaultAccountsForRecipeRole,
   getOutputTargetKey,
-  isPopulatedRecipeLine,
   parseRecipeLines,
   parseRecipeLinesFromExcel,
   prepareProductionDetailSaveBody,
@@ -25,8 +24,12 @@ import {
   resolveProductionOperationRoles,
   validateProductionDetailPayload,
 } from "../services/productionDetailsService.js";
-import { createSearchableSelect } from "../components/searchableSelect.js";
-import { confirmDialog, openModal } from "../components/modal.js";
+import {
+  createRecipeLinesSectionEditor,
+  createRecipeSectionsEditor as createSharedRecipeSectionsEditor,
+  openRecipeFormModal,
+} from "../components/recipeFormModal.js";
+import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
@@ -38,7 +41,10 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
   const state = {
     records: [],
     items: [],
+    itemSets: [],
+    itemFamilies: [],
     units: [],
+    uomGroups: [],
     itemUnitsRelations: [],
     accounts: [],
     accountSets: [],
@@ -46,6 +52,25 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     loading: true,
     error: null,
   };
+
+  function syncMasterRecord(evt) {
+    if (!evt?.record?.id) return;
+    const { type, record: rec } = evt;
+    const upsert = (arr) => {
+      const idx = arr.findIndex((x) => x.id === rec.id);
+      if (idx >= 0) arr[idx] = rec;
+      else arr.push(rec);
+    };
+    if (type === "unit") upsert(state.units);
+    if (type === "itemSet") upsert(state.itemSets);
+    if (type === "itemFamily") upsert(state.itemFamilies);
+    if (type === "uomGroup") upsert(state.uomGroups);
+    if (type === "item") upsert(state.items);
+    if (type === "itemUnitRelation") upsert(state.itemUnitsRelations);
+    if (type === "accountSet") upsert(state.accountSets);
+    if (type === "account") upsert(state.accounts);
+    if (type === "operationType") upsert(state.operationTypes);
+  }
 
   function getItemMap() {
     return new Map((state.items || []).map((it) => [it.id, it]));
@@ -74,91 +99,49 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     return getAccountMap().get(id)?.name || "حساب غير معروف";
   }
 
-  function getItemSelectOptions(selectedId = "") {
-    return (state.items || [])
-      .filter((it) => it.is_active !== false || it.id === selectedId)
-      .map((it) => ({
-        value: it.id,
-        label: it.is_active === false ? `${it.name} (معطل)` : it.name,
-        meta: it.category || "",
-      }));
-  }
-
-  function getLinkedUnitOptionsForItem(itemId, includeUnitId = "") {
-    if (!itemId) return [];
-    const unitMap = getUnitMap();
-    const relations = getItemLinkedUnitRelations(state.itemUnitsRelations, itemId, {
-      includeUnitId,
-    });
-    return relations.map((rel) => {
-      const unitObj = unitMap.get(rel.unit);
-      const uName = unitObj?.name || rel.expand?.unit?.name || "وحدة";
-      return {
-        value: rel.unit,
-        label: rel.is_base ? `${uName} (أساسي)` : uName,
-        isBase: Boolean(rel.is_base),
-      };
+  function createLinesSectionEditor(opts) {
+    return createRecipeLinesSectionEditor({
+      ...opts,
+      dataCtx: state,
+      onMasterDataChanged: syncMasterRecord,
     });
   }
 
-  function getDefaultUnitIdForItem(itemId) {
-    const opts = getLinkedUnitOptionsForItem(itemId);
-    if (opts.length === 0) return "";
-    return (opts.find((o) => o.isBase) || opts[0]).value;
+  function createRecipeSectionsEditor(opts) {
+    return createSharedRecipeSectionsEditor({
+      ...opts,
+      dataCtx: state,
+      onMasterDataChanged: syncMasterRecord,
+    });
   }
 
-  function getOutputTargetOptions(outputLines = [], currentLine = null) {
-    const seen = new Set();
-    const options = [];
-
-    for (const out of Array.isArray(outputLines) ? outputLines : []) {
-      const itemId = normalizeText(out?.item);
-      const unitId = normalizeText(out?.unit);
-      if (!itemId || !unitId) continue;
-      const key = getOutputTargetKey(itemId, unitId);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const outType = OUTPUT_PRODUCT_TYPES.includes(out?.output_type) ? out.output_type : "منتج أساسي";
-      options.push({
-        value: key,
-        itemId,
-        unitId,
-        label: `${getItemName(itemId)} (${getUnitName(unitId)}) — ${outType}`,
-      });
-    }
-
-    if (currentLine?.target_output_item && currentLine?.target_output_unit) {
-      const curKey = getOutputTargetKey(currentLine.target_output_item, currentLine.target_output_unit);
-      if (curKey && !seen.has(curKey)) {
-        options.push({
-          value: curKey,
-          itemId: currentLine.target_output_item,
-          unitId: currentLine.target_output_unit,
-          label: `${getItemName(currentLine.target_output_item)} (${getUnitName(currentLine.target_output_unit)}) (مخرج محذوف من القائمة)`,
-          stale: true,
-        });
-      }
-    }
-
-    return options;
+  function validateRecipePayload(payload, { existingRecords = state.records, currentId = "" } = {}) {
+    return validateProductionDetailPayload(payload, {
+      ...getValidationContext(),
+      existingRecords,
+      currentId,
+    });
   }
 
-  function getOperationTypeOptionsForRole(role, selectedId = "") {
-    const roles = resolveProductionOperationRoles(state.operationTypes);
-    const preferredTone = roles[role]?.tone || (role === "output" ? "production" : "issue");
-    const keepId = normalizeText(selectedId);
-    return (state.operationTypes || [])
-      .filter((op) => op && (op.is_active !== false || normalizeText(op.id) === keepId))
-      .sort((a, b) => {
-        const aMatch = normalizeText(a.tone) === preferredTone ? 0 : 1;
-        const bMatch = normalizeText(b.tone) === preferredTone ? 0 : 1;
-        if (aMatch !== bMatch) return aMatch - bMatch;
-        return String(a.name || "").localeCompare(String(b.name || ""), "ar");
-      })
-      .map((op) => ({
-        value: op.id,
-        label: op.is_active === false ? `${op.name} (معطلة)` : op.name,
-      }));
+  function openProductionDetailFormModal(record = null, { duplicateFrom = null } = {}) {
+    openRecipeFormModal({
+      record,
+      duplicateFrom,
+      existingRecords: state.records,
+      items: state.items,
+      units: state.units,
+      itemUnitsRelations: state.itemUnitsRelations,
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      operationTypes: state.operationTypes,
+      itemSets: state.itemSets,
+      itemFamilies: state.itemFamilies,
+      uomGroups: state.uomGroups,
+      onMasterDataChanged: syncMasterRecord,
+      onSaved: async () => {
+        await loadData();
+      },
+    });
   }
 
   function resolveOperationTypeName(opId, role) {
@@ -179,834 +162,6 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       if (matched) return matched.id;
     }
     return resolveProductionOperationRoles(state.operationTypes)[role]?.id || "";
-  }
-
-  function createLinesSectionEditor({
-    role,
-    title,
-    subtitle = "",
-    initialOperationTypeId = "",
-    initialLines = [],
-    getOutputLines = null,
-    onChange = null,
-    onOperationTypeChange = null,
-    onOutputsChanged = null,
-    compact = false,
-  }) {
-    const minRows = role === "packaging" ? 0 : 1;
-    let selectedOperationTypeId =
-      normalizeText(initialOperationTypeId)
-      || resolveProductionOperationRoles(state.operationTypes)[role]?.id
-      || "";
-
-    const getSectionDefaults = () =>
-      getDefaultAccountsForRecipeRole(
-        state.accounts,
-        state.accountSets,
-        state.operationTypes,
-        role,
-        { operationTypeId: selectedOperationTypeId }
-      );
-
-    const makeBlankLine = () => {
-      const defaults = getSectionDefaults();
-      const base = {
-        item: "",
-        unit: "",
-        default_quantity: "",
-        from_account: defaults.from_account || "",
-        to_account: defaults.to_account || "",
-      };
-      if (role === "output") {
-        base.output_type = "منتج أساسي";
-      }
-      if (role === "packaging") {
-        const currentOutputs = typeof getOutputLines === "function" ? getOutputLines() : [];
-        const validTargets = getOutputTargetOptions(currentOutputs);
-        if (validTargets.length === 1) {
-          base.target_output_item = validTargets[0].itemId;
-          base.target_output_unit = validTargets[0].unitId;
-        } else {
-          base.target_output_item = "";
-          base.target_output_unit = "";
-        }
-      }
-      return base;
-    };
-
-    const parsedInitial = parseRecipeLines(initialLines, { role });
-    const lines = parsedInitial.length > 0
-      ? parsedInitial.map((l) => ({ ...l }))
-      : (minRows > 0 ? [makeBlankLine()] : []);
-
-    let rowCleanups = [];
-    const targetSelectRefs = new Map();
-
-    const rowsHost = el("div", { className: "pd-section-rows" });
-    const countBadge = el("span", {
-      className: "pd-section-count ltr-num",
-      text: formatNumber(lines.length, 0),
-    });
-
-    const opOptions = getOperationTypeOptionsForRole(role, selectedOperationTypeId);
-    const opTypeSelect = el("select", {
-      className: "select select-compact pd-section-op-select",
-      "aria-label": `نوع الحركة لقسم ${title}`,
-      onChange: () => {
-        selectedOperationTypeId = opTypeSelect.value;
-        const { fromAccounts, toAccounts } = getAllowedAccountsForRecipeRole(
-          state.accounts,
-          state.accountSets,
-          state.operationTypes,
-          role,
-          { operationTypeId: selectedOperationTypeId }
-        );
-        const validFrom = new Set(fromAccounts.map((a) => a.id));
-        const validTo = new Set(toAccounts.map((a) => a.id));
-        const nextDefs = getSectionDefaults();
-        lines.forEach((line) => {
-          if (line.from_account && !validFrom.has(line.from_account)) {
-            line.from_account = nextDefs.from_account || "";
-          } else if (!line.from_account) {
-            line.from_account = nextDefs.from_account || "";
-          }
-          if (line.to_account && !validTo.has(line.to_account)) {
-            line.to_account = nextDefs.to_account || "";
-          } else if (!line.to_account) {
-            line.to_account = nextDefs.to_account || "";
-          }
-        });
-        renderRows();
-        onOperationTypeChange?.(selectedOperationTypeId);
-        notifyChange();
-      },
-    }, [
-      el("option", { value: "", text: "تلقائي حسب القواعد" }),
-      ...opOptions.map((opt) =>
-        el("option", { value: opt.value, text: opt.label, selected: opt.value === selectedOperationTypeId })
-      ),
-    ]);
-
-    const addBtnLabel = role === "input"
-      ? "إضافة مادة خام"
-      : role === "output"
-        ? "إضافة منتج مخرج"
-        : "إضافة صنف تعبئة";
-
-    const addBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary btn-sm pd-add-line-btn",
-      onClick: () => {
-        lines.push(makeBlankLine());
-        renderRows();
-        onOperationTypeChange?.(selectedOperationTypeId);
-        notifyChange();
-      },
-    }, [createIcon("plus", { size: 13 }), el("span", { text: addBtnLabel })]);
-
-    const noteBanner = role === "packaging"
-      ? el("div", { className: "pd-packaging-note" }, [
-          createIcon("spark", { size: 15 }),
-          el("span", {
-            text: "التعبئة والتغليف تُعرّف للوحدة الواحدة (1) من المنتج المخرج المرتبط: داخل شاشة الإنتاج يتم حساب الكمية آلياً بضرب كمية المخرج × كمية التعبئة للوحدة ولا يمكن تعديلها هناك.",
-          }),
-        ])
-      : null;
-
-    const sectionEl = el("section", {
-      className: `pd-editor-section pd-editor-section--${role} ${compact ? "pd-editor-section--compact" : ""}`.trim(),
-    }, [
-      el("div", { className: "pd-editor-section__head" }, [
-        el("div", { className: "pd-editor-section__title-wrap" }, [
-          el("h4", { className: "pd-editor-section__title" }, [
-            el("span", { text: title }),
-            countBadge,
-          ]),
-          subtitle ? el("p", { className: "pd-editor-section__subtitle", text: subtitle }) : null,
-        ]),
-        el("div", { className: "pd-editor-section__tools" }, [
-          el("label", { className: "pd-section-op-wrap" }, [
-            el("span", { className: "pd-section-op-label", text: "نوع الحركة:" }),
-            opTypeSelect,
-          ]),
-          addBtn,
-        ]),
-      ]),
-      noteBanner,
-      rowsHost,
-    ]);
-
-    function getLinesSnapshot() {
-      return lines.map((line) => ({ ...line }));
-    }
-
-    function notifyChange() {
-      countBadge.textContent = formatNumber(lines.length, 0);
-      const snapshot = getLinesSnapshot();
-      onChange?.(snapshot);
-      if (role === "output") {
-        onOutputsChanged?.(snapshot);
-      }
-    }
-
-    function cleanupRowControls() {
-      while (rowCleanups.length > 0) {
-        try {
-          rowCleanups.pop()?.();
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-      targetSelectRefs.clear();
-    }
-
-    function populateUnitSelect(unitSelect, itemId, selectedUnitId) {
-      const unitOpts = getLinkedUnitOptionsForItem(itemId, selectedUnitId);
-      clearChildren(unitSelect);
-      if (!itemId) {
-        unitSelect.appendChild(el("option", { value: "", text: "اختر الصنف أولاً..." }));
-        unitSelect.disabled = true;
-        return;
-      }
-      if (unitOpts.length === 0) {
-        unitSelect.appendChild(el("option", { value: "", text: "لا توجد وحدات مرتبطة بالصنف" }));
-        unitSelect.disabled = true;
-        return;
-      }
-      unitSelect.disabled = false;
-      unitSelect.appendChild(el("option", { value: "", text: "اختر الوحدة..." }));
-      for (const opt of unitOpts) {
-        unitSelect.appendChild(
-          el("option", {
-            value: opt.value,
-            text: opt.label,
-            selected: opt.value === selectedUnitId,
-          })
-        );
-      }
-      unitSelect.value = selectedUnitId || "";
-    }
-
-    function populateTargetOutputSelect(targetSelect, line, outputLines) {
-      const opts = getOutputTargetOptions(outputLines, line);
-      const currentKey = getOutputTargetKey(line.target_output_item, line.target_output_unit);
-      clearChildren(targetSelect);
-      targetSelect.appendChild(
-        el("option", {
-          value: "",
-          text: opts.length === 0 ? "أضف منتجاً مخرجاً أولاً..." : "اختر المنتج المخرج المرتبط...",
-          selected: !currentKey,
-        })
-      );
-      for (const opt of opts) {
-        targetSelect.appendChild(
-          el("option", {
-            value: opt.value,
-            text: opt.label,
-            selected: opt.value === currentKey,
-          })
-        );
-      }
-      targetSelect.value = currentKey || "";
-      targetSelect.disabled = opts.length === 0;
-    }
-
-    function renderRows() {
-      cleanupRowControls();
-      clearChildren(rowsHost);
-      countBadge.textContent = formatNumber(lines.length, 0);
-
-      if (lines.length === 0) {
-        rowsHost.appendChild(
-          el("div", { className: "pd-empty-section-hint" }, [
-            el("span", { text: "لا توجد بنود تعبئة وتغليف حالياً (اختياري). اضغط «إضافة صنف تعبئة» عند الحاجة." }),
-          ])
-        );
-        return;
-      }
-
-      const currentOutputLines = role === "packaging" && typeof getOutputLines === "function"
-        ? getOutputLines()
-        : [];
-
-      lines.forEach((line, idx) => {
-        const { fromAccounts, toAccounts } = getAllowedAccountsForRecipeRole(
-          state.accounts,
-          state.accountSets,
-          state.operationTypes,
-          role,
-          {
-            operationTypeId: selectedOperationTypeId,
-            includeFromIds: line.from_account ? [line.from_account] : [],
-            includeToIds: line.to_account ? [line.to_account] : [],
-          }
-        );
-
-        const unitSelect = el("select", {
-          className: "select pd-unit-select",
-          "aria-label": `الوحدة - صف ${idx + 1}`,
-          onChange: () => {
-            line.unit = unitSelect.value;
-            notifyChange();
-          },
-        });
-        populateUnitSelect(unitSelect, line.item, line.unit);
-
-        const itemCombo = createSearchableSelect({
-          options: getItemSelectOptions(line.item),
-          value: line.item || "",
-          placeholder: "اختر الصنف...",
-          searchPlaceholder: "ابحث باسم الصنف...",
-          ariaLabel: `الصنف - صف ${idx + 1}`,
-          className: "pd-combo-item",
-          minPopoverWidth: 260,
-          onChange: (nextItemId) => {
-            line.item = nextItemId;
-            const validUnits = getLinkedUnitOptionsForItem(nextItemId);
-            if (!validUnits.some((u) => u.value === line.unit)) {
-              line.unit = getDefaultUnitIdForItem(nextItemId);
-            }
-            populateUnitSelect(unitSelect, line.item, line.unit);
-            notifyChange();
-          },
-        });
-        rowCleanups.push(() => itemCombo.destroy());
-
-        const qtyInput = el("input", {
-          type: "number",
-          step: "any",
-          min: "0",
-          dir: "ltr",
-          className: "input ltr-num pd-qty-input",
-          value: line.default_quantity === undefined || line.default_quantity === null ? "" : String(line.default_quantity),
-          placeholder: role === "packaging" ? "للوحدة (1)" : "الكمية",
-          "aria-label": role === "packaging" ? `الكمية لكل وحدة مخرج - صف ${idx + 1}` : `الكمية الافتراضية - صف ${idx + 1}`,
-          onInput: () => {
-            line.default_quantity = qtyInput.value;
-            notifyChange();
-          },
-        });
-
-        let outputTypeSelect = null;
-        if (role === "output") {
-          const curType = OUTPUT_PRODUCT_TYPES.includes(line.output_type) ? line.output_type : "منتج أساسي";
-          line.output_type = curType;
-          outputTypeSelect = el("select", {
-            className: "select pd-output-type-select",
-            "aria-label": `تصنيف المنتج - صف ${idx + 1}`,
-            onChange: () => {
-              line.output_type = outputTypeSelect.value || "منتج أساسي";
-              notifyChange();
-            },
-          }, OUTPUT_PRODUCT_TYPES.map((t) =>
-            el("option", { value: t, text: t, selected: t === curType })
-          ));
-        }
-
-        let targetOutputSelect = null;
-        if (role === "packaging") {
-          targetOutputSelect = el("select", {
-            className: "select pd-target-output-select",
-            "aria-label": `المنتج المخرج المرتبط - صف ${idx + 1}`,
-            onChange: () => {
-              const rawKey = targetOutputSelect.value;
-              if (!rawKey) {
-                line.target_output_item = "";
-                line.target_output_unit = "";
-              } else {
-                const [tItem = "", tUnit = ""] = rawKey.split("::");
-                line.target_output_item = tItem;
-                line.target_output_unit = tUnit;
-              }
-              notifyChange();
-            },
-          });
-          populateTargetOutputSelect(targetOutputSelect, line, currentOutputLines);
-          targetSelectRefs.set(idx, targetOutputSelect);
-        }
-
-        const fromCombo = createSearchableSelect({
-          options: fromAccounts.map((acc) => ({
-            value: acc.id,
-            label: acc.is_active === false ? `${acc.name} (معطل)` : acc.name,
-            meta: acc.account_type || "",
-          })),
-          value: line.from_account || "",
-          placeholder: "من مخزن / حساب...",
-          searchPlaceholder: "ابحث في الحسابات...",
-          ariaLabel: `من مخزن / حساب - صف ${idx + 1}`,
-          className: "pd-combo-account",
-          minPopoverWidth: 230,
-          onChange: (val) => {
-            line.from_account = val;
-            notifyChange();
-          },
-        });
-        rowCleanups.push(() => fromCombo.destroy());
-
-        const toCombo = createSearchableSelect({
-          options: toAccounts.map((acc) => ({
-            value: acc.id,
-            label: acc.is_active === false ? `${acc.name} (معطل)` : acc.name,
-            meta: acc.account_type || "",
-          })),
-          value: line.to_account || "",
-          placeholder: "إلى مخزن / حساب...",
-          searchPlaceholder: "ابحث في الحسابات...",
-          ariaLabel: `إلى مخزن / حساب - صف ${idx + 1}`,
-          className: "pd-combo-account",
-          minPopoverWidth: 230,
-          onChange: (val) => {
-            line.to_account = val;
-            notifyChange();
-          },
-        });
-        rowCleanups.push(() => toCombo.destroy());
-
-        const canRemove = lines.length > minRows;
-        const removeBtn = el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-icon btn-sm pd-remove-line-btn",
-          disabled: !canRemove,
-          "aria-label": `حذف صف ${idx + 1}`,
-          onClick: () => {
-            if (lines.length <= minRows) return;
-            lines.splice(idx, 1);
-            renderRows();
-            notifyChange();
-          },
-        }, [createIcon("trash", { size: 14 })]);
-
-        const fieldCell = (labelText, childNode, extraClass = "") =>
-          el("div", { className: `pd-line-cell ${extraClass}`.trim() }, [
-            el("span", { className: "pd-line-cell__label", text: labelText }),
-            childNode,
-          ]);
-
-        const topCells = [
-          el("div", { className: "pd-line-index ltr-num", text: `#${idx + 1}` }),
-          fieldCell("الصنف *", itemCombo.element, "pd-line-cell--item"),
-          fieldCell("الوحدة *", unitSelect, "pd-line-cell--unit"),
-        ];
-
-        if (outputTypeSelect) {
-          topCells.push(fieldCell("نوع المنتج *", outputTypeSelect, "pd-line-cell--output-type"));
-        }
-
-        topCells.push(
-          fieldCell(
-            role === "packaging" ? "الكمية / 1 وحدة *" : "الكمية الافتراضية *",
-            qtyInput,
-            "pd-line-cell--qty"
-          )
-        );
-
-        if (targetOutputSelect) {
-          topCells.push(fieldCell("مرتبط بالمخرج *", targetOutputSelect, "pd-line-cell--target-output"));
-        }
-
-        topCells.push(el("div", { className: "pd-line-cell pd-line-cell--actions" }, [removeBtn]));
-
-        rowsHost.appendChild(
-          el("div", {
-            className: `pd-line-row pd-line-row--${role}`.trim(),
-          }, [
-            el("div", { className: `pd-line-row__top pd-line-row__top--${role}`.trim() }, topCells),
-            el("div", { className: "pd-line-row__accounts" }, [
-              fieldCell("من حساب *", fromCombo.element, "pd-line-cell--account"),
-              el("div", { className: "pd-line-accounts-arrow", "aria-hidden": "true", text: "←" }),
-              fieldCell("إلى حساب *", toCombo.element, "pd-line-cell--account"),
-            ]),
-          ])
-        );
-      });
-    }
-
-    function syncOutputTargets(latestOutputs = []) {
-      if (role !== "packaging") return;
-      const validKeys = new Set(
-        (Array.isArray(latestOutputs) ? latestOutputs : [])
-          .filter((o) => normalizeText(o?.item) && normalizeText(o?.unit))
-          .map((o) => getOutputTargetKey(o.item, o.unit))
-      );
-
-      let mutated = false;
-      lines.forEach((line, idx) => {
-        const curKey = getOutputTargetKey(line.target_output_item, line.target_output_unit);
-        if (curKey && !validKeys.has(curKey)) {
-          line.target_output_item = "";
-          line.target_output_unit = "";
-          mutated = true;
-        }
-        const selectEl = targetSelectRefs.get(idx);
-        if (selectEl) {
-          populateTargetOutputSelect(selectEl, line, latestOutputs);
-        }
-      });
-
-      if (mutated) {
-        onChange?.(getLinesSnapshot());
-      }
-    }
-
-    renderRows();
-
-    return {
-      element: sectionEl,
-      getLines: getLinesSnapshot,
-      getOperationTypeId: () => selectedOperationTypeId,
-      syncOutputTargets,
-      destroy: cleanupRowControls,
-    };
-  }
-
-  function createRecipeSectionsEditor({
-    initialRecord = null,
-    onSubmitShortcut = null,
-    onSummaryChange = null,
-    compact = false,
-  } = {}) {
-    const draft = {
-      name: normalizeText(initialRecord?.name),
-      tone: normalizeText(initialRecord?.tone) || "production",
-      is_active: initialRecord ? initialRecord.is_active !== false : true,
-      notes: normalizeText(initialRecord?.notes),
-    };
-
-    const emitSummary = () => {
-      if (typeof onSummaryChange === "function") {
-        onSummaryChange({
-          name: normalizeText(nameInput.value),
-          tone: toneSelect.value || "production",
-          is_active: draft.is_active,
-          input_operation_type: inputEditor?.getOperationTypeId() || "",
-          output_operation_type: outputEditor?.getOperationTypeId() || "",
-          packaging_operation_type: packagingEditor?.getOperationTypeId() || "",
-          input_items: inputEditor?.getLines() || [],
-          output_items: outputEditor?.getLines() || [],
-          packaging_items: packagingEditor?.getLines() || [],
-        });
-      }
-    };
-
-    const nameInput = el("input", {
-      type: "text",
-      className: "input",
-      maxLength: 120,
-      placeholder: "مثال: جبن قريش طازج",
-      value: draft.name,
-      onInput: () => {
-        draft.name = nameInput.value;
-        emitSummary();
-      },
-    });
-
-    const toneSelect = el("select", {
-      className: "select",
-      onChange: () => {
-        draft.tone = toneSelect.value || "production";
-        emitSummary();
-      },
-    }, TONE_OPTIONS.map((opt) =>
-      el("option", { value: opt.value, text: opt.label, selected: opt.value === draft.tone })
-    ));
-
-    const notesInput = el("input", {
-      type: "text",
-      className: "input",
-      maxLength: 500,
-      placeholder: "ملاحظات اختيارية حول التشغيل أو الوصفة...",
-      value: draft.notes,
-      onInput: () => {
-        draft.notes = notesInput.value;
-      },
-    });
-
-    let inputEditor = null;
-    let outputEditor = null;
-    let packagingEditor = null;
-    const defaultRoles = resolveProductionOperationRoles(state.operationTypes, initialRecord);
-
-    inputEditor = createLinesSectionEditor({
-      role: "input",
-      title: "الأصناف المدخلة (المواد الخام)",
-      subtitle: "صنف واحد أو أكثر مع الكمية الافتراضية لكل تشغيلة ومسار الصرف",
-      initialOperationTypeId: initialRecord?.input_operation_type || defaultRoles.input.id,
-      initialLines: initialRecord?.input_items || [],
-      onChange: () => emitSummary(),
-      onOperationTypeChange: () => emitSummary(),
-      compact,
-    });
-
-    outputEditor = createLinesSectionEditor({
-      role: "output",
-      title: "الأصناف المخرجة (المنتجات)",
-      subtitle: "منتج واحد أو أكثر مع تحديد تصنيف كل منتج (أساسي / فرعي)",
-      initialOperationTypeId: initialRecord?.output_operation_type || defaultRoles.output.id,
-      initialLines: initialRecord?.output_items || [],
-      compact,
-      onChange: () => emitSummary(),
-      onOperationTypeChange: () => emitSummary(),
-      onOutputsChanged: (latestOutputs) => {
-        packagingEditor?.syncOutputTargets(latestOutputs);
-        emitSummary();
-      },
-    });
-
-    packagingEditor = createLinesSectionEditor({
-      role: "packaging",
-      title: "التعبئة والتغليف",
-      subtitle: "صفر أو أكثر — مرتبطة بالمنتج المخرج وبكمية للوحدة الواحدة",
-      initialOperationTypeId: initialRecord?.packaging_operation_type || defaultRoles.packaging.id,
-      initialLines: initialRecord?.packaging_items || [],
-      getOutputLines: () => outputEditor.getLines(),
-      onChange: () => emitSummary(),
-      onOperationTypeChange: () => emitSummary(),
-      compact,
-    });
-
-    const rootEl = el("div", { className: `pd-recipe-editor ${compact ? "pd-recipe-editor--compact" : ""}`.trim() }, [
-      el("div", { className: "pd-recipe-header-grid" }, [
-        el("div", { className: "form-field pd-header-field pd-header-field--name" }, [
-          el("label", { className: "form-label" }, [
-            el("span", { text: "اسم وصفة التصنيع" }),
-            el("span", { className: "form-required", text: " *" }),
-          ]),
-          nameInput,
-        ]),
-        el("div", { className: "form-field pd-header-field" }, [
-          el("label", { className: "form-label", text: "لون التمييز" }),
-          toneSelect,
-        ]),
-        el("div", { className: "form-field pd-header-field pd-header-field--notes" }, [
-          el("label", { className: "form-label", text: "ملاحظات" }),
-          notesInput,
-        ]),
-      ]),
-      el("div", { className: "pd-sections-stack" }, [
-        inputEditor.element,
-        outputEditor.element,
-        packagingEditor.element,
-      ]),
-    ]);
-
-    const handleKeyDown = (e) => {
-      if (typeof onSubmitShortcut === "function" && (matchesShortcutEvent(e, "Ctrl+Enter") || matchesShortcutEvent(e, "Ctrl+S"))) {
-        e.preventDefault();
-        onSubmitShortcut();
-      }
-    };
-    rootEl.addEventListener("keydown", handleKeyDown);
-
-    return {
-      element: rootEl,
-      focusName: () => nameInput.focus({ preventScroll: true }),
-      getPayload: () => ({
-        name: normalizeText(nameInput.value),
-        tone: toneSelect.value || "production",
-        is_active: draft.is_active,
-        notes: normalizeText(notesInput.value),
-        input_operation_type: inputEditor.getOperationTypeId(),
-        output_operation_type: outputEditor.getOperationTypeId(),
-        packaging_operation_type: packagingEditor.getOperationTypeId(),
-        input_items: inputEditor.getLines(),
-        output_items: outputEditor.getLines(),
-        packaging_items: packagingEditor.getLines(),
-      }),
-      destroy: () => {
-        rootEl.removeEventListener("keydown", handleKeyDown);
-        inputEditor.destroy();
-        outputEditor.destroy();
-        packagingEditor.destroy();
-      },
-    };
-  }
-
-  function validateRecipePayload(payload, { existingRecords = state.records, currentId = "" } = {}) {
-    return validateProductionDetailPayload(payload, {
-      ...getValidationContext(),
-      existingRecords,
-      currentId,
-    });
-  }
-
-  function openProductionDetailFormModal(record = null, { duplicateFrom = null } = {}) {
-    const isEdit = Boolean(record?.id);
-    const seed = isEdit
-      ? record
-      : duplicateFrom
-        ? {
-            ...duplicateFrom,
-            name: buildDuplicateDraft(duplicateFrom, "name", state.records, { labelKey: "name" }).name,
-          }
-        : null;
-
-    const errorBanner = el("div", { className: "form-error pd-form-error", hidden: true });
-    let closeModalFn = null;
-    let saving = false;
-
-    const summaryToneBadge = el("span", { className: "tx-type-pill tx-type-pill--production", text: "بنفسجي" });
-    const summaryInputsVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
-    const summaryOutputsVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
-    const summaryTotalVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
-    const receiptNameVal = el("strong", { text: "—" });
-    const receiptOutSplitVal = el("strong", { text: "—" });
-    const receiptPkgVal = el("strong", { className: "ltr-num", text: "0" });
-    const receiptInOpVal = el("strong", { text: "—" });
-    const receiptOutOpVal = el("strong", { text: "—" });
-    const receiptPkgOpVal = el("strong", { text: "—" });
-
-    const recipeLiveSummaryEl = el("div", { className: "tx-live-summary" }, [
-      el("div", { className: "tx-live-summary__head" }, [
-        el("span", { text: isEdit ? "ملخص تعديل الوصفة" : "ملخص الوصفة المباشر" }),
-        summaryToneBadge,
-      ]),
-      el("div", { className: "tx-live-summary__metrics" }, [
-        el("div", { className: "tx-live-metric" }, [
-          el("span", { className: "tx-live-metric__label", text: "المدخلات" }),
-          summaryInputsVal,
-        ]),
-        el("div", { className: "tx-live-metric" }, [
-          el("span", { className: "tx-live-metric__label", text: "المخرجات" }),
-          summaryOutputsVal,
-        ]),
-        el("div", { className: "tx-live-metric tx-live-metric--total" }, [
-          el("span", { className: "tx-live-metric__label", text: "إجمالي البنود" }),
-          summaryTotalVal,
-        ]),
-      ]),
-      el("div", { className: "tx-live-summary__receipt-rows" }, [
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "اسم الوصفة" }), receiptNameVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "تصنيف المخرجات" }), receiptOutSplitVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "بنود التعبئة" }), receiptPkgVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "حركة المدخلات" }), receiptInOpVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "حركة المخرجات" }), receiptOutOpVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "حركة التعبئة" }), receiptPkgOpVal]),
-      ]),
-    ]);
-
-    function updateRecipeSummaryUI(snap) {
-      if (!snap) return;
-      const tone = snap.tone || "production";
-      summaryToneBadge.className = `tx-type-pill tx-type-pill--${tone}`;
-      summaryToneBadge.textContent = TONE_LABELS[tone] || tone;
-      const inLines = (Array.isArray(snap.input_items) ? snap.input_items : []).filter(isPopulatedRecipeLine);
-      const outLines = (Array.isArray(snap.output_items) ? snap.output_items : []).filter(isPopulatedRecipeLine);
-      const pkgLines = (Array.isArray(snap.packaging_items) ? snap.packaging_items : []).filter(isPopulatedRecipeLine);
-      const mainCount = outLines.filter((l) => (l?.output_type || "منتج أساسي") !== "منتج فرعي").length;
-      const subCount = outLines.length - mainCount;
-      summaryInputsVal.textContent = formatNumber(inLines.length, 0);
-      summaryOutputsVal.textContent = formatNumber(outLines.length, 0);
-      summaryTotalVal.textContent = formatNumber(inLines.length + outLines.length + pkgLines.length, 0);
-      receiptNameVal.textContent = snap.name || "لم يُكتب بعد";
-      receiptOutSplitVal.textContent = `أساسي: ${formatNumber(mainCount, 0)} • فرعي: ${formatNumber(subCount, 0)}`;
-      receiptPkgVal.textContent = formatNumber(pkgLines.length, 0);
-      receiptInOpVal.textContent = resolveOperationTypeName(snap.input_operation_type, "input");
-      receiptOutOpVal.textContent = resolveOperationTypeName(snap.output_operation_type, "output");
-      receiptPkgOpVal.textContent = resolveOperationTypeName(snap.packaging_operation_type, "packaging");
-    }
-
-    const editor = createRecipeSectionsEditor({
-      initialRecord: seed,
-      onSummaryChange: updateRecipeSummaryUI,
-    });
-    updateRecipeSummaryUI(editor.getPayload());
-
-    // Dirty guard: compare the live payload against its initial snapshot so
-    // programmatic editor mutations (searchable item/account selects, line
-    // add/remove, switch toggles, operation changes) are always detected.
-    const initialSnapshot = JSON.stringify(editor.getPayload());
-    let savedSuccessfully = false;
-    let dirtyCloseArmedUntil = 0;
-    const isFormDirty = () => !savedSuccessfully && JSON.stringify(editor.getPayload()) !== initialSnapshot;
-
-    const saveBtn = el("button", {
-      type: "button",
-      className: "btn btn-primary",
-      onClick: () => handleSubmit(),
-    }, [
-      createIcon("check", { size: 15 }),
-      el("span", { text: isEdit ? "حفظ التعديلات" : "حفظ الوصفة" }),
-    ]);
-
-    async function handleSubmit() {
-      if (saving) return;
-      const payload = editor.getPayload();
-      const validation = validateRecipePayload(payload, {
-        currentId: isEdit ? record.id : "",
-      });
-
-      if (!validation.valid) {
-        errorBanner.replaceChildren(
-          el("strong", { text: "يرجى استكمال البيانات المطلوبة:" }),
-          el("ul", { className: "pd-error-list" }, validation.errors.map((err) => el("li", { text: err })))
-        );
-        errorBanner.hidden = false;
-        errorBanner.scrollIntoView?.({ block: "nearest" });
-        return;
-      }
-
-      errorBanner.hidden = true;
-      saving = true;
-      saveBtn.disabled = true;
-
-      try {
-        const body = prepareProductionDetailSaveBody(
-          payload,
-          {
-            ...getValidationContext(),
-            existingRecords: state.records,
-            currentId: isEdit ? record.id : "",
-          },
-          { isEdit }
-        );
-
-        if (isEdit) {
-          await productionDetailsService.update(record.id, body);
-          showToast(`تم تحديث وصفة "${body.name}" بنجاح.`, "success");
-        } else {
-          await productionDetailsService.create(body);
-          showToast(`تم إنشاء وصفة "${body.name}" بنجاح.`, "success");
-        }
-
-        savedSuccessfully = true;
-        closeModalFn?.();
-        await loadData();
-      } catch (err) {
-        errorBanner.textContent = err?.message || "تعذر حفظ وصفة التصنيع.";
-        errorBanner.hidden = false;
-        saving = false;
-        saveBtn.disabled = false;
-      }
-    }
-
-    closeModalFn = openModal({
-      title: isEdit
-        ? `تعديل وصفة: ${record.name}`
-        : duplicateFrom
-          ? `نسخ وصفة: ${duplicateFrom.name}`
-          : "إضافة وصفة تصنيع جديدة",
-      wide: true,
-      variant: "form",
-      eyebrow: isEdit ? "وصفات التصنيع • تعديل" : "وصفات التصنيع",
-      onBeforeClose: () => {
-        if (!isFormDirty()) return true;
-        const now = Date.now();
-        if (now <= dirtyCloseArmedUntil) return true;
-        dirtyCloseArmedUntil = now + 5000;
-        errorBanner.textContent = "لديك تعديلات غير محفوظة في هذه الوصفة. اضغط «إلغاء» أو أغلق مجددًا خلال 5 ثوانٍ للتأكيد والخروج دون حفظ.";
-        errorBanner.hidden = false;
-        errorBanner.scrollIntoView?.({ block: "nearest" });
-        return false;
-      },
-      onClose: () => editor.destroy(),
-      onSubmitShortcut: () => handleSubmit(),
-      body: [errorBanner, editor.element],
-      summary: recipeLiveSummaryEl,
-      footerEnd: [saveBtn],
-    });
-
-    editor.focusName();
   }
 
   // Single validation context shared by every save path on this page.
@@ -2035,16 +1190,29 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     render();
 
     try {
-      const [records, items, units, itemUnitsRelations, accounts, accountSets, operationTypes] =
-        await Promise.all([
-          productionDetailsService.list(),
-          itemsService.list(),
-          unitsService.list(),
-          itemUnitsRelationsService.list(),
-          accountsService.list(),
-          accountsSetsService.list(),
-          operationTypesService.list(),
-        ]);
+      const [
+        records,
+        items,
+        units,
+        itemUnitsRelations,
+        accounts,
+        accountSets,
+        operationTypes,
+        itemSets,
+        itemFamilies,
+        uomGroups,
+      ] = await Promise.all([
+        productionDetailsService.list(),
+        itemsService.list(),
+        unitsService.list(),
+        itemUnitsRelationsService.list(),
+        accountsService.list(),
+        accountsSetsService.list(),
+        operationTypesService.list(),
+        itemsSetsService.list(),
+        itemFamiliesService.list(),
+        uomGroupsService.list(),
+      ]);
 
       state.records = records || [];
       state.items = items || [];
@@ -2053,6 +1221,9 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       state.accounts = accounts || [];
       state.accountSets = accountSets || [];
       state.operationTypes = operationTypes || [];
+      state.itemSets = itemSets || [];
+      state.itemFamilies = itemFamilies || [];
+      state.uomGroups = uomGroups || [];
     } catch (err) {
       state.error = err?.message || "تعذر تحميل بيانات وصفات التصنيع.";
     } finally {

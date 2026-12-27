@@ -274,7 +274,8 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
 
   // Non-financial modals (recipes & operation types) supply live summary & detailHero for split-receipt.
   const pdSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/productionDetailsPage.js"), "utf8");
-  assert.match(pdSrc, /summary:\s*recipeLiveSummaryEl/);
+  const recipeModalSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/recipeFormModal.js"), "utf8");
+  assert.match(recipeModalSrc, /summary:\s*recipeLiveSummaryEl/);
   assert.match(pdSrc, /detailHero:\s*\(r\)\s*=>/);
   assert.match(opSrc, /summary:\s*opLiveSummaryEl/);
   assert.match(opSrc, /detailHero:\s*\(r\)\s*=>/);

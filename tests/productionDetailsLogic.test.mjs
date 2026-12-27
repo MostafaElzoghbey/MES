@@ -456,9 +456,12 @@ test("prepareProductionDetailSaveBody defaults active on create, preserves dupli
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(__dirname, "..");
   const pageSrc = fs.readFileSync(path.join(root, "frontend/js/pages/productionDetailsPage.js"), "utf8");
+  const modalSrc = fs.readFileSync(path.join(root, "frontend/js/components/recipeFormModal.js"), "utf8");
   const cssSrc = fs.readFileSync(path.join(root, "frontend/css/components.css"), "utf8");
   assert.doesNotMatch(pageSrc, /createSwitchControl/);
-  assert.equal((pageSrc.match(/prepareProductionDetailSaveBody\(/g) || []).length >= 2, true);
+  assert.doesNotMatch(modalSrc, /createSwitchControl/);
+  assert.equal((pageSrc.match(/prepareProductionDetailSaveBody\(/g) || []).length >= 1, true);
+  assert.equal((modalSrc.match(/prepareProductionDetailSaveBody\(/g) || []).length >= 1, true);
   const quickEntryMatch = pageSrc.match(/quickEntry:\s*\{[\s\S]*?renderInlineBar:/);
   assert.ok(quickEntryMatch, "quickEntry section must exist");
   assert.doesNotMatch(quickEntryMatch[0], /key:\s*"is_active"/);

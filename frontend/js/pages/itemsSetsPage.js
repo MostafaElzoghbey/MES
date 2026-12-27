@@ -3,6 +3,7 @@ import { createIcon } from "../utils/icons.js";
 import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { itemsSetsService, validateItemSetPayload } from "../services/itemsSetsService.js";
+import { createDuplicateWarningBanner } from "../components/duplicateWarningBanner.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
@@ -133,6 +134,12 @@ export function createItemsSetsPage(container) {
       });
     }
 
+    const dupBanner = createDuplicateWarningBanner({
+      input: nameInput,
+      getExistingRecords: () => state.itemSets,
+      excludeId: existingItemSet?.id || null,
+    });
+
     const notesInput = el("textarea", {
       className: "textarea",
       rows: 3,
@@ -212,6 +219,7 @@ export function createItemsSetsPage(container) {
               if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
               saveBtn.textContent = submitLabel;
               nameInput.value = "";
+              dupBanner.checkNow();
               nameInput.focus({ preventScroll: true });
               await loadItemsSets();
               return;
@@ -238,6 +246,7 @@ export function createItemsSetsPage(container) {
           el("span", { className: "form-required", text: "*" }),
         ]),
         nameInput,
+        dupBanner.element,
         isDuplicate && uniqueOriginals.get("name")
           ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("name")}` })
           : null,
@@ -277,6 +286,7 @@ export function createItemsSetsPage(container) {
       eyebrow: "فئات الأصناف",
       body: [form],
       footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+      onClose: () => dupBanner.destroy(),
     });
 
     nameInput.focus({ preventScroll: true });

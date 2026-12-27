@@ -17,6 +17,8 @@ import {
   validateReorderLevelPayload,
 } from "../services/reorderLevelsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
+import { createSearchableSelect } from "../components/searchableSelect.js";
+import { createInlineCreateConfig, openInlineCreate } from "../services/inlineCreateRegistry.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -448,23 +450,103 @@ export function createReorderLevelsPage(container) {
         })
       : null;
 
-    const availableWarehouses = formWarehouseAccounts.filter(
-      (w) => w.is_active !== false || w.id === initialData?.warehouse
-    );
-    const warehouseSelect = el(
-      "select",
-      { className: "select", required: true },
-      [
-        el("option", { value: "", text: "اختر المخزن..." }),
-        ...availableWarehouses.map((w) =>
-          el("option", {
-            value: w.id,
-            text: w.is_active === false ? `${w.name} (معطل)` : w.name,
-            selected: w.id === initialData?.warehouse,
-          })
-        ),
-      ]
-    );
+    const mergeById = (list, rec) => {
+      if (!rec?.id) return;
+      const idx = list.findIndex((x) => x.id === rec.id);
+      if (idx >= 0) list[idx] = rec;
+      else list.push(rec);
+    };
+
+    const handleMasterCreated = (evt) => {
+      if (!evt?.record?.id) return;
+      if (evt.type === "unit") mergeById(state.units, evt.record);
+      if (evt.type === "accountSet") mergeById(state.accountSets, evt.record);
+      syncOptions();
+    };
+
+    const getWarehouseComboOptions = (excludeId = "", keepId = "") =>
+      formWarehouseAccounts
+        .filter((w) => w.id !== excludeId && (w.is_active !== false || w.id === keepId))
+        .map((w) => ({
+          value: w.id,
+          label: w.is_active === false ? `${w.name} (معطل)` : w.name,
+          subLabel: w.expand?.account_set?.name || "",
+        }));
+
+    const getItemComboOptions = (keepId = "") =>
+      state.items
+        .filter((i) => i.is_active !== false || i.id === keepId)
+        .map((i) => ({
+          value: i.id,
+          label: i.is_active === false ? `${i.name} (معطل)` : i.name,
+          subLabel: i.expand?.item_set?.name || "",
+        }));
+
+    const buildUnitComboOptions = (selectedItemId, currentVal = "") => {
+      const { linkedIds, baseUnitId } = getItemPreferredUnits(selectedItemId);
+      const availableUnits = state.units.filter(
+        (u) => u.is_active !== false || u.id === currentVal
+      );
+      const linkedUnits = availableUnits.filter((u) => linkedIds.has(u.id));
+      const otherUnits = availableUnits.filter((u) => !linkedIds.has(u.id));
+      const options = [
+        ...linkedUnits.map((u) => ({
+          value: u.id,
+          label: `${u.name}${u.id === baseUnitId ? " (الأساسية)" : ""}${u.is_active === false ? " - معطلة" : ""}`,
+          subLabel: "وحدة معرّفة للصنف",
+        })),
+        ...otherUnits.map((u) => ({
+          value: u.id,
+          label: u.is_active === false ? `${u.name} (معطلة)` : u.name,
+          subLabel: linkedUnits.length > 0 ? "وحدة قياس أخرى" : "",
+        })),
+      ];
+      return { options, baseUnitId };
+    };
+
+    const makeWarehouseInlineCreate = (label, getCombo, excludeGetter) =>
+      createInlineCreateConfig({
+        entity: "account",
+        label,
+        getContext: () => ({
+          accounts: state.allAccounts,
+          accountSets: state.accountSets,
+          onlyStockHolding: true,
+          sideLabel: "مخزن",
+          onMasterDataChanged: handleMasterCreated,
+        }),
+        onCreated: ({ record, select }) => {
+          if (!record?.id) return;
+          mergeById(state.allAccounts, record);
+          const refreshed = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+          state.warehouseAccounts = refreshed;
+          if (!formWarehouseAccounts.some((w) => w.id === record.id)) {
+            formWarehouseAccounts.push(record);
+          }
+          syncOptions();
+          if (noWarehousesWarning) noWarehousesWarning.hidden = true;
+          warehouseCombo.setOptions(getWarehouseComboOptions("", record.id), {
+            value: warehouseCombo.getValue(),
+          });
+          populateSourceWarehouses(warehouseCombo.getValue(), sourceWarehouseCombo.getValue());
+          (select || getCombo()).setValue(record.id, { emit: true });
+          const exId = excludeGetter();
+          if (exId === record.id) populateSourceWarehouses(record.id, "");
+        },
+      });
+
+    const warehouseCombo = createSearchableSelect({
+      options: getWarehouseComboOptions("", initialData?.warehouse || ""),
+      value: initialData?.warehouse || "",
+      placeholder: "اختر المخزن...",
+      searchPlaceholder: "ابحث عن المخزن...",
+      required: true,
+      ariaLabel: "المخزن",
+      inlineCreate: makeWarehouseInlineCreate("إضافة مخزن جديد", () => warehouseCombo, () => ""),
+      onChange: (nextWh) => {
+        populateSourceWarehouses(nextWh);
+      },
+    });
 
     const warehouseTypeSelect = el(
       "select",
@@ -481,116 +563,166 @@ export function createReorderLevelsPage(container) {
       ]
     );
 
-    const availableItems = state.items.filter(
-      (i) => i.is_active !== false || i.id === initialData?.item
-    );
-    const itemSelect = el(
-      "select",
-      { className: "select", required: true },
-      [
-        el("option", { value: "", text: "اختر الصنف..." }),
-        ...availableItems.map((i) =>
-          el("option", {
-            value: i.id,
-            text: i.is_active === false ? `${i.name} (معطل)` : i.name,
-            selected: i.id === initialData?.item,
-          })
-        ),
-      ]
-    );
+    const mergeItemBundle = (record, meta) => {
+      if (record?.id) mergeById(state.items, record);
+      if (Array.isArray(meta?.relations)) {
+        for (const r of meta.relations) mergeById(state.itemUnitsRelations, r);
+      }
+      if (Array.isArray(meta?.deletedRelationIds)) {
+        const delSet = new Set(meta.deletedRelationIds);
+        state.itemUnitsRelations = state.itemUnitsRelations.filter((r) => !delSet.has(r.id));
+      }
+      syncOptions();
+    };
 
-    const unitSelect = el("select", { className: "select", required: true });
+    const itemCombo = createSearchableSelect({
+      options: getItemComboOptions(initialData?.item || ""),
+      value: initialData?.item || "",
+      placeholder: "اختر الصنف...",
+      searchPlaceholder: "ابحث باسم الصنف...",
+      required: true,
+      ariaLabel: "الصنف",
+      inlineCreate: createInlineCreateConfig({
+        entity: "item",
+        label: "إنشاء صنف جديد",
+        allowEditSelected: true,
+        getContext: () => ({
+          mode: "compact",
+          items: state.items,
+          units: state.units,
+          relations: state.itemUnitsRelations,
+          onMasterDataChanged: handleMasterCreated,
+        }),
+        onCreated: ({ record, meta, select }) => {
+          mergeItemBundle(record, meta);
+          itemCombo.setOptions(getItemComboOptions(record?.id || ""), {
+            value: itemCombo.getValue(),
+          });
+          if (record?.id) {
+            unitTouchedManually = false;
+            (select || itemCombo).setValue(record.id, { emit: true });
+          }
+        },
+        onEditSelected: ({ value }) => {
+          const existingItem = state.items.find((i) => i.id === value);
+          if (!existingItem) return;
+          openInlineCreate("item", {
+            context: {
+              existingItem,
+              mode: "full",
+              items: state.items,
+              units: state.units,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterCreated,
+            },
+            onResult: ({ record, meta }) => {
+              mergeItemBundle(record, meta);
+              itemCombo.setOptions(getItemComboOptions(record?.id || value), {
+                value: record?.id || value,
+              });
+              populateUnitOptions(itemCombo.getValue(), unitTouchedManually ? unitCombo.getValue() : "");
+            },
+          });
+        },
+      }),
+      onChange: (nextItemVal) => {
+        const prevVal = unitTouchedManually ? unitCombo.getValue() : "";
+        populateUnitOptions(nextItemVal, prevVal);
+      },
+    });
+
+    const unitCombo = createSearchableSelect({
+      placeholder: "اختر الوحدة...",
+      searchPlaceholder: "ابحث باسم الوحدة...",
+      required: true,
+      ariaLabel: "الوحدة",
+      inlineCreate: {
+        label: "إضافة / ربط وحدة",
+        shortcut: "Alt+C",
+        onCreate: ({ query = "", select }) => {
+          const itemId = itemCombo.getValue();
+          if (itemId) {
+            openInlineCreate("itemUnitRelation", {
+              query,
+              context: {
+                itemId,
+                item: state.items.find((i) => i.id === itemId) || null,
+                units: state.units,
+                relations: state.itemUnitsRelations,
+                onMasterDataChanged: handleMasterCreated,
+              },
+              onResult: ({ record }) => {
+                if (!record?.id) return;
+                mergeById(state.itemUnitsRelations, record);
+                syncOptions();
+                populateUnitOptions(itemId, record.unit || "");
+                if (record.unit) {
+                  unitTouchedManually = true;
+                  (select || unitCombo).setValue(record.unit, { emit: true });
+                }
+              },
+            });
+          } else {
+            openInlineCreate("unit", {
+              query,
+              context: { units: state.units },
+              onResult: ({ record }) => {
+                if (!record?.id) return;
+                mergeById(state.units, record);
+                syncOptions();
+                populateUnitOptions("", record.id);
+                unitTouchedManually = true;
+                (select || unitCombo).setValue(record.id, { emit: true });
+              },
+            });
+          }
+        },
+      },
+      onChange: (val) => {
+        unitTouchedManually = Boolean(val);
+      },
+    });
 
     function populateUnitOptions(selectedItemId, preferredUnitId = "") {
-      const currentVal = preferredUnitId || unitSelect.value;
-      const { linkedIds, baseUnitId } = getItemPreferredUnits(selectedItemId);
-      const availableUnits = state.units.filter(
-        (u) => u.is_active !== false || u.id === currentVal
-      );
-
-      unitSelect.replaceChildren(el("option", { value: "", text: "اختر الوحدة..." }));
-
-      const linkedUnits = availableUnits.filter((u) => linkedIds.has(u.id));
-      const otherUnits = availableUnits.filter((u) => !linkedIds.has(u.id));
-
+      const currentVal = preferredUnitId || unitCombo.getValue();
+      const { options, baseUnitId } = buildUnitComboOptions(selectedItemId, currentVal);
       const targetUnitId = currentVal || (!unitTouchedManually && baseUnitId ? baseUnitId : "");
-
-      if (linkedUnits.length > 0) {
-        const linkedGroup = el(
-          "optgroup",
-          { label: "وحدات الصنف المعرفة" },
-          linkedUnits.map((u) =>
-            el("option", {
-              value: u.id,
-              text: `${u.name}${u.id === baseUnitId ? " (الأساسية)" : ""}${u.is_active === false ? " - معطلة" : ""}`,
-              selected: u.id === targetUnitId,
-            })
-          )
-        );
-        unitSelect.appendChild(linkedGroup);
-      }
-
-      if (otherUnits.length > 0) {
-        const targetContainer =
-          linkedUnits.length > 0
-            ? el("optgroup", { label: "وحدات قياس أخرى" })
-            : unitSelect;
-        for (const u of otherUnits) {
-          targetContainer.appendChild(
-            el("option", {
-              value: u.id,
-              text: u.is_active === false ? `${u.name} (معطلة)` : u.name,
-              selected: u.id === targetUnitId,
-            })
-          );
-        }
-        if (targetContainer !== unitSelect) {
-          unitSelect.appendChild(targetContainer);
-        }
-      }
-
-      if (targetUnitId) {
-        unitSelect.value = targetUnitId;
-      }
+      const validTarget = targetUnitId && options.some((o) => o.value === targetUnitId) ? targetUnitId : "";
+      unitCombo.setOptions(options, {
+        value: validTarget,
+        placeholder: "اختر الوحدة...",
+      });
     }
 
     populateUnitOptions(initialData?.item || "", initialData?.unit || "");
 
-    unitSelect.addEventListener("change", () => {
-      unitTouchedManually = Boolean(unitSelect.value);
+    const sourceWarehouseCombo = createSearchableSelect({
+      placeholder: "المخزن الممول (اختياري)...",
+      searchPlaceholder: "ابحث عن المخزن الممول...",
+      ariaLabel: "المخزن الممول (المصدر)",
+      allowClear: true,
+      inlineCreate: makeWarehouseInlineCreate(
+        "إضافة مخزن ممول",
+        () => sourceWarehouseCombo,
+        () => warehouseCombo.getValue()
+      ),
     });
 
-    itemSelect.addEventListener("change", () => {
-      const prevVal = unitTouchedManually ? unitSelect.value : "";
-      populateUnitOptions(itemSelect.value, prevVal);
-    });
-
-    const sourceWarehouseSelect = el("select", { className: "select" });
-
-    function populateSourceWarehouses(selectedWarehouseId, selectedSourceId = "") {
-      const currentVal = selectedSourceId || sourceWarehouseSelect.value;
-      const options = formWarehouseAccounts.filter(
-        (w) =>
-          w.id !== selectedWarehouseId &&
-          (w.is_active !== false || w.id === currentVal)
-      );
-      sourceWarehouseSelect.replaceChildren(
-        el("option", { value: "", text: "المخزن الممول (اختياري)..." }),
-        ...options.map((w) =>
-          el("option", {
-            value: w.id,
-            text: w.is_active === false ? `${w.name} (معطل)` : w.name,
-            selected: w.id === currentVal,
-          })
-        )
-      );
+    function populateSourceWarehouses(selectedWarehouseId, selectedSourceId = undefined) {
+      const currentVal = selectedSourceId !== undefined ? selectedSourceId : sourceWarehouseCombo.getValue();
+      const options = getWarehouseComboOptions(selectedWarehouseId, currentVal);
+      const validVal = currentVal && options.some((o) => o.value === currentVal) ? currentVal : "";
+      sourceWarehouseCombo.setOptions(options, {
+        value: validVal,
+        placeholder: "المخزن الممول (اختياري)...",
+      });
     }
 
     populateSourceWarehouses(initialData?.warehouse || "", initialData?.source_warehouse || "");
 
     const sourceWarehouseField = el("div", { className: "form-field" }, [
       el("label", { className: "form-label", text: "المخزن الممول (المصدر)" }),
-      sourceWarehouseSelect,
+      sourceWarehouseCombo.element,
       el("span", { className: "form-help", text: "المخزن الذي يتم السحب منه عند الوصول لحد الطلب" }),
     ]);
 
@@ -598,13 +730,10 @@ export function createReorderLevelsPage(container) {
       const isTransfer = warehouseTypeSelect.value === "سحب من مخزن آخر";
       sourceWarehouseField.hidden = !isTransfer;
       if (!isTransfer) {
-        sourceWarehouseSelect.value = "";
+        sourceWarehouseCombo.setValue("", { emit: false });
       }
     }
 
-    warehouseSelect.addEventListener("change", () => {
-      populateSourceWarehouses(warehouseSelect.value);
-    });
     warehouseTypeSelect.addEventListener("change", syncSourceWarehouseVisibility);
     syncSourceWarehouseVisibility();
 
@@ -698,14 +827,14 @@ export function createReorderLevelsPage(container) {
           if (submitting) return;
 
           const payload = {
-            warehouse: warehouseSelect.value,
+            warehouse: warehouseCombo.getValue(),
             warehouse_type: warehouseTypeSelect.value,
-            item: itemSelect.value,
-            unit: unitSelect.value,
+            item: itemCombo.getValue(),
+            unit: unitCombo.getValue(),
             reorder_point: reorderPointInput.value,
             safety_stock: safetyStockInput.value,
             max_stock: maxStockInput.value,
-            source_warehouse: sourceWarehouseSelect.value,
+            source_warehouse: sourceWarehouseCombo.getValue(),
             notes: notesInput.value,
           };
 
@@ -743,13 +872,13 @@ export function createReorderLevelsPage(container) {
                 saveBtn.disabled = false;
                 if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
                 saveBtn.textContent = submitLabel;
-                itemSelect.value = "";
+                itemCombo.setValue("", { emit: false });
                 unitTouchedManually = false;
                 populateUnitOptions("", "");
                 reorderPointInput.value = "";
                 safetyStockInput.value = "";
                 maxStockInput.value = "";
-                itemSelect.focus({ preventScroll: true });
+                itemCombo.focus({ preventScroll: true });
                 await loadData();
                 return;
               }
@@ -776,7 +905,7 @@ export function createReorderLevelsPage(container) {
             "المخزن",
             el("span", { className: "form-required", text: "*" }),
           ]),
-          warehouseSelect,
+          warehouseCombo.element,
         ]),
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label" }, [
@@ -790,14 +919,14 @@ export function createReorderLevelsPage(container) {
             "الصنف",
             el("span", { className: "form-required", text: "*" }),
           ]),
-          itemSelect,
+          itemCombo.element,
         ]),
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label" }, [
             "الوحدة",
             el("span", { className: "form-required", text: "*" }),
           ]),
-          unitSelect,
+          unitCombo.element,
         ]),
         el("div", { className: "form-field" }, [
           el("label", { className: "form-label" }, [
@@ -859,9 +988,15 @@ export function createReorderLevelsPage(container) {
       eyebrow: isEdit ? "حدود الطلب للمخازن • تعديل" : "حدود الطلب للمخازن",
       body: [form],
       footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+      onClose: () => {
+        warehouseCombo.destroy();
+        sourceWarehouseCombo.destroy();
+        itemCombo.destroy();
+        unitCombo.destroy();
+      },
     });
 
-    warehouseSelect.focus({ preventScroll: true });
+    warehouseCombo.focus({ preventScroll: true });
   }
 
   async function handleDeleteRecord(rec) {
@@ -1271,6 +1406,23 @@ export function createReorderLevelsPage(container) {
           options: warehouseSelectOptions,
           placeholder: "اختر المخزن...",
           carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "account",
+            label: "إضافة مخزن",
+            getContext: () => ({
+              accounts: state.allAccounts,
+              accountSets: state.accountSets,
+              onlyStockHolding: true,
+              sideLabel: "مخزن",
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.allAccounts.some((a) => a.id === record.id)) state.allAccounts.push(record);
+              state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+              syncOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "warehouse_type",
@@ -1290,6 +1442,27 @@ export function createReorderLevelsPage(container) {
           options: itemSelectOptions,
           placeholder: "اختر الصنف...",
           carryOver: false,
+          inlineCreate: createInlineCreateConfig({
+            entity: "item",
+            label: "إنشاء صنف",
+            getContext: () => ({
+              mode: "compact",
+              items: state.items,
+              units: state.units,
+              relations: state.itemUnitsRelations,
+            }),
+            onCreated: ({ record, meta, select }) => {
+              if (!record?.id) return;
+              if (!state.items.some((i) => i.id === record.id)) state.items.push(record);
+              if (Array.isArray(meta?.relations)) {
+                for (const r of meta.relations) {
+                  if (!state.itemUnitsRelations.some((x) => x.id === r.id)) state.itemUnitsRelations.push(r);
+                }
+              }
+              syncOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "unit",
@@ -1299,6 +1472,17 @@ export function createReorderLevelsPage(container) {
           options: unitSelectOptions,
           placeholder: "اختر الوحدة...",
           carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "unit",
+            label: "إضافة وحدة",
+            getContext: () => ({ units: state.units }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.units.some((u) => u.id === record.id)) state.units.push(record);
+              syncOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "reorder_point",
