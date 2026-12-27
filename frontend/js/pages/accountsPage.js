@@ -297,14 +297,6 @@ export function createAccountsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذا الحساب والبدء فوراً في إضافة حساب آخر", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -317,7 +309,11 @@ export function createAccountsPage(container) {
           contact_name: contactNameInput.value,
           phone: phoneInput.value,
           address: addressInput.value,
-          is_active: isEdit ? Boolean(existingAccount.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingAccount.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 
@@ -435,12 +431,10 @@ export function createAccountsPage(container) {
         : isDuplicate
           ? `نسخ حساب: ${duplicateFrom.name}`
           : "إضافة حساب جديد",
+      variant: "form",
+      eyebrow: "دليل الحسابات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -526,7 +520,11 @@ export function createAccountsPage(container) {
     defaultSort: null,
     columns: accountColumns,
     isRowInactive: (account) => !account.is_active,
-    detailTitle: (account) => `بيانات الحساب: ${account.name}`,
+    detailTitle: (account) => account.name,
+    detailMeta: (account) => {
+      const setName = getAccountSetName(account);
+      return `دليل الحسابات • ${setName && setName !== "—" ? setName : "بدون فئة"}`;
+    },
     detailFields: (account) => [
       { label: "اسم الحساب", value: el("strong", { text: account.name }) },
       { label: "فئة الحساب", value: getAccountSetName(account) },
@@ -774,7 +772,7 @@ export function createAccountsPage(container) {
     onRetry: () => loadAccounts(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

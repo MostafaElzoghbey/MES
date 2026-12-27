@@ -57,7 +57,7 @@ export const NAV_SECTIONS = [
     items: [
       { id: "users-permissions", label: "المستخدمون والصلاحيات", icon: "users", status: "soon" },
       { id: "audit-log", label: "سجل التدقيق والاعتماد", icon: "history", status: "soon" },
-      { id: "system-settings", label: "إعدادات النظام", icon: "settings", status: "soon" },
+      { id: "system-settings", label: "إعدادات النظام", icon: "settings", status: "live" },
     ],
   },
 ];

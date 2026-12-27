@@ -39,7 +39,9 @@ export function renderKpiGrid(items, { ariaLabel = "ملخص المؤشرات" }
           ]),
         ]),
         el("div", { className: "kpi-value-row" }, [
-          el("div", { className: "kpi-value ltr-num", text: item.value }),
+          item.value instanceof Node
+            ? el("div", { className: "kpi-value" }, [item.value])
+            : el("div", { className: "kpi-value ltr-num", text: item.value }),
           hasPercent
             ? el("span", {
                 className: `kpi-ratio-pill kpi-ratio-pill--${item.tone || "teal"} ltr-num`,

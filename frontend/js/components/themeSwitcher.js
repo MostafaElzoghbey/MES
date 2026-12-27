@@ -1,4 +1,4 @@
-import { clearChildren, el } from "../utils/dom.js";
+import { clearChildren, el, syncOverlayLock } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { THEMES, applyTheme, getStoredThemeId, getThemeById } from "../services/themeService.js";
 import { setTooltip } from "./tooltip.js";
@@ -7,7 +7,7 @@ import { setTooltip } from "./tooltip.js";
  * مكون اختيار الثيم في الشريط العلوي (قائمة منبثقة على سطح المكتب ولوحة سفلية على الجوال).
  * يُعرض داخل document.body كـ Portal لتجنب تأثير backdrop-filter في الشريط العلوي على position: fixed.
  */
-export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
+export function mountThemeSwitcher(container, { onThemeChange = null, onOpenSettings = null } = {}) {
   if (!container) return { destroy() {} };
 
   let currentThemeId = getStoredThemeId();
@@ -56,10 +56,7 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
   }
 
   function syncMobileBodyLock() {
-    const isMobileSheet = isOpen && window.innerWidth <= 640;
-    const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
-    const modalOpen = Boolean(document.getElementById("modal-root")?.hasChildNodes());
-    document.body.classList.toggle("has-overlay-open", Boolean(isMobileSheet || sidebarOpen || modalOpen));
+    syncOverlayLock();
   }
 
   function closePopover({ restoreFocus = false } = {}) {
@@ -174,6 +171,21 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
         closeThemeBtn,
       ]),
       optionsList,
+      typeof onOpenSettings === "function"
+        ? el("div", { className: "theme-popover-footer" }, [
+            el("button", {
+              type: "button",
+              className: "theme-popover-settings-link",
+              onClick: () => {
+                closePopover();
+                onOpenSettings();
+              },
+            }, [
+              createIcon("settings", { size: 15 }),
+              el("span", { text: "إعدادات النوافذ والمظهر ←" }),
+            ]),
+          ])
+        : null,
     ]);
 
     document.body.appendChild(backdropEl);
@@ -217,6 +229,16 @@ export function mountThemeSwitcher(container, { onThemeChange = null } = {}) {
 
   return {
     getCurrentTheme: () => getThemeById(currentThemeId),
+    syncTheme: (themeId) => {
+      const next = getThemeById(themeId);
+      currentThemeId = next.id;
+      renderTrigger();
+      // إن كانت القائمة مفتوحة أعد بناءها حتى تعكس الثيم الجديد فورًا.
+      if (isOpen) {
+        closePopover();
+        openPopover();
+      }
+    },
     toggle: openPopover,
     destroy: closePopover,
   };

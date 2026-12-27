@@ -124,6 +124,7 @@ export function openShortcutsHelpModal() {
 
   const close = openModal({
     title: "دليل اختصارات لوحة المفاتيح",
+    variant: "utility",
     body: [
       noteBanner,
       el("div", { className: "shortcuts-search-wrap" }, [
@@ -131,14 +132,6 @@ export function openShortcutsHelpModal() {
         searchInput,
       ]),
       listContainer,
-    ],
-    footer: [
-      el("button", {
-        type: "button",
-        className: "btn btn-primary",
-        text: "فهمت",
-        onClick: () => close(),
-      }),
     ],
   });
 

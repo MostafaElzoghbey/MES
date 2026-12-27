@@ -1242,17 +1242,10 @@ export function openQuickEntryGridModal({
     ]),
   ]);
 
-  const cancelBtn = el("button", {
-    type: "button",
-    className: "btn btn-secondary",
-    text: "إغلاق",
-    onClick: () => close(),
-  });
-  setTooltip(cancelBtn, "إغلاق نافذة الإدخال الجماعي", "Escape");
-
   const close = openModal({
     title,
     wide: true,
+    variant: "utility",
     onClose: () => closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false }),
     body: [
       tipBanner,
@@ -1260,7 +1253,7 @@ export function openQuickEntryGridModal({
       progressWrap,
       el("div", { className: "qe-grid-scroll" }, [table]),
     ],
-    footer: [cancelBtn, saveAllBtn],
+    footer: [saveAllBtn],
   });
 
   renderBody();

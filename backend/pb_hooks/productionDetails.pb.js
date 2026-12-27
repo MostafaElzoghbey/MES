@@ -5,6 +5,18 @@
  * (تفاصيل الإنتاج والتعبئة / وصفات التصنيع).
  */
 
+onRecordCreateRequest((e) => {
+  const record = e.record;
+  if (record) {
+    const requestInfo = typeof e.requestInfo === "function" ? e.requestInfo() : e.requestInfo;
+    const body = (requestInfo && requestInfo.body) || {};
+    if (!Object.prototype.hasOwnProperty.call(body, "is_active") || body.is_active === null || body.is_active === undefined || body.is_active === "") {
+      record.set("is_active", true);
+    }
+  }
+  return e.next();
+}, "productionDetails");
+
 onRecordValidate((e) => {
   const record = e.record;
   if (!record) return e.next();

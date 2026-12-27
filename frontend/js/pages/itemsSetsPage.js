@@ -165,14 +165,6 @@ export function createItemsSetsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه الفئة والبدء فوراً في إضافة فئة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -181,7 +173,11 @@ export function createItemsSetsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          is_active: isEdit ? Boolean(existingItemSet.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingItemSet.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           notes: notesInput.value,
         };
 
@@ -277,12 +273,10 @@ export function createItemsSetsPage(container) {
         : isDuplicate
           ? `نسخ فئة: ${duplicateFrom.name}`
           : "إضافة فئة صنف جديدة",
+      variant: "form",
+      eyebrow: "فئات الأصناف",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -368,7 +362,8 @@ export function createItemsSetsPage(container) {
     defaultSort: null,
     columns: itemSetColumns,
     isRowInactive: (itemSet) => !itemSet.is_active,
-    detailTitle: (itemSet) => `بيانات الفئة: ${itemSet.name}`,
+    detailTitle: (itemSet) => itemSet.name,
+    detailMeta: () => "فئات الأصناف",
     detailFields: (itemSet) => [
       { label: "اسم الصنف", value: el("strong", { text: itemSet.name }) },
       { label: "الملاحظات", value: itemSet.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
@@ -550,7 +545,7 @@ export function createItemsSetsPage(container) {
     onRetry: () => loadItemsSets(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

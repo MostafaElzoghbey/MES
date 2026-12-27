@@ -187,14 +187,6 @@ export function createAccountsSetsPage(container) {
       setTooltip(saveAndAnotherBtn, "حفظ هذه الفئة والبدء فوراً في إضافة فئة أخرى", "Ctrl+Shift+Enter");
     }
 
-    const cancelBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      text: "إلغاء",
-      onClick: () => close(),
-    });
-    setTooltip(cancelBtn, "إلغاء وإغلاق النافذة", "Escape");
-
     const form = el("form", {
       className: "form-grid",
       onSubmit: async (e) => {
@@ -203,7 +195,11 @@ export function createAccountsSetsPage(container) {
 
         const payload = {
           name: nameInput.value,
-          is_active: isEdit ? Boolean(existingAccountSet.is_active) : true,
+          is_active: isEdit
+            ? Boolean(existingAccountSet.is_active)
+            : isDuplicate
+              ? duplicateFrom.is_active !== false
+              : true,
           is_stock_holding: Boolean(stockHoldingInput.checked),
           notes: notesInput.value,
         };
@@ -306,12 +302,10 @@ export function createAccountsSetsPage(container) {
         : isDuplicate
           ? `نسخ فئة: ${duplicateFrom.name}`
           : "إضافة فئة حساب جديدة",
+      variant: "form",
+      eyebrow: "فئات الحسابات",
       body: [form],
-      footer: [
-        cancelBtn,
-        saveAndAnotherBtn,
-        saveBtn,
-      ],
+      footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -397,7 +391,8 @@ export function createAccountsSetsPage(container) {
     defaultSort: null,
     columns: accountSetColumns,
     isRowInactive: (accountSet) => !accountSet.is_active,
-    detailTitle: (accountSet) => `بيانات الفئة: ${accountSet.name}`,
+    detailTitle: (accountSet) => accountSet.name,
+    detailMeta: () => "فئات الحسابات",
     detailFields: (accountSet) => [
       { label: "اسم فئة الحساب", value: el("strong", { text: accountSet.name }) },
       { label: "الملاحظات", value: accountSet.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
@@ -588,7 +583,7 @@ export function createAccountsSetsPage(container) {
     onRetry: () => loadAccountsSets(),
   });
 
-  const kpiSlot = el("div");
+  const kpiSlot = el("div", { className: "page-kpi-slot" });
   const tableSlot = el("div");
   let slotsMounted = false;
 

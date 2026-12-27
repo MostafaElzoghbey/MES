@@ -130,8 +130,9 @@ export function readMruAccountsForType(transactionType) {
 
 export function saveMruAccountsForType(transactionType, { from_account = "", to_account = "" } = {}) {
   const key = normalizeText(transactionType);
-  if (!key || typeof localStorage === "undefined") return;
+  if (!key) return;
   try {
+    if (typeof localStorage === "undefined") return;
     const map = readMruAccountsMap();
     map[key] = {
       from_account: normalizeText(from_account),

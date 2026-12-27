@@ -702,6 +702,20 @@ export function validateProductionDetailPayload(
   };
 }
 
+export function isPopulatedRecipeLine(line) {
+  if (!line || typeof line !== "object") return false;
+  return Boolean(
+    normalizeText(line.item)
+    && normalizeText(line.unit)
+    && parsePositiveRecipeQuantity(line.default_quantity) !== null
+  );
+}
+
+export function countPopulatedRecipeLines(lines) {
+  if (!Array.isArray(lines)) return 0;
+  return lines.filter(isPopulatedRecipeLine).length;
+}
+
 export function buildProductionDetailBody(payload = {}, context = {}) {
   const result = validateProductionDetailPayload(payload, context);
   if (!result.valid) {
@@ -725,6 +739,27 @@ export function buildProductionDetailBody(payload = {}, context = {}) {
     output_items: result.normalized.output_items,
     packaging_items: result.normalized.packaging_items,
   };
+}
+
+/**
+ * Shared save-body builder used by both the Add/Edit modal and quick-entry create path.
+ * - On create (form or quick-entry): defaults `is_active` to `true` when omitted,
+ *   while preserving explicit `false` (e.g., duplicating an inactive recipe).
+ * - On edit: strips `is_active` so status changes stay strictly controlled by the
+ *   activate/deactivate toggle action.
+ */
+export function prepareProductionDetailSaveBody(
+  payload = {},
+  context = {},
+  { isEdit = false } = {}
+) {
+  const body = buildProductionDetailBody(payload, context);
+  if (isEdit) {
+    delete body.is_active;
+  } else {
+    body.is_active = payload.is_active !== false;
+  }
+  return body;
 }
 
 export const productionDetailsService = {

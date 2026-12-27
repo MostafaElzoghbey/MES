@@ -2,6 +2,8 @@
  * خدمة إدارة الثيمات الاحترافية وحفظ تفضيل العميل محلياً.
  */
 
+import { resolveStorage } from "../utils/storage.js";
+
 export const THEME_STORAGE_KEY = "mes_theme";
 export const DEFAULT_THEME_ID = "industrial-teal";
 
@@ -114,9 +116,9 @@ export function getThemeById(themeId) {
   return THEMES.find((t) => t.id === themeId) || THEMES[0];
 }
 
-export function getStoredThemeId(storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function getStoredThemeId(storage = undefined) {
   try {
-    const saved = storage?.getItem(THEME_STORAGE_KEY);
+    const saved = resolveStorage(storage)?.getItem(THEME_STORAGE_KEY);
     return isValidThemeId(saved) ? saved : DEFAULT_THEME_ID;
   } catch (_) {
     return DEFAULT_THEME_ID;
@@ -127,11 +129,12 @@ export function applyTheme(
   themeId,
   {
     root = typeof document !== "undefined" ? document.documentElement : null,
-    storage = typeof localStorage !== "undefined" ? localStorage : null,
+    storage = undefined,
     persist = true,
   } = {}
 ) {
   const theme = getThemeById(themeId);
+  storage = resolveStorage(storage);
 
   if (root) {
     root.setAttribute("data-theme", theme.id);

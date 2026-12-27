@@ -1,5 +1,5 @@
 import { clearChildren, el } from "../utils/dom.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 
 function normalizeOptions(options = []) {
@@ -28,10 +28,12 @@ export function createMultiSelect({
   selectAllLabel = "تحديد الكل",
   clearLabel = "تفريغ",
   allSelectedLabel = "",
+  showSearch = true,
   disabled = false,
   className = "",
   ariaLabel = "",
   onChange = null,
+  onOpen = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
   let selected = new Set(
@@ -77,18 +79,31 @@ export function createMultiSelect({
     text: clearLabel,
   });
 
+  const searchWrap = el("div", { className: "multi-select__search-wrap" }, [
+    el("span", { className: "multi-select__search-icon" }, [createIcon("search", { size: 14 })]),
+    searchInput,
+  ]);
+
+  function shouldShowSearch() {
+    if (showSearch === "auto") return normalizedOptions.length > 6;
+    return Boolean(showSearch);
+  }
+
+  function syncSearchVisibility() {
+    searchWrap.hidden = !shouldShowSearch();
+  }
+
   const popover = el(
     "div",
     { className: "multi-select__popover", dir: "rtl" },
     [
-      el("div", { className: "multi-select__search-wrap" }, [
-        el("span", { className: "multi-select__search-icon" }, [createIcon("search", { size: 14 })]),
-        searchInput,
-      ]),
+      searchWrap,
       el("div", { className: "multi-select__actions" }, [selectAllBtn, clearBtn]),
       listEl,
     ]
   );
+
+  syncSearchVisibility();
 
   const root = el(
     "div",
@@ -142,7 +157,8 @@ export function createMultiSelect({
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(150, Math.min(290, openAbove ? spaceAbove - 88 : spaceBelow - 88));
+    const chromeHeight = shouldShowSearch() ? 88 : 48;
+    const maxHeight = Math.max(150, Math.min(290, (openAbove ? spaceAbove : spaceBelow) - chromeHeight));
 
     listEl.style.maxHeight = `${maxHeight}px`;
     popover.style.width = `${Math.min(width, vw - 24)}px`;
@@ -166,10 +182,10 @@ export function createMultiSelect({
 
   function renderList() {
     clearChildren(listEl);
-    const query = normalizeText(searchInput.value).toLowerCase();
+    const query = normalizeSearchText(searchInput.value);
     const filtered = normalizedOptions.filter((opt) => {
       if (!query) return true;
-      return `${opt.label} ${opt.value}`.toLowerCase().includes(query);
+      return normalizeSearchText(`${opt.label} ${opt.value}`).includes(query);
     });
 
     if (filtered.length === 0) {
@@ -186,12 +202,22 @@ export function createMultiSelect({
         checked: isSelected,
         disabled: opt.disabled,
       });
+      cb.dataset.value = opt.value;
       cb.addEventListener("change", () => {
+        const hadFocus = document.activeElement === cb;
         if (cb.checked) selected.add(opt.value);
         else selected.delete(opt.value);
         syncTriggerUi();
         emitChange();
         renderList();
+        // إعادة بناء القائمة تحذف عنصر الاختيار المركّز؛ أعد التركيز لنظيره الجديد
+        // حتى يستطيع مستخدم لوحة المفاتيح متابعة التحديد بالمسافة/الأسهم.
+        if (hadFocus) {
+          const replacement = [...listEl.querySelectorAll("input[type='checkbox']")].find(
+            (node) => node.dataset.value === opt.value && !node.disabled
+          );
+          replacement?.focus({ preventScroll: true });
+        }
       });
       listEl.appendChild(
         el("label", { className: `multi-select__option${isSelected ? " is-selected" : ""}` }, [
@@ -210,8 +236,10 @@ export function createMultiSelect({
 
   function open() {
     if (isDisabled || isOpen) return;
+    if (typeof onOpen === "function") onOpen();
     isOpen = true;
     searchInput.value = "";
+    syncSearchVisibility();
     document.body.appendChild(popover);
     syncTriggerUi();
     renderList();
@@ -219,7 +247,10 @@ export function createMultiSelect({
     document.addEventListener("pointerdown", handleOutsidePointerDown, true);
     window.addEventListener("resize", handleViewportChange);
     window.addEventListener("scroll", handleViewportChange, true);
-    requestAnimationFrame(() => searchInput.focus());
+    requestAnimationFrame(() => {
+      if (shouldShowSearch()) searchInput.focus();
+      else (listEl.querySelector("input[type='checkbox']") || clearBtn).focus({ preventScroll: true });
+    });
   }
 
   function close({ restoreFocus = false } = {}) {
@@ -276,6 +307,16 @@ export function createMultiSelect({
     }
   });
 
+  // على مستوى الحاوية كلها: عند خلو القائمة بلا بحث يقع التركيز على زر
+  // "تفريغ" (خارج listEl)، ويجب أن يستمر Escape في إغلاق القائمة من هناك أيضًا.
+  popover.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+    }
+  });
+
   selectAllBtn.addEventListener("click", (e) => {
     e.preventDefault();
     for (const opt of normalizedOptions) {
@@ -313,8 +354,15 @@ export function createMultiSelect({
       if (Array.isArray(values)) {
         selected = new Set(values.map((v) => String(v ?? "")).filter(Boolean));
       }
+      syncSearchVisibility();
       syncTriggerUi();
-      if (isOpen) renderList();
+      if (isOpen) {
+        renderList();
+        positionPopover();
+      }
+    },
+    close() {
+      close({ restoreFocus: false });
     },
     setDisabled(nextDisabled) {
       isDisabled = Boolean(nextDisabled);

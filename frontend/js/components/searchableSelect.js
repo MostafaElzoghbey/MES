@@ -1,13 +1,9 @@
 import { clearChildren, el } from "../utils/dom.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 
 function normalizeSearchKey(val) {
-  return normalizeText(toWesternDigits(val))
-    .toLowerCase()
-    .replace(/[أإآ]/g, "ا")
-    .replace(/ى/g, "ي")
-    .replace(/ة/g, "ه");
+  return normalizeSearchText(val);
 }
 
 function normalizeOptions(options = []) {
@@ -253,12 +249,39 @@ export function createSearchableSelect({
     close({ restoreFocus: false });
   }
 
+  function restoreFocusWithoutScroll(scrollHost) {
+    if (document.body.contains(trigger) && !trigger.disabled) {
+      trigger.focus({ preventScroll: true });
+      return;
+    }
+    const dialog = scrollHost?.closest?.(".modal-dialog, .qe-lines-popover") || document.body;
+    const fallback = dialog?.querySelector?.(
+      '.modal-close-btn:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    );
+    fallback?.focus?.({ preventScroll: true });
+  }
+
   function handleViewportChange(e) {
     if (!isOpen) return;
     if (e?.type === "scroll" && popover.contains(e.target)) return;
     if (!document.body.contains(trigger)) {
       close({ restoreFocus: false });
       return;
+    }
+    if (e?.type === "scroll") {
+      const scrollHost = trigger.closest(".modal-body, .qe-lines-popover__body");
+      if (scrollHost) {
+        const tRect = trigger.getBoundingClientRect();
+        const hRect = scrollHost.getBoundingClientRect();
+        if (tRect.bottom <= hRect.top + 4 || tRect.top >= hRect.bottom - 4) {
+          const hadFocus = popover.contains(document.activeElement) || root.contains(document.activeElement);
+          close({ restoreFocus: false });
+          if (hadFocus) {
+            restoreFocusWithoutScroll(scrollHost);
+          }
+          return;
+        }
+      }
     }
     positionPopover();
   }
@@ -328,7 +351,18 @@ export function createSearchableSelect({
 
   trigger.addEventListener("keydown", (e) => {
     if (isDisabled) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+      e.preventDefault();
+      open("");
+    } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.shiftKey) {
+        // Let modal Enter/Shift+Enter navigation move to the previous field
+        return;
+      }
+      if (currentValue && findOption(currentValue) && trigger.closest(".modal-dialog form")) {
+        // Already selected inside a modal form: let central Enter handler advance to next field
+        return;
+      }
       e.preventDefault();
       open("");
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -359,10 +393,12 @@ export function createSearchableSelect({
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
+      e.stopPropagation();
       const chosen = filteredOptions[activeIndex];
       if (chosen && !chosen.disabled) {
         selectValue(chosen.value, { emit: true });
         close({ restoreFocus: true });
+        trigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
       }
     } else if (e.key === "Escape") {
       e.preventDefault();

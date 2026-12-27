@@ -302,6 +302,39 @@
   flex-shrink: 0;
 }
 
+/* Global KPI visibility toggle (default: hidden) */
+html[data-kpis-visible="false"] .page-kpi-slot,
+html[data-kpis-visible="false"] .main-content > div:has(> .kpi-grid),
+html[data-kpis-visible="false"] .kpi-grid {
+  display: none;
+}
+
+.btn.kpi-toggle-btn {
+  color: var(--color-text-secondary);
+}
+
+.kpi-toggle-btn:hover:not(:disabled) {
+  color: var(--color-text);
+  border-color: var(--color-primary);
+}
+
+.kpi-toggle-btn.is-active {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+}
+
+.kpi-toggle-btn.is-active:hover:not(:disabled) {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+  box-shadow: 0 0 0 2px var(--color-primary-soft);
+}
+
+.kpi-toggle-label {
+  white-space: nowrap;
+}
+
 .main-content {
   padding: var(--space-6);
   max-width: 1460px;
@@ -612,9 +645,18 @@
     display: none;
   }
 
+  .kpi-toggle-label,
   .theme-trigger-label,
   .theme-trigger-chevron {
     display: none;
+  }
+
+  .kpi-toggle-btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
   }
 
   .theme-trigger {

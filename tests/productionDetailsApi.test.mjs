@@ -291,7 +291,41 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   });
   assert.equal(badInactiveUnitRecipe.status, 400, "New recipe line using inactive unit must be rejected");
 
+  // 7b. Omitting is_active on create defaults the new recipe to active (true)
+  const defaultActiveRes = await fetch(PD_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "وصفة مفعلة افتراضيا للاختبار",
+      input_items: [{ item: milkItem.id, unit: milkRel.unit, default_quantity: 1, from_account: mainWh.id, to_account: lineWh.id }],
+      output_items: [{ item: cheeseItem.id, unit: kgUnit.id, output_type: "منتج أساسي", default_quantity: 1, from_account: opAcc.id, to_account: fgWh.id }],
+      packaging_items: [],
+    }),
+  });
+  const defaultActiveBody = await defaultActiveRes.text();
+  assert.equal(defaultActiveRes.status, 200, `Recipe created without is_active should succeed: ${defaultActiveBody}`);
+  const defaultActiveCreated = JSON.parse(defaultActiveBody);
+  assert.equal(defaultActiveCreated.is_active, true, "Recipe created without is_active must default to true");
+
+  // 7c. Explicit is_active: false on create is respected
+  const explicitInactiveRes = await fetch(PD_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "وصفة معطلة صراحة للاختبار",
+      is_active: false,
+      input_items: [{ item: milkItem.id, unit: milkRel.unit, default_quantity: 1, from_account: mainWh.id, to_account: lineWh.id }],
+      output_items: [{ item: cheeseItem.id, unit: kgUnit.id, output_type: "منتج أساسي", default_quantity: 1, from_account: opAcc.id, to_account: fgWh.id }],
+      packaging_items: [],
+    }),
+  });
+  assert.equal(explicitInactiveRes.status, 200);
+  const explicitInactiveCreated = await explicitInactiveRes.json();
+  assert.equal(explicitInactiveCreated.is_active, false, "Explicit is_active: false must be preserved");
+
   // 8. Clean up test fixtures
+  assert.equal((await fetch(`${PD_URL}/${explicitInactiveCreated.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(`${PD_URL}/${defaultActiveCreated.id}`, { method: "DELETE" })).status, 204);
   assert.equal((await fetch(`${PD_URL}/${created.id}`, { method: "DELETE" })).status, 204);
   assert.equal((await fetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 204);
   assert.equal((await fetch(`${REL_URL}/${inactiveUnitRel.id}`, { method: "DELETE" })).status, 204);

@@ -16,8 +16,21 @@ import { createProductionDetailsPage } from "./pages/productionDetailsPage.js";
 import { createProductionLinesPage } from "./pages/productionLinesPage.js";
 import { PENDING_PRODUCTION_RECIPE_KEY, createProductionPage } from "./pages/productionPage.js";
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
+import { createSystemSettingsPage } from "./pages/systemSettingsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
-import { clearChildren } from "./utils/dom.js";
+import {
+  applyKpisVisible,
+  getStoredKpisVisible,
+  toggleKpisVisible,
+} from "./services/kpiVisibilityService.js";
+import {
+  applyModalStyle,
+  applyShortcutHints,
+  getStoredModalStyleId,
+  getStoredShortcutHints,
+} from "./services/modalStyleService.js";
+import { systemSettingsService } from "./services/systemSettingsService.js";
+import { clearChildren, syncOverlayLock } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
 import { shortcutManager } from "./utils/shortcuts.js";
 
@@ -101,6 +114,16 @@ const ROUTES = {
     subtitle: "التحكم الديناميكي في قواعد الحسابات المسموحة والحسابات الافتراضية والاختصارات السريعة لكل عملية",
     createPage: createOperationTypesPage,
   },
+  "system-settings": {
+    title: "إعدادات النظام",
+    subtitle: "تخصيص نمط النوافذ والمظهر وتفضيلات سرعة الإدخال وتجربة الاستخدام في جميع الشاشات",
+    createPage: (el, ctx) =>
+      createSystemSettingsPage(el, {
+        onSettingsApplied: (settings) => {
+          ctx?.onSettingsApplied?.(settings);
+        },
+      }),
+  },
 };
 
 const ROUTE_ALIASES = {
@@ -129,9 +152,7 @@ function writeDesktopSidebarCollapsed(collapsed) {
 }
 
 function syncOverlayBodyLock() {
-  const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
-  const modalOpen = Boolean(document.getElementById("modal-root")?.hasChildNodes());
-  document.body.classList.toggle("has-overlay-open", Boolean(sidebarOpen || modalOpen));
+  syncOverlayLock();
 }
 
 function initSidebarToggle() {
@@ -241,6 +262,39 @@ function initSidebarToggle() {
   return { closeSidebar, toggleSidebar };
 }
 
+function initKpiToggle() {
+  const getToggleBtn = () => document.getElementById("kpi-toggle-btn");
+
+  const syncKpiToggleUI = (visible) => {
+    const toggleBtn = getToggleBtn();
+    if (!toggleBtn) return;
+    toggleBtn.classList.toggle("is-active", visible);
+    toggleBtn.setAttribute("aria-pressed", String(visible));
+    const label = visible ? "إخفاء مؤشرات الأداء (KPIs)" : "إظهار مؤشرات الأداء (KPIs)";
+    toggleBtn.setAttribute("aria-label", label);
+    setTooltip(toggleBtn, label, "M");
+  };
+
+  const toggleKpis = () => {
+    const next = toggleKpisVisible({ persist: true });
+    syncKpiToggleUI(next);
+    systemSettingsService.saveSettings({ kpis_visible_default: next }, { applyImmediately: false });
+    return next;
+  };
+
+  const initialVisible = applyKpisVisible(getStoredKpisVisible(), { persist: false });
+  syncKpiToggleUI(initialVisible);
+
+  document.addEventListener("click", (e) => {
+    if (e.target?.closest?.("#kpi-toggle-btn")) {
+      e.preventDefault();
+      toggleKpis();
+    }
+  });
+
+  return { toggleKpis, syncKpiToggleUI };
+}
+
 async function resolveBackendHealth() {
   try {
     await pbClient.detectAndCheckHealth();
@@ -265,6 +319,11 @@ async function bootstrap() {
   const themeSlotEl = document.getElementById("theme-switcher-slot");
   const shortcutsBtn = document.getElementById("shortcuts-help-btn");
   const { closeSidebar, toggleSidebar } = initSidebarToggle();
+  const { toggleKpis, syncKpiToggleUI } = initKpiToggle();
+
+  // Apply cached modal style and shortcut hints immediately (zero flash)
+  applyModalStyle(getStoredModalStyleId(), { persist: false });
+  applyShortcutHints(getStoredShortcutHints(), { persist: false });
 
   let activeRoute = null;
   let activePage = null;
@@ -306,14 +365,22 @@ async function bootstrap() {
     document.title = `نظام إدارة التصنيع الذكي | ${title}`;
     activeRoute = route;
     persistRoute(route, { updateHash });
-    activePage = createPage(mainEl, { navigate: navigateToRoute });
+    activePage = createPage(mainEl, {
+      navigate: navigateToRoute,
+      onSettingsApplied: (settings) => {
+        themeSwitcher?.syncTheme?.(settings.theme_id);
+        syncKpiToggleUI(Boolean(settings.kpis_visible_default));
+      },
+    });
     return activePage;
   }
 
   const themeSwitcher = mountThemeSwitcher(themeSlotEl, {
     onThemeChange: (theme) => {
       showToast(`تم تفعيل ثيم "${theme.name}"`, "success", 2500);
+      systemSettingsService.saveSettings({ theme_id: theme.id }, { applyImmediately: false });
     },
+    onOpenSettings: () => navigateToRoute("system-settings"),
   });
 
   if (shortcutsBtn) {
@@ -337,6 +404,15 @@ async function bootstrap() {
     category: "عام والتنقل",
     scope: "global",
     handler: () => toggleSidebar(),
+  });
+
+  shortcutManager.register("global.toggleKpis", {
+    keys: "M",
+    altKeys: ["Alt+M"],
+    label: "إظهار / إخفاء مؤشرات الأداء (KPIs)",
+    category: "عام والتنقل",
+    scope: "global",
+    handler: () => toggleKpis(),
   });
 
   shortcutManager.register("global.themeSwitcher", {
@@ -437,6 +513,14 @@ async function bootstrap() {
   });
 
   backendOnline = await resolveBackendHealth();
+  if (backendOnline) {
+    systemSettingsService.getSettings({ syncDom: true }).then((res) => {
+      if (res?.synced && res.settings) {
+        themeSwitcher?.syncTheme?.(res.settings.theme_id);
+        syncKpiToggleUI(Boolean(res.settings.kpis_visible_default));
+      }
+    });
+  }
   mountRoute(readInitialRoute()).mount();
   renderNav();
 }
