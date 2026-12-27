@@ -1,5 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
+import { getTopOverlayZIndex } from "./modal.js";
 
 /**
  * مكون قائمة الإجراءات العائمة (Action Menu) للصفوف والكروت.
@@ -127,6 +128,8 @@ export function createActionMenuTrigger({
         close({ restoreFocus: false });
       },
     });
+    const overlayZ = getTopOverlayZIndex();
+    backdropEl.style.zIndex = String(overlayZ + 8);
 
     const menuNodes = [];
     for (const item of items) {
@@ -160,6 +163,7 @@ export function createActionMenuTrigger({
       "aria-label": ariaLabel,
       onClick: (e) => e.stopPropagation(),
     }, menuNodes);
+    popoverEl.style.zIndex = String(overlayZ + 10);
 
     document.body.appendChild(backdropEl);
     document.body.appendChild(popoverEl);

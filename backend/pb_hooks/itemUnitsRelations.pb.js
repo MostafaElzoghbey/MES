@@ -36,6 +36,25 @@ onRecordDelete((e) => {
     (recipeName) => `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
   );
 
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linkedTx = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "item = {:itemId} && unit = {:unitId}",
+        "",
+        1,
+        0,
+        { itemId, unitId }
+      );
+      if (linkedTx.length > 0) {
+        throw new BadRequestError("لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في سجل الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "itemUnitsRelations");
 
@@ -115,6 +134,24 @@ onRecordValidate((e) => {
             && normalizeText(l.unit) === origUnitId,
           (recipeName) => `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
         );
+        try {
+          const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+          if (txCol) {
+            const linkedTx = $app.findRecordsByFilter(
+              "dailyTransactions",
+              "item = {:itemId} && unit = {:unitId}",
+              "",
+              1,
+              0,
+              { itemId: origItemId, unitId: origUnitId }
+            );
+            if (linkedTx.length > 0) {
+              throw new BadRequestError("لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في سجل الحركات اليومية.");
+            }
+          }
+        } catch (err) {
+          if (err instanceof BadRequestError) throw err;
+        }
       }
     }
   }
@@ -156,6 +193,15 @@ onRecordValidate((e) => {
     if (isBase && existing.getBool("is_base")) {
       throw new BadRequestError("يوجد وحدة أساسية مسجلة بالفعل لهذا الصنف.");
     }
+  }
+
+  const relCol = record.collection();
+  if (relCol && relCol.fields.getByName("barcode")) {
+    const { assertUniqueBarcode } = require(`${__hooks}/barcodeGuard.js`);
+    const cleanBarcode = assertUniqueBarcode($app, record.getString("barcode"), {
+      excludeRelationId: record.id || "",
+    });
+    record.set("barcode", cleanBarcode);
   }
 
   record.set("item", itemId);

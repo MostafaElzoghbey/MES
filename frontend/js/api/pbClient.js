@@ -8,6 +8,11 @@ const FIELD_LABELS_AR = {
   name: "الاسم",
   item_set: "فئة الصنف",
   item_family: "عائلة الصنف",
+  uom_group: "قالب الوحدات",
+  item_code: "كود الصنف (SKU)",
+  barcode: "الباركود",
+  base_unit: "الوحدة الأساسية",
+  sub_units: "الوحدات الفرعية",
   net_weight: "الوزن الصافي",
   warehouse: "المخزن",
   warehouse_type: "نوع المخزن",
@@ -202,6 +207,21 @@ export class PocketBaseClient {
       method: "POST",
       headers,
       body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Save an item together with its base unit and 0..N sub-unit relations
+   * atomically inside one SQLite transaction.
+   */
+  async saveItemWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = [] } = {}) {
+    const isEdit = Boolean(existingItemId);
+    const path = isEdit
+      ? `/api/items-with-units/${encodeURIComponent(existingItemId)}`
+      : "/api/items-with-units";
+    return this.request(path, {
+      method: isEdit ? "PUT" : "POST",
+      body: JSON.stringify({ item, baseUnit, subUnits }),
     });
   }
 

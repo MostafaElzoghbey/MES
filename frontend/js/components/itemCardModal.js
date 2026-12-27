@@ -1,0 +1,1061 @@
+import { clearChildren, el } from "../utils/dom.js";
+import { formatNumber, normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeBarcodeValue } from "../utils/fuzzyArabic.js";
+import { createIcon } from "../utils/icons.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { itemsService, validateItemPayload } from "../services/itemsService.js";
+import { parseSubUnits } from "../services/uomGroupsService.js";
+import { createDuplicateWarningBanner } from "./duplicateWarningBanner.js";
+import {
+  openItemFamilyQuickModal,
+  openItemSetQuickModal,
+  openUnitQuickModal,
+  openUomGroupFormModal,
+} from "./masterQuickModals.js";
+import { confirmDialog, openModal } from "./modal.js";
+import { createSearchableSelect } from "./searchableSelect.js";
+import { setTooltip } from "./tooltip.js";
+import { showToast } from "./toast.js";
+
+/**
+ * بطاقة الصنف الموحّدة (Unified Item Card — All-in-One Item + Base Unit + 0..N Sub-Units).
+ *
+ * تدعم وضعين:
+ * - "full": للإدارة الكاملة من شاشة الأصناف (بيانات + كود/باركود + قالب وحدات + أساسية + فرعية + أسعار).
+ * - "compact": للإنشاء الفوري السريع بضغطة Alt+C من داخل الفواتير والحركات، مع زر توسعة فورية بدون فقدان البيانات.
+ *
+ * كل حفظ يمرّ عبر الـ endpoint الذرّي POST / PUT /api/items-with-units في معاملة SQLite واحدة.
+ */
+
+const PRICE_FIELD_META = [
+  { key: "purchase_price", label: "سعر الشراء" },
+  { key: "retail_price", label: "سعر قطاعي" },
+  { key: "wholesale_price", label: "سعر جملة" },
+  { key: "special_price", label: "سعر خاص" },
+];
+
+function priceToInput(val) {
+  const num = Number(val);
+  return Number.isFinite(num) && num > 0 ? String(num) : "";
+}
+
+export function openItemCardModal({
+  existingItem = null,
+  duplicateFrom = null,
+  mode = "full",
+  focusTarget = "name", // "name" | "base_unit" | "barcode"
+  initialName = "",
+  initialBarcode = "",
+  preferredPriceField = "purchase_price",
+  items = [],
+  itemSets = [],
+  itemFamilies = [],
+  units = [],
+  uomGroups = [],
+  relations = [],
+  onSaved = null,
+  onUseExisting = null,
+  onMasterDataChanged = null,
+  restoreFocus = true,
+} = {}) {
+  const isEdit = Boolean(existingItem);
+  const isDuplicate = Boolean(!isEdit && duplicateFrom);
+  const sourceItem = isEdit ? existingItem : isDuplicate ? duplicateFrom : null;
+
+  let currentMode = isEdit ? "full" : mode;
+  let localItems = Array.isArray(items) ? [...items] : [];
+  let localSets = Array.isArray(itemSets) ? [...itemSets] : [];
+  let localFamilies = Array.isArray(itemFamilies) ? [...itemFamilies] : [];
+  let localUnits = Array.isArray(units) ? [...units] : [];
+  let localGroups = Array.isArray(uomGroups) ? [...uomGroups] : [];
+  const localRelations = Array.isArray(relations) ? [...relations] : [];
+
+  const sourceRels = sourceItem
+    ? localRelations.filter((r) => normalizeText(r.item) === normalizeText(sourceItem.id))
+    : [];
+  const sourceBaseRel = sourceRels.find((r) => Boolean(r.is_base)) || null;
+  const sourceSubRels = sourceRels
+    .filter((r) => !r.is_base)
+    .sort((a, b) => (Number(a.conversion_factor) || 0) - (Number(b.conversion_factor) || 0));
+
+  const subUnitDrafts = sourceSubRels.map((rel) => ({
+    id: isEdit ? rel.id : "",
+    unit: normalizeText(rel.unit || ""),
+    conversion_factor: rel.conversion_factor !== undefined && rel.conversion_factor !== null
+      ? String(rel.conversion_factor)
+      : "",
+    purchase_price: priceToInput(rel.purchase_price),
+    retail_price: priceToInput(rel.retail_price),
+    wholesale_price: priceToInput(rel.wholesale_price),
+    special_price: priceToInput(rel.special_price),
+    barcode: isEdit ? normalizeBarcodeValue(rel.barcode || "") : "",
+    notes: normalizeText(rel.notes || ""),
+    showPrices: PRICE_FIELD_META.some((p) => Number(rel[p.key]) > 0) || Boolean(isEdit && rel.barcode),
+  }));
+
+  const subCombos = [];
+  let submitting = false;
+  let keepOpenAfterSave = false;
+  let inheritDuplicateActive = isDuplicate;
+
+  const errorBanner = el("div", { className: "form-error", hidden: true });
+  const missingBaseNotice = isEdit && (!sourceBaseRel || !normalizeText(sourceBaseRel.unit))
+    ? el("div", {
+        className: "bulk-info-banner",
+        text: "هذا الصنف لا يملك وحدة أساسية معيّنة بعد. اختر الوحدة الأساسية أدناه ثم اضغط حفظ لتفعيل استخدامه في الفواتير.",
+      })
+    : null;
+  const duplicateBanner = isDuplicate
+    ? el("div", {
+        className: "bulk-info-banner",
+        text: `نسخ من "${duplicateFrom.name}": تم نسخ الفئة والعائلة وقالب الوحدات والوحدة الأساسية والفرعية والأسعار، وتفريغ الاسم والكود والباركود.`,
+      })
+    : null;
+
+  function getUnitName(unitId) {
+    const found = localUnits.find((u) => u.id === unitId);
+    return found ? found.name : "";
+  }
+
+  function toSetOptions(includeId = "") {
+    return localSets
+      .filter((s) => s.is_active !== false || (includeId && s.id === includeId))
+      .map((s) => ({
+        value: s.id,
+        label: s.is_active === false ? `${s.name} (معطلة)` : s.name,
+      }));
+  }
+
+  function toFamilyOptions(includeId = "") {
+    return localFamilies
+      .filter((f) => f.is_active !== false || (includeId && f.id === includeId))
+      .map((f) => ({
+        value: f.id,
+        label: f.is_active === false ? `${f.name} (معطلة)` : f.name,
+      }));
+  }
+
+  function toUnitOptions(includeId = "") {
+    return localUnits
+      .filter((u) => u.is_active !== false || (includeId && u.id === includeId))
+      .map((u) => ({
+        value: u.id,
+        label: u.is_active === false ? `${u.name} (معطلة)` : u.name,
+      }));
+  }
+
+  function toGroupOptions(includeId = "") {
+    return localGroups
+      .filter((g) => g.is_active !== false || (includeId && g.id === includeId))
+      .map((g) => {
+        const baseName = getUnitName(g.base_unit) || g.expand?.base_unit?.name || "";
+        const subCount = parseSubUnits(g.sub_units).length;
+        return {
+          value: g.id,
+          label: g.is_active === false ? `${g.name} (معطل)` : g.name,
+          subLabel: baseName
+            ? `${baseName}${subCount > 0 ? ` + ${formatNumber(subCount, 0)} فرعية` : ""}`
+            : "",
+        };
+      });
+  }
+
+  function syncUnitOptionsEverywhere() {
+    baseUnitCombo.setOptions(toUnitOptions(baseUnitCombo.getValue()));
+    subCombos.forEach((entry) => {
+      entry.combo.setOptions(toUnitOptions(entry.combo.getValue()));
+      entry.updatePreview();
+    });
+  }
+
+  function registerUnit(unit) {
+    if (!unit?.id) return;
+    if (!localUnits.some((u) => u.id === unit.id)) localUnits.push(unit);
+    syncUnitOptionsEverywhere();
+    uomGroupCombo.setOptions(toGroupOptions(uomGroupCombo.getValue()));
+    onMasterDataChanged?.({ type: "unit", record: unit });
+  }
+
+  // ---- Item Fields ----
+  const nameInput = el("input", {
+    className: `input ${isDuplicate ? "input-needs-unique" : ""}`.trim(),
+    type: "text",
+    required: true,
+    maxLength: 120,
+    placeholder: isDuplicate
+      ? `أدخل اسماً جديداً (الأصل: ${duplicateFrom.name})`
+      : "مثال: جبن أبيض طازج 500 جم",
+    value: isEdit ? existingItem.name : isDuplicate ? "" : initialName,
+  });
+  if (isDuplicate) {
+    nameInput.addEventListener("input", () => {
+      nameInput.classList.toggle("input-needs-unique", !normalizeText(nameInput.value));
+    });
+  }
+
+  const dupBanner = createDuplicateWarningBanner({
+    input: nameInput,
+    getExistingRecords: () => localItems,
+    excludeId: existingItem?.id || null,
+    getMeta: (rec) => {
+      const base = localRelations.find((r) => r.item === rec.id && r.is_base && r.unit);
+      const uName = base ? getUnitName(base.unit) : "";
+      return uName ? `الوحدة: ${uName}` : "";
+    },
+    onUseExisting: !isEdit && typeof onUseExisting === "function"
+      ? (rec) => {
+          close();
+          onUseExisting(rec);
+        }
+      : null,
+  });
+
+  const itemCodeInput = el("input", {
+    className: "input ltr-num",
+    type: "text",
+    maxLength: 60,
+    placeholder: "اختياري — مثال: RAW-001",
+    value: isEdit ? normalizeText(existingItem.item_code || "") : "",
+  });
+
+  const itemBarcodeInput = el("input", {
+    className: "input ltr-num",
+    type: "text",
+    maxLength: 80,
+    placeholder: "اختياري — امسح أو اكتب الباركود",
+    value: isEdit ? normalizeBarcodeValue(existingItem.barcode || "") : normalizeBarcodeValue(initialBarcode || ""),
+  });
+
+  const netWeightInput = el("input", {
+    className: "input ltr-num",
+    type: "number",
+    step: "any",
+    min: "0",
+    placeholder: "اختياري — مثال: 0.500",
+    value:
+      sourceItem?.net_weight !== undefined
+      && sourceItem?.net_weight !== null
+      && Number(sourceItem.net_weight) > 0
+        ? String(sourceItem.net_weight)
+        : "",
+  });
+
+  const notesInput = el("textarea", {
+    className: "textarea",
+    rows: 2,
+    maxLength: 500,
+    placeholder: "ملاحظات اختيارية حول الصنف ومواصفاته",
+  });
+  notesInput.value = sourceItem?.notes || "";
+
+  const itemSetCombo = createSearchableSelect({
+    options: toSetOptions(sourceItem?.item_set || ""),
+    value: sourceItem?.item_set || "",
+    placeholder: "بدون فئة (اختياري)...",
+    searchPlaceholder: "ابحث عن فئة أو اضغط Alt+C...",
+    ariaLabel: "فئة الصنف",
+    inlineCreate: {
+      label: "إضافة فئة جديدة",
+      shortcut: "Alt+C",
+      onCreate: ({ query, select }) => {
+        openItemSetQuickModal({
+          initialName: query,
+          existingSets: localSets,
+          onCreated: (created) => {
+            if (!localSets.some((s) => s.id === created.id)) localSets.push(created);
+            select.setOptions(toSetOptions(created.id), { value: created.id });
+            onMasterDataChanged?.({ type: "itemSet", record: created });
+            select.focus({ preventScroll: true });
+          },
+          onUseExisting: (existing) => {
+            select.setValue(existing.id, { emit: true });
+            select.focus({ preventScroll: true });
+          },
+        });
+      },
+    },
+  });
+
+  const itemFamilyCombo = createSearchableSelect({
+    options: toFamilyOptions(sourceItem?.item_family || ""),
+    value: sourceItem?.item_family || "",
+    placeholder: "بدون عائلة (اختياري)...",
+    searchPlaceholder: "ابحث عن عائلة أو اضغط Alt+C...",
+    ariaLabel: "عائلة الصنف",
+    inlineCreate: {
+      label: "إضافة عائلة جديدة",
+      shortcut: "Alt+C",
+      onCreate: ({ query, select }) => {
+        openItemFamilyQuickModal({
+          initialName: query,
+          existingFamilies: localFamilies,
+          onCreated: (created) => {
+            if (!localFamilies.some((f) => f.id === created.id)) localFamilies.push(created);
+            select.setOptions(toFamilyOptions(created.id), { value: created.id });
+            onMasterDataChanged?.({ type: "itemFamily", record: created });
+            select.focus({ preventScroll: true });
+          },
+          onUseExisting: (existing) => {
+            select.setValue(existing.id, { emit: true });
+            select.focus({ preventScroll: true });
+          },
+        });
+      },
+    },
+  });
+
+  // ---- Base Unit & Prices ----
+  const baseUnitCombo = createSearchableSelect({
+    options: toUnitOptions(sourceBaseRel?.unit || ""),
+    value: sourceBaseRel?.unit || "",
+    placeholder: "اختر الوحدة الأساسية...",
+    searchPlaceholder: "ابحث عن وحدة أو اضغط Alt+C...",
+    required: !isEdit || Boolean(sourceBaseRel?.unit),
+    ariaLabel: "الوحدة الأساسية",
+    inlineCreate: {
+      label: "إضافة وحدة جديدة",
+      shortcut: "Alt+C",
+      onCreate: ({ query, select }) => {
+        openUnitQuickModal({
+          initialName: query,
+          existingUnits: localUnits,
+          onCreated: (created) => {
+            registerUnit(created);
+            select.setValue(created.id, { emit: true });
+            select.focus({ preventScroll: true });
+          },
+          onUseExisting: (existing) => {
+            select.setValue(existing.id, { emit: true });
+            select.focus({ preventScroll: true });
+          },
+        });
+      },
+    },
+    onChange: () => {
+      subCombos.forEach((entry) => entry.updatePreview());
+    },
+  });
+
+  const basePriceInputs = {};
+  for (const pf of PRICE_FIELD_META) {
+    basePriceInputs[pf.key] = el("input", {
+      className: "input ltr-num",
+      type: "number",
+      step: "any",
+      min: "0",
+      placeholder: "اختياري",
+      value: priceToInput(sourceBaseRel?.[pf.key]),
+      "aria-label": `${pf.label} للوحدة الأساسية`,
+    });
+  }
+
+  const baseUnitBarcodeInput = el("input", {
+    className: "input ltr-num",
+    type: "text",
+    maxLength: 80,
+    placeholder: "باركود الوحدة الأساسية (اختياري)",
+    value: isEdit ? normalizeBarcodeValue(sourceBaseRel?.barcode || "") : "",
+  });
+
+  const baseUnitNotesInput = el("input", {
+    className: "input",
+    type: "text",
+    maxLength: 500,
+    placeholder: "ملاحظات الوحدة الأساسية (اختياري)",
+    value: sourceBaseRel?.notes || "",
+  });
+
+  // ---- UoM Group Template ----
+  async function applyUomGroupTemplate(groupId) {
+    if (!groupId) return;
+    const grp = localGroups.find((g) => g.id === groupId);
+    if (!grp) return;
+
+    const grpSubs = parseSubUnits(grp.sub_units);
+    const hasExistingCustomUnits =
+      subUnitDrafts.length > 0 && subUnitDrafts.some((r) => r.unit || r.conversion_factor);
+    if (hasExistingCustomUnits) {
+      const ok = await confirmDialog({
+        title: "تطبيق قالب الوحدات",
+        message: `سيتم استبدال الوحدات الحالية في البطاقة بوحدات قالب "${grp.name}" (معامل التحويل يُنسخ ولا يُربط بشكل حيّ). هل تريد المتابعة؟`,
+        confirmText: "نعم، طبّق القالب",
+        cancelText: "إبقاء الحالي",
+      });
+      if (!ok) return;
+    }
+
+    if (grp.base_unit) {
+      baseUnitCombo.setValue(grp.base_unit, { emit: true });
+    }
+    subUnitDrafts.length = 0;
+    for (const s of grpSubs) {
+      subUnitDrafts.push({
+        id: "",
+        unit: normalizeText(s.unit || ""),
+        conversion_factor: s.conversion_factor !== undefined && s.conversion_factor !== null
+          ? String(s.conversion_factor)
+          : "",
+        purchase_price: "",
+        retail_price: "",
+        wholesale_price: "",
+        special_price: "",
+        barcode: "",
+        notes: normalizeText(s.notes || ""),
+        showPrices: false,
+      });
+    }
+    renderSubUnits();
+    showToast(`تم تطبيق قالب "${grp.name}" (${formatNumber(grpSubs.length, 0)} وحدة فرعية).`, "info", 2400);
+  }
+
+  const uomGroupCombo = createSearchableSelect({
+    options: toGroupOptions(sourceItem?.uom_group || ""),
+    value: sourceItem?.uom_group || "",
+    placeholder: "بدون قالب (تحديد يدوي للوحدات)...",
+    searchPlaceholder: "ابحث عن قالب أو اضغط Alt+C...",
+    ariaLabel: "قالب الوحدات",
+    inlineCreate: {
+      label: "إنشاء قالب وحدات جديد",
+      shortcut: "Alt+C",
+      onCreate: ({ query, select }) => {
+        openUomGroupFormModal({
+          initialName: query,
+          existingGroups: localGroups,
+          units: localUnits,
+          onUnitCreated: (u) => registerUnit(u),
+          onCreated: async (created) => {
+            if (!localGroups.some((g) => g.id === created.id)) localGroups.push(created);
+            select.setOptions(toGroupOptions(created.id), { value: created.id });
+            onMasterDataChanged?.({ type: "uomGroup", record: created });
+            await applyUomGroupTemplate(created.id);
+          },
+          onUseExisting: async (existing) => {
+            select.setValue(existing.id, { emit: false });
+            await applyUomGroupTemplate(existing.id);
+          },
+        });
+      },
+    },
+    onChange: (val) => {
+      applyTemplateBtn.hidden = !val;
+      if (val && !isEdit) {
+        applyUomGroupTemplate(val);
+      }
+    },
+  });
+
+  const applyTemplateBtn = el("button", {
+    type: "button",
+    className: "btn btn-secondary btn-sm modal-skip-enter",
+    text: "نسخ وحدات القالب الآن",
+    hidden: !sourceItem?.uom_group,
+    onClick: () => applyUomGroupTemplate(uomGroupCombo.getValue()),
+  });
+
+  // ---- Sub-Units List ----
+  const subUnitsContainer = el("div", { className: "ic-subunits-list" });
+  const emptySubsHint = el("div", {
+    className: "ic-subunits-empty",
+    text: "اختياري: يمكنك الاكتفاء بالوحدة الأساسية فقط، أو إضافة وحدة فرعية واحدة أو أكثر (مثل: كرتونة = 24 قطعة).",
+  });
+
+  function renderSubUnits() {
+    while (subCombos.length > 0) {
+      subCombos.pop().combo.destroy();
+    }
+    clearChildren(subUnitsContainer);
+
+    if (subUnitDrafts.length === 0) {
+      subUnitsContainer.appendChild(emptySubsHint);
+      return;
+    }
+
+    subUnitDrafts.forEach((row, idx) => {
+      const previewEl = el("span", { className: "ic-factor-preview" });
+      const updatePreview = () => {
+        const subName = getUnitName(row.unit);
+        const baseName = getUnitName(baseUnitCombo.getValue());
+        const num = Number(String(row.conversion_factor || "").replace(/,/g, ""));
+        if (subName && baseName && Number.isFinite(num) && num > 0) {
+          previewEl.textContent = `1 ${subName} = ${formatNumber(num, 6)} ${baseName}`;
+          previewEl.hidden = false;
+        } else {
+          previewEl.hidden = true;
+        }
+      };
+
+      const combo = createSearchableSelect({
+        options: toUnitOptions(row.unit),
+        value: row.unit,
+        placeholder: "اختر وحدة فرعية...",
+        searchPlaceholder: "ابحث عن وحدة أو اضغط Alt+C...",
+        ariaLabel: `الوحدة الفرعية ${idx + 1}`,
+        inlineCreate: {
+          label: "إضافة وحدة جديدة",
+          shortcut: "Alt+C",
+          onCreate: ({ query, select }) => {
+            openUnitQuickModal({
+              initialName: query,
+              existingUnits: localUnits,
+              onCreated: (created) => {
+                registerUnit(created);
+                row.unit = created.id;
+                select.setValue(created.id, { emit: true });
+                select.focus({ preventScroll: true });
+              },
+              onUseExisting: (existing) => {
+                row.unit = existing.id;
+                select.setValue(existing.id, { emit: true });
+                select.focus({ preventScroll: true });
+              },
+            });
+          },
+        },
+        onChange: (val) => {
+          row.unit = val;
+          updatePreview();
+        },
+      });
+      subCombos.push({ combo, updatePreview });
+
+      const factorInput = el("input", {
+        className: "input ltr-num",
+        type: "number",
+        step: "any",
+        min: "0.000001",
+        placeholder: "مثال: 24 أو 0.001",
+        value: row.conversion_factor,
+        "aria-label": `معامل التحويل ${idx + 1}`,
+        onInput: () => {
+          row.conversion_factor = factorInput.value;
+          updatePreview();
+        },
+      });
+
+      const subPricesWrap = el("div", {
+        className: "ic-subunit-prices",
+        hidden: !row.showPrices,
+      }, [
+        el("div", { className: "form-row-4" }, PRICE_FIELD_META.map((pf) =>
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: pf.label }),
+            el("input", {
+              className: "input ltr-num",
+              type: "number",
+              step: "any",
+              min: "0",
+              placeholder: "اختياري",
+              value: row[pf.key],
+              onInput: (e) => {
+                row[pf.key] = e.target.value;
+              },
+            }),
+          ])
+        )),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "باركود هذه الوحدة (اختياري)" }),
+            el("input", {
+              className: "input ltr-num",
+              type: "text",
+              maxLength: 80,
+              placeholder: "مثال: باركود الكرتونة",
+              value: row.barcode,
+              onInput: (e) => {
+                row.barcode = e.target.value;
+              },
+            }),
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "ملاحظات التعبئة (اختياري)" }),
+            el("input", {
+              className: "input",
+              type: "text",
+              maxLength: 500,
+              placeholder: "اختياري",
+              value: row.notes,
+              onInput: (e) => {
+                row.notes = e.target.value;
+              },
+            }),
+          ]),
+        ]),
+      ]);
+
+      const togglePricesBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm modal-skip-enter",
+        text: row.showPrices ? "إخفاء الأسعار والباركود" : "الأسعار والباركود",
+        onClick: () => {
+          row.showPrices = !row.showPrices;
+          subPricesWrap.hidden = !row.showPrices;
+          togglePricesBtn.textContent = row.showPrices ? "إخفاء الأسعار والباركود" : "الأسعار والباركود";
+        },
+      });
+
+      const removeBtn = el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-icon modal-skip-enter",
+        "aria-label": `حذف الوحدة الفرعية ${idx + 1}`,
+        onClick: () => {
+          subUnitDrafts.splice(idx, 1);
+          renderSubUnits();
+        },
+      }, [createIcon("trash", { size: 15 })]);
+      setTooltip(removeBtn, row.id ? "حذف الوحدة (يُمنع إن كانت مستخدمة في حركات أو وصفات)" : "إزالة السطر");
+
+      updatePreview();
+
+      subUnitsContainer.appendChild(
+        el("div", { className: "ic-subunit-row" }, [
+          el("div", { className: "ic-subunit-main" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: `وحدة فرعية #${formatNumber(idx + 1, 0)}` }),
+              combo.element,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: "معامل التحويل" }),
+              factorInput,
+            ]),
+            el("div", { className: "ic-subunit-actions" }, [togglePricesBtn, removeBtn]),
+          ]),
+          el("div", { className: "ic-subunit-meta-bar" }, [
+            previewEl,
+            row.id
+              ? el("span", { className: "badge badge-neutral", text: "مربوطة مسبقاً" })
+              : null,
+          ]),
+          subPricesWrap,
+        ])
+      );
+    });
+  }
+
+  const addSubUnitBtn = el("button", {
+    type: "button",
+    className: "btn btn-secondary btn-sm modal-skip-enter",
+    onClick: () => {
+      subUnitDrafts.push({
+        id: "",
+        unit: "",
+        conversion_factor: "",
+        purchase_price: "",
+        retail_price: "",
+        wholesale_price: "",
+        special_price: "",
+        barcode: "",
+        notes: "",
+        showPrices: false,
+      });
+      renderSubUnits();
+      subCombos[subCombos.length - 1]?.combo?.focus?.({ preventScroll: true });
+    },
+  }, [createIcon("plus", { size: 14 }), el("span", { text: "إضافة وحدة فرعية" })]);
+
+  // ---- Dynamic Layout Switching (compact <-> full without losing inputs!) ----
+  const formContentHost = el("div", { className: "form-stack" });
+  const preferredPriceMeta =
+    PRICE_FIELD_META.find((p) => p.key === preferredPriceField) || PRICE_FIELD_META[0];
+
+  const expandToFullBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm ic-expand-btn modal-skip-enter",
+    onClick: () => {
+      currentMode = "full";
+      formContentHost.closest(".modal-dialog")?.classList.add("modal-dialog--wide");
+      renderFormLayout();
+    },
+  }, [
+    createIcon("layers", { size: 14 }),
+    el("span", { text: "توسيع البطاقة (قالب وحدات، وحدات فرعية، أسعار كاملة، باركود، عائلة)" }),
+  ]);
+
+  function renderFormLayout() {
+    clearChildren(formContentHost);
+    if (duplicateBanner) formContentHost.appendChild(duplicateBanner);
+    if (missingBaseNotice) formContentHost.appendChild(missingBaseNotice);
+    formContentHost.appendChild(errorBanner);
+
+    if (currentMode === "compact") {
+      formContentHost.append(
+        el("section", { className: "form-section" }, [
+          el("div", { className: "form-row-2" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "اسم الصنف",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              nameInput,
+              dupBanner.element,
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label" }, [
+                "الوحدة الأساسية",
+                el("span", { className: "form-required", text: "*" }),
+              ]),
+              baseUnitCombo.element,
+            ]),
+          ]),
+          el("div", { className: "form-row-2" }, [
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: `${preferredPriceMeta.label} الاسترشادي (اختياري)` }),
+              basePriceInputs[preferredPriceMeta.key],
+            ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: "فئة الصنف (اختياري)" }),
+              itemSetCombo.element,
+            ]),
+          ]),
+          initialBarcode
+            ? el("div", { className: "form-field" }, [
+                el("label", { className: "form-label", text: "الباركود" }),
+                itemBarcodeInput,
+              ])
+            : null,
+          el("div", { className: "ic-compact-footer-link" }, [expandToFullBtn]),
+        ])
+      );
+      return;
+    }
+
+    renderSubUnits();
+    formContentHost.append(
+      el("section", { className: "form-section" }, [
+        el("div", { className: "form-section-head" }, [
+          el("div", { className: "form-section-title" }, [
+            el("span", { className: "form-section-num", text: "1" }),
+            el("span", { text: "البيانات الأساسية للصنف" }),
+          ]),
+        ]),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label" }, [
+              "اسم الصنف",
+              el("span", { className: "form-required", text: "*" }),
+            ]),
+            nameInput,
+            dupBanner.element,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "فئة الصنف (اختياري)" }),
+            itemSetCombo.element,
+          ]),
+        ]),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "عائلة الصنف (اختياري)" }),
+            itemFamilyCombo.element,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الوزن الصافي (اختياري)" }),
+            netWeightInput,
+          ]),
+        ]),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "كود الصنف / SKU (اختياري)" }),
+            itemCodeInput,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الباركود الرئيسي (اختياري)" }),
+            itemBarcodeInput,
+          ]),
+        ]),
+      ]),
+
+      el("section", { className: "form-section" }, [
+        el("div", { className: "form-section-head" }, [
+          el("div", { className: "form-section-title" }, [
+            el("span", { className: "form-section-num", text: "2" }),
+            el("span", { text: "الوحدة الأساسية وقالب الوحدات" }),
+          ]),
+          applyTemplateBtn,
+        ]),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "تطبيق قالب وحدات جاهز (اختياري)" }),
+            uomGroupCombo.element,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label" }, [
+              "الوحدة الأساسية (معامل = 1)",
+              !isEdit ? el("span", { className: "form-required", text: "*" }) : null,
+            ]),
+            baseUnitCombo.element,
+          ]),
+        ]),
+        el("div", { className: "form-row-4" }, PRICE_FIELD_META.map((pf) =>
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: pf.label }),
+            basePriceInputs[pf.key],
+          ])
+        )),
+        el("div", { className: "form-row-2" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "باركود الوحدة الأساسية (اختياري)" }),
+            baseUnitBarcodeInput,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "ملاحظات الوحدة الأساسية (اختياري)" }),
+            baseUnitNotesInput,
+          ]),
+        ]),
+      ]),
+
+      el("section", { className: "form-section" }, [
+        el("div", { className: "form-section-head" }, [
+          el("div", { className: "form-section-title" }, [
+            el("span", { className: "form-section-num", text: "3" }),
+            el("span", { text: "الوحدات الفرعية ومعاملات التحويل (اختياري)" }),
+          ]),
+          addSubUnitBtn,
+        ]),
+        subUnitsContainer,
+      ]),
+
+      el("section", { className: "form-section" }, [
+        el("div", { className: "form-field" }, [
+          el("label", { className: "form-label", text: "ملاحظات عامة على الصنف (اختياري)" }),
+          notesInput,
+        ]),
+      ])
+    );
+  }
+
+  // ---- Validation & Atomic Submit ----
+  function validateCardLocally() {
+    const itemPayload = {
+      name: nameInput.value,
+      item_set: itemSetCombo.getValue(),
+      item_family: itemFamilyCombo.getValue(),
+      item_code: itemCodeInput.value,
+      barcode: itemBarcodeInput.value,
+      net_weight: netWeightInput.value,
+      notes: notesInput.value,
+    };
+    const itemErr = validateItemPayload(itemPayload, localItems, existingItem?.id || null);
+    if (itemErr) return itemErr;
+
+    const baseUnitId = baseUnitCombo.getValue();
+    if ((!isEdit || subUnitDrafts.length > 0) && !baseUnitId) {
+      return "يرجى اختيار الوحدة الأساسية للصنف (أو إنشاء وحدة جديدة بالضغط على Alt+C داخل القائمة).";
+    }
+
+    const seenUnits = new Set(baseUnitId ? [baseUnitId] : []);
+    const seenBarcodes = new Set();
+    const mainBc = normalizeBarcodeValue(itemBarcodeInput.value);
+    if (mainBc) seenBarcodes.add(mainBc);
+    const baseBc = normalizeBarcodeValue(baseUnitBarcodeInput.value);
+    if (baseBc) {
+      if (seenBarcodes.has(baseBc)) {
+        return `الباركود "${baseBc}" مكرر بين الصنف الرئيسي والوحدة الأساسية.`;
+      }
+      seenBarcodes.add(baseBc);
+    }
+
+    for (let i = 0; i < subUnitDrafts.length; i++) {
+      const sub = subUnitDrafts[i];
+      if (!sub.unit && !String(sub.conversion_factor || "").trim()) continue;
+      if (!sub.unit) return `يرجى اختيار الوحدة في السطر الفرعي رقم ${i + 1}.`;
+      if (seenUnits.has(sub.unit)) {
+        return sub.unit === baseUnitId
+          ? `الوحدة في السطر الفرعي رقم ${i + 1} هي نفس الوحدة الأساسية للصنف.`
+          : `الوحدة في السطر الفرعي رقم ${i + 1} مكررة أكثر من مرة.`;
+      }
+      seenUnits.add(sub.unit);
+
+      const factorCleaned = toWesternDigits(String(sub.conversion_factor || "")).replace(/,/g, "").trim();
+      const factorNum = Number(factorCleaned);
+      if (!factorCleaned || !Number.isFinite(factorNum) || factorNum <= 0) {
+        return `معامل التحويل في السطر الفرعي رقم ${i + 1} يجب أن يكون رقماً موجباً أكبر من الصفر.`;
+      }
+
+      const sbc = normalizeBarcodeValue(sub.barcode || "");
+      if (sbc) {
+        if (seenBarcodes.has(sbc)) {
+          return `الباركود "${sbc}" مكرر داخل بطاقة الصنف.`;
+        }
+        seenBarcodes.add(sbc);
+      }
+    }
+
+    return null;
+  }
+
+  const submitLabel = isEdit
+    ? "حفظ الصنف ووحداته"
+    : isDuplicate
+      ? "حفظ النسخة الجديدة"
+      : "إنشاء الصنف ووحداته";
+
+  const saveBtn = el("button", {
+    type: "button",
+    className: "btn btn-primary",
+  }, [createIcon("save", { size: 15 }), el("span", { text: submitLabel })]);
+  setTooltip(saveBtn, submitLabel, "Ctrl+Enter");
+
+  const saveAndAnotherBtn = !isEdit && !onUseExisting
+    ? el("button", {
+        type: "button",
+        className: "btn btn-secondary",
+        text: "حفظ وإضافة آخر",
+      })
+    : null;
+  if (saveAndAnotherBtn) {
+    setTooltip(saveAndAnotherBtn, "حفظ هذا الصنف والبدء فوراً في إضافة صنف آخر", "Ctrl+Shift+Enter");
+  }
+
+  const setBusy = (busy) => {
+    submitting = busy;
+    saveBtn.disabled = busy;
+    if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = busy;
+    const lbl = saveBtn.querySelector("span");
+    if (lbl) lbl.textContent = busy ? "جاري الحفظ..." : submitLabel;
+  };
+
+  const form = el("form", {
+    className: "form-stack",
+    onSubmit: async (e) => {
+      e.preventDefault();
+      if (submitting) return;
+      const errMsg = validateCardLocally();
+      if (errMsg) {
+        errorBanner.textContent = errMsg;
+        errorBanner.hidden = false;
+        return;
+      }
+      errorBanner.hidden = true;
+      setBusy(true);
+
+      const baseUnitId = baseUnitCombo.getValue();
+      const payload = {
+        existingItemId: isEdit ? existingItem.id : null,
+        item: {
+          name: nameInput.value,
+          item_set: itemSetCombo.getValue(),
+          item_family: itemFamilyCombo.getValue(),
+          uom_group: uomGroupCombo.getValue(),
+          item_code: itemCodeInput.value,
+          barcode: itemBarcodeInput.value,
+          net_weight: netWeightInput.value,
+          notes: notesInput.value,
+          ...(isEdit
+            ? {}
+            : { is_active: inheritDuplicateActive ? duplicateFrom.is_active !== false : true }),
+        },
+        baseUnit: baseUnitId || (isEdit && sourceBaseRel)
+          ? {
+              unit: baseUnitId,
+              purchase_price: basePriceInputs.purchase_price.value,
+              retail_price: basePriceInputs.retail_price.value,
+              wholesale_price: basePriceInputs.wholesale_price.value,
+              special_price: basePriceInputs.special_price.value,
+              barcode: baseUnitBarcodeInput.value,
+              notes: baseUnitNotesInput.value,
+            }
+          : null,
+        subUnits: subUnitDrafts.filter((r) => r.unit || String(r.conversion_factor || "").trim()),
+      };
+
+      try {
+        const result = await itemsService.saveWithUnits(payload);
+        showToast(
+          isEdit
+            ? `تم تحديث الصنف "${result.item.name}" ووحداته بنجاح.`
+            : `تم إنشاء الصنف "${result.item.name}" مع وحداته بنجاح.`,
+          "success"
+        );
+
+        if (!isEdit && keepOpenAfterSave) {
+          keepOpenAfterSave = false;
+          inheritDuplicateActive = false;
+          setBusy(false);
+          localItems.push(result.item);
+          if (typeof onSaved === "function") await onSaved(result, { keepOpen: true });
+          nameInput.value = "";
+          dupBanner.checkNow();
+          itemCodeInput.value = "";
+          itemBarcodeInput.value = "";
+          baseUnitBarcodeInput.value = "";
+          netWeightInput.value = "";
+          PRICE_FIELD_META.forEach((pf) => {
+            basePriceInputs[pf.key].value = "";
+          });
+          subUnitDrafts.forEach((s) => {
+            s.id = "";
+            s.barcode = "";
+          });
+          renderFormLayout();
+          nameInput.focus({ preventScroll: true });
+          return;
+        }
+
+        close();
+        if (typeof onSaved === "function") await onSaved(result, { keepOpen: false });
+      } catch (err) {
+        keepOpenAfterSave = false;
+        errorBanner.textContent = err.message || "تعذر حفظ الصنف ووحداته.";
+        errorBanner.hidden = false;
+        setBusy(false);
+      }
+    },
+  }, [formContentHost]);
+
+  saveBtn.addEventListener("click", () => {
+    keepOpenAfterSave = false;
+    form.requestSubmit();
+  });
+  if (saveAndAnotherBtn) {
+    saveAndAnotherBtn.addEventListener("click", () => {
+      keepOpenAfterSave = true;
+      form.requestSubmit();
+    });
+  }
+  form.addEventListener("keydown", (e) => {
+    if (!isEdit && saveAndAnotherBtn && matchesShortcutEvent(e, "Ctrl+Shift+Enter")) {
+      e.preventDefault();
+      keepOpenAfterSave = true;
+      form.requestSubmit();
+    }
+  });
+
+  renderFormLayout();
+
+  const close = openModal({
+    title: isEdit
+      ? `بطاقة الصنف: ${existingItem.name}`
+      : isDuplicate
+        ? `نسخ صنف ووحداته: ${duplicateFrom.name}`
+        : currentMode === "compact"
+          ? "إنشاء صنف جديد مع وحدته الأساسية"
+          : "إضافة صنف جديد (بطاقة موحّدة)",
+    wide: currentMode === "full",
+    variant: "form",
+    stackKey: "quick-create:item",
+    eyebrow: "الأصناف ووحدات القياس",
+    restoreFocus,
+    body: [form],
+    footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+    onClose: () => {
+      dupBanner.destroy();
+      itemSetCombo.destroy();
+      itemFamilyCombo.destroy();
+      uomGroupCombo.destroy();
+      baseUnitCombo.destroy();
+      while (subCombos.length > 0) {
+        subCombos.pop().combo.destroy();
+      }
+    },
+  });
+
+  if (initialName) dupBanner.checkNow();
+  if (focusTarget === "base_unit") {
+    baseUnitCombo.focus({ preventScroll: true });
+  } else if (focusTarget === "barcode") {
+    itemBarcodeInput.focus({ preventScroll: true });
+  } else {
+    nameInput.focus({ preventScroll: true });
+  }
+
+  return close;
+}

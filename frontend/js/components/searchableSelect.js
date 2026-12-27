@@ -1,6 +1,8 @@
 import { clearChildren, el } from "../utils/dom.js";
 import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { getTopOverlayZIndex } from "./modal.js";
 
 function normalizeSearchKey(val) {
   return normalizeSearchText(val);
@@ -9,12 +11,13 @@ function normalizeSearchKey(val) {
 function normalizeOptions(options = []) {
   return (options || []).map((opt) => {
     if (typeof opt === "string") {
-      return { value: opt, label: opt, subLabel: "" };
+      return { value: opt, label: opt, subLabel: "", searchText: "", disabled: false };
     }
     return {
       value: String(opt?.value ?? ""),
       label: String(opt?.label ?? opt?.value ?? ""),
       subLabel: String(opt?.subLabel ?? ""),
+      searchText: String(opt?.searchText ?? ""),
       disabled: Boolean(opt?.disabled),
     };
   });
@@ -22,7 +25,8 @@ function normalizeOptions(options = []) {
 
 /**
  * قائمة اختيار قابلة للبحث الفوري والتنقل بلوحة المفاتيح (Searchable Combobox).
- * تفتح القائمة في طبقة ثابتة أعلى المودال لتفادي القص مع التمرير.
+ * تفتح القائمة في طبقة ثابتة أعلى أعلى مودال متداخل لتفادي القص أو الاختباء.
+ * تدعم الإنشاء الفوري المضمّن (`inlineCreate` / `Alt+C`) والبحث برموز إضافية (`searchText`).
  */
 export function createSearchableSelect({
   options = [],
@@ -34,6 +38,7 @@ export function createSearchableSelect({
   className = "",
   ariaLabel = "",
   minPopoverWidth = 230,
+  inlineCreate = null,
   onChange = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
@@ -43,6 +48,7 @@ export function createSearchableSelect({
   let isOpen = false;
   let activeIndex = -1;
   let filteredOptions = [...normalizedOptions];
+  let inlineCreateConfig = inlineCreate;
 
   const valueLabelEl = el("span", {
     className: "searchable-select__label",
@@ -103,6 +109,40 @@ export function createSearchableSelect({
     role: "listbox",
   });
 
+  const createBtnLabelEl = el("span", { className: "searchable-select__create-label" });
+  const createBtnKbdEl = el("kbd", { className: "searchable-select__create-kbd", dir: "ltr", text: "Alt+C" });
+  const createActionBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "searchable-select__create-btn",
+      hidden: true,
+      onMouseEnter: () => {
+        if (!hasCreateAction()) return;
+        activeIndex = filteredOptions.length;
+        updateHighlight();
+      },
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        invokeInlineCreate(searchInput.value);
+      },
+    },
+    [
+      el("span", { className: "searchable-select__create-main" }, [
+        createIcon("plus", { size: 14 }),
+        createBtnLabelEl,
+      ]),
+      createBtnKbdEl,
+    ]
+  );
+
+  const createFooterEl = el(
+    "div",
+    { className: "searchable-select__create-footer", hidden: true },
+    [createActionBtn]
+  );
+
   const popover = el(
     "div",
     {
@@ -115,8 +155,68 @@ export function createSearchableSelect({
         searchInput,
       ]),
       listEl,
+      createFooterEl,
     ]
   );
+
+  function hasCreateAction() {
+    return Boolean(inlineCreateConfig && typeof inlineCreateConfig.onCreate === "function");
+  }
+
+  function formatCreateLabel(queryText) {
+    const clean = String(queryText || "").trim();
+    if (typeof inlineCreateConfig?.getLabel === "function") {
+      return inlineCreateConfig.getLabel(clean);
+    }
+    const baseLabel = inlineCreateConfig?.label || "إضافة سجل جديد";
+    return clean ? `إنشاء "${clean}" (${baseLabel})` : baseLabel;
+  }
+
+  function syncCreateFooter(queryText) {
+    if (!hasCreateAction()) {
+      createFooterEl.hidden = true;
+      createActionBtn.hidden = true;
+      return;
+    }
+    createBtnLabelEl.textContent = formatCreateLabel(queryText);
+    createBtnKbdEl.textContent = inlineCreateConfig.shortcut || "Alt+C";
+    createFooterEl.hidden = false;
+    createActionBtn.hidden = false;
+  }
+
+  function invokeInlineCreate(rawQuery = "") {
+    if (!hasCreateAction()) return;
+    const query = String(rawQuery || "").trim();
+    const savedTrigger = trigger;
+    close({ restoreFocus: false });
+    inlineCreateConfig.onCreate({
+      query,
+      trigger: savedTrigger,
+      select: {
+        setValue: (v, opts) => selectValue(v, opts),
+        setOptions: (nextOpts, opts) => {
+          normalizedOptions = normalizeOptions(nextOpts);
+          if (opts?.placeholder !== undefined) currentPlaceholder = opts.placeholder;
+          if (opts?.value !== undefined) currentValue = String(opts.value ?? "");
+          syncTriggerUi();
+          if (isOpen) renderOptionsList();
+        },
+        focus: (opts) => trigger.focus(opts),
+      },
+    });
+  }
+
+  function invokeInlineEdit() {
+    if (!inlineCreateConfig || typeof inlineCreateConfig.onEditSelected !== "function") return;
+    if (!currentValue) return;
+    const selected = findOption(currentValue);
+    close({ restoreFocus: false });
+    inlineCreateConfig.onEditSelected({
+      value: currentValue,
+      option: selected,
+      trigger,
+    });
+  }
 
   function findOption(val) {
     return normalizedOptions.find((opt) => opt.value === String(val ?? "")) || null;
@@ -145,7 +245,8 @@ export function createSearchableSelect({
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const openAbove = spaceBelow < 210 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(150, Math.min(280, openAbove ? spaceAbove - 52 : spaceBelow - 52));
+    const chromeExtra = hasCreateAction() ? 98 : 52;
+    const maxHeight = Math.max(150, Math.min(280, openAbove ? spaceAbove - chromeExtra : spaceBelow - chromeExtra));
 
     listEl.style.maxHeight = `${maxHeight}px`;
     popover.style.width = `${Math.min(width, vw - 24)}px`;
@@ -169,25 +270,32 @@ export function createSearchableSelect({
 
   function renderOptionsList() {
     clearChildren(listEl);
-    const query = normalizeSearchKey(searchInput.value);
+    const rawQuery = searchInput.value;
+    const query = normalizeSearchKey(rawQuery);
     filteredOptions = normalizedOptions.filter((opt) => {
       if (!query) return true;
-      const hay = normalizeSearchKey(`${opt.label} ${opt.subLabel}`);
+      const hay = normalizeSearchKey(`${opt.label} ${opt.subLabel} ${opt.searchText}`);
       return hay.includes(query);
     });
 
+    syncCreateFooter(rawQuery);
+
     if (filteredOptions.length === 0) {
-      activeIndex = -1;
+      activeIndex = hasCreateAction() ? 0 : -1;
       listEl.appendChild(
         el("div", {
           className: "searchable-select__empty",
-          text: "لا توجد نتائج مطابقة للبحث",
+          text: hasCreateAction()
+            ? "لا توجد نتائج مطابقة — اضغط Enter أو Alt+C للإنشاء فوراً"
+            : "لا توجد نتائج مطابقة للبحث",
         })
       );
+      updateHighlight();
       return;
     }
 
-    if (activeIndex < 0 || activeIndex >= filteredOptions.length) {
+    const totalSelectable = filteredOptions.length + (hasCreateAction() ? 1 : 0);
+    if (activeIndex < 0 || activeIndex >= totalSelectable) {
       const selectedIdx = filteredOptions.findIndex((o) => o.value === currentValue);
       activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
     }
@@ -225,6 +333,7 @@ export function createSearchableSelect({
       listEl.appendChild(itemEl);
     });
 
+    updateHighlight();
     scrollActiveIntoView();
   }
 
@@ -233,6 +342,13 @@ export function createSearchableSelect({
     items.forEach((item, idx) => {
       item.classList.toggle("is-highlighted", idx === activeIndex);
     });
+    createActionBtn.classList.toggle(
+      "is-highlighted",
+      hasCreateAction() && activeIndex === filteredOptions.length
+    );
+    if (hasCreateAction() && activeIndex === filteredOptions.length && typeof createActionBtn.scrollIntoView === "function") {
+      createActionBtn.scrollIntoView({ block: "nearest" });
+    }
   }
 
   function scrollActiveIntoView() {
@@ -291,6 +407,7 @@ export function createSearchableSelect({
     isOpen = true;
     searchInput.value = initialQuery;
     activeIndex = -1;
+    popover.style.zIndex = String(getTopOverlayZIndex() + 10);
     document.body.appendChild(popover);
     syncTriggerUi();
     renderOptionsList();
@@ -351,6 +468,18 @@ export function createSearchableSelect({
 
   trigger.addEventListener("keydown", (e) => {
     if (isDisabled) return;
+    if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineCreate("");
+      return;
+    }
+    if (inlineCreateConfig?.allowEditSelected && matchesShortcutEvent(e, "Alt+E") && currentValue) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineEdit();
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
       e.preventDefault();
       open("");
@@ -377,23 +506,40 @@ export function createSearchableSelect({
   });
 
   searchInput.addEventListener("keydown", (e) => {
+    if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineCreate(searchInput.value);
+      return;
+    }
+    if (inlineCreateConfig?.allowEditSelected && matchesShortcutEvent(e, "Alt+E") && currentValue) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineEdit();
+      return;
+    }
+    const totalCount = filteredOptions.length + (hasCreateAction() ? 1 : 0);
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (filteredOptions.length > 0) {
-        activeIndex = (activeIndex + 1) % filteredOptions.length;
+      if (totalCount > 0) {
+        activeIndex = (activeIndex + 1) % totalCount;
         updateHighlight();
         scrollActiveIntoView();
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (filteredOptions.length > 0) {
-        activeIndex = (activeIndex - 1 + filteredOptions.length) % filteredOptions.length;
+      if (totalCount > 0) {
+        activeIndex = (activeIndex - 1 + totalCount) % totalCount;
         updateHighlight();
         scrollActiveIntoView();
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
+      if (hasCreateAction() && activeIndex === filteredOptions.length) {
+        invokeInlineCreate(searchInput.value);
+        return;
+      }
       const chosen = filteredOptions[activeIndex];
       if (chosen && !chosen.disabled) {
         selectValue(chosen.value, { emit: true });
@@ -444,6 +590,16 @@ export function createSearchableSelect({
       } else {
         syncTriggerUi();
       }
+    },
+    setInlineCreate(nextConfig) {
+      inlineCreateConfig = nextConfig;
+      if (isOpen) syncCreateFooter(searchInput.value);
+    },
+    openDropdown(initialQuery = "") {
+      open(initialQuery);
+    },
+    closeDropdown(opts) {
+      close(opts);
     },
     focus(opts) {
       trigger.focus(opts);

@@ -237,12 +237,12 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   // operationTypes preserves duplicateFrom.is_active when duplicating an inactive operation.
   assert.match(opSrc, /isDuplicate\s*\?\s*duplicateFrom\.is_active\s*!==\s*false\s*:\s*true/);
 
-  // All basic entity pages also preserve duplicateFrom.is_active on duplicate.
+  // All basic entity pages also preserve duplicateFrom.is_active on duplicate
+  // (itemsPage delegates its form modal to the Unified Item Card).
   for (const relPath of [
     "frontend/js/pages/accountsPage.js",
     "frontend/js/pages/accountsSetsPage.js",
     "frontend/js/pages/itemFamiliesPage.js",
-    "frontend/js/pages/itemsPage.js",
     "frontend/js/pages/itemsSetsPage.js",
     "frontend/js/pages/productionLinesPage.js",
     "frontend/js/pages/unitsPage.js",
@@ -254,6 +254,19 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
       `${relPath} must preserve duplicateFrom.is_active on duplicate`
     );
   }
+  const itemsPageSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/itemsPage.js"), "utf8");
+  const itemCardSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/itemCardModal.js"), "utf8");
+  assert.match(itemsPageSrc, /openItemCardModal\(/, "itemsPage must delegate add/edit/duplicate to itemCardModal");
+  assert.match(
+    itemCardSrc,
+    /inheritDuplicateActive\s*\?\s*duplicateFrom\.is_active\s*!==\s*false\s*:\s*true/,
+    "itemCardModal must preserve duplicateFrom.is_active on first duplicate save"
+  );
+  assert.match(
+    itemCardSrc,
+    /keepOpenAfterSave = false;\s*\n\s*inheritDuplicateActive = false;/,
+    "itemCardModal must reset inheritDuplicateActive after save-and-add-another"
+  );
 
   // searchableSelect restores focus without scrolling when closing a scrolled-out trigger.
   assert.match(ssSrc, /restoreFocusWithoutScroll/);

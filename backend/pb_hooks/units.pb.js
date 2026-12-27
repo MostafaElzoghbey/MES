@@ -92,5 +92,38 @@ onRecordDelete((e) => {
     (recipeName) => `لا يمكن حذف وحدة القياس لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
   );
 
+  try {
+    const uomCol = $app.findCollectionByNameOrId("uomGroups");
+    if (uomCol) {
+      const allGroups = $app.findAllRecords(uomCol);
+      for (const grp of allGroups) {
+        if (String(grp.getString("base_unit") || "").trim() === record.id) {
+          throw new BadRequestError(
+            `لا يمكن حذف وحدة القياس لأنها الوحدة الأساسية في قالب الوحدات "${grp.getString("name")}".`
+          );
+        }
+        const rawSub = String(grp.getString("sub_units") || "").trim();
+        if (rawSub) {
+          let subList = [];
+          try {
+            subList = JSON.parse(rawSub);
+          } catch (_) {
+            subList = [];
+          }
+          if (
+            Array.isArray(subList)
+            && subList.some((entry) => entry && String(entry.unit || "").trim() === record.id)
+          ) {
+            throw new BadRequestError(
+              `لا يمكن حذف وحدة القياس لأنها مستخدمة في قالب الوحدات "${grp.getString("name")}".`
+            );
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+  }
+
   return e.next();
 }, "units");

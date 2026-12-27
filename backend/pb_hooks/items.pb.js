@@ -10,6 +10,8 @@ onRecordValidate((e) => {
 
   const normalizeText = (val) => String(val || "").trim().replace(/\s+/g, " ");
 
+  const { normalizeCode, normalizeBarcode, assertUniqueItemCode, assertUniqueBarcode } = require(`${__hooks}/barcodeGuard.js`);
+
   const name = normalizeText(record.getString("name"));
   const itemSet = normalizeText(record.getString("item_set"));
   const notes = normalizeText(record.getString("notes"));
@@ -25,6 +27,31 @@ onRecordValidate((e) => {
     if (!Number.isFinite(netWeight) || netWeight < 0) {
       throw new BadRequestError("الوزن الصافي يجب أن يكون رقماً موجباً أو صفراً.");
     }
+  }
+
+  const col = record.collection();
+  if (col && col.fields.getByName("uom_group")) {
+    const uomGroupId = normalizeText(record.getString("uom_group"));
+    if (uomGroupId) {
+      try {
+        $app.findRecordById("uomGroups", uomGroupId);
+      } catch (_) {
+        throw new BadRequestError("قالب الوحدات المحدد غير موجود.");
+      }
+    }
+    record.set("uom_group", uomGroupId);
+  }
+
+  if (col && col.fields.getByName("item_code")) {
+    const cleanCode = assertUniqueItemCode($app, record.getString("item_code"), record.id || "");
+    record.set("item_code", cleanCode);
+  }
+
+  if (col && col.fields.getByName("barcode")) {
+    const cleanBarcode = assertUniqueBarcode($app, record.getString("barcode"), {
+      excludeItemId: record.id || "",
+    });
+    record.set("barcode", cleanBarcode);
   }
 
   record.set("name", name);

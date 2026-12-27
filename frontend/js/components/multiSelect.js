@@ -1,6 +1,8 @@
 import { clearChildren, el } from "../utils/dom.js";
 import { normalizeSearchText } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
+import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { getTopOverlayZIndex } from "./modal.js";
 
 function normalizeOptions(options = []) {
   return (options || []).map((opt) => {
@@ -32,6 +34,7 @@ export function createMultiSelect({
   disabled = false,
   className = "",
   ariaLabel = "",
+  inlineCreate = null,
   onChange = null,
   onOpen = null,
 } = {}) {
@@ -42,6 +45,7 @@ export function createMultiSelect({
   let currentPlaceholder = placeholder;
   let isDisabled = Boolean(disabled);
   let isOpen = false;
+  let inlineCreateConfig = inlineCreate;
 
   const valueLabelEl = el("span", { className: "multi-select__label" });
   const arrowEl = el("span", { className: "multi-select__arrow", "aria-hidden": "true" }, [
@@ -93,6 +97,61 @@ export function createMultiSelect({
     searchWrap.hidden = !shouldShowSearch();
   }
 
+  const createLabelEl = el("span", { className: "searchable-select__create-label" });
+  const createBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "searchable-select__create-btn",
+      hidden: true,
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        invokeInlineCreate(searchInput.value);
+      },
+    },
+    [
+      el("span", { className: "searchable-select__create-main" }, [
+        createIcon("plus", { size: 14 }),
+        createLabelEl,
+      ]),
+      el("kbd", { className: "searchable-select__create-kbd", dir: "ltr", text: inlineCreateConfig?.shortcut || "Alt+C" }),
+    ]
+  );
+  const createFooterEl = el("div", { className: "searchable-select__create-footer", hidden: true }, [createBtn]);
+
+  function hasCreateAction() {
+    return Boolean(inlineCreateConfig && typeof inlineCreateConfig.onCreate === "function");
+  }
+
+  function syncCreateFooter(query = "") {
+    if (!hasCreateAction()) {
+      createFooterEl.hidden = true;
+      createBtn.hidden = true;
+      return;
+    }
+    const clean = String(query || "").trim();
+    const base = inlineCreateConfig.label || "إضافة سجل جديد";
+    createLabelEl.textContent = clean ? `إنشاء "${clean}" (${base})` : base;
+    createFooterEl.hidden = false;
+    createBtn.hidden = false;
+  }
+
+  function invokeInlineCreate(rawQuery = "") {
+    if (!hasCreateAction()) return;
+    const query = String(rawQuery || "").trim();
+    close({ restoreFocus: false });
+    inlineCreateConfig.onCreate({
+      query,
+      trigger,
+      addValue: (val) => {
+        if (val) selected.add(String(val));
+        syncTriggerUi();
+        emitChange();
+      },
+    });
+  }
+
   const popover = el(
     "div",
     { className: "multi-select__popover", dir: "rtl" },
@@ -100,6 +159,7 @@ export function createMultiSelect({
       searchWrap,
       el("div", { className: "multi-select__actions" }, [selectAllBtn, clearBtn]),
       listEl,
+      createFooterEl,
     ]
   );
 
@@ -183,6 +243,7 @@ export function createMultiSelect({
   function renderList() {
     clearChildren(listEl);
     const query = normalizeSearchText(searchInput.value);
+    syncCreateFooter(searchInput.value);
     const filtered = normalizedOptions.filter((opt) => {
       if (!query) return true;
       return normalizeSearchText(`${opt.label} ${opt.value}`).includes(query);
@@ -240,6 +301,7 @@ export function createMultiSelect({
     isOpen = true;
     searchInput.value = "";
     syncSearchVisibility();
+    popover.style.zIndex = String(getTopOverlayZIndex() + 10);
     document.body.appendChild(popover);
     syncTriggerUi();
     renderList();
@@ -288,6 +350,12 @@ export function createMultiSelect({
 
   trigger.addEventListener("keydown", (e) => {
     if (isDisabled) return;
+    if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineCreate("");
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
@@ -298,6 +366,12 @@ export function createMultiSelect({
   searchInput.addEventListener("input", renderList);
 
   searchInput.addEventListener("keydown", (e) => {
+    if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineCreate(searchInput.value);
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -372,6 +446,10 @@ export function createMultiSelect({
     setPlaceholder(nextPlaceholder) {
       currentPlaceholder = nextPlaceholder || "اختر...";
       syncTriggerUi();
+    },
+    setInlineCreate(nextConfig) {
+      inlineCreateConfig = nextConfig;
+      if (isOpen) syncCreateFooter(searchInput.value);
     },
     destroy() {
       close({ restoreFocus: false });
