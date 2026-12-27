@@ -2345,6 +2345,15 @@ html:not([data-modal-style="split-receipt"]) .modal-dialog--stylable.modal-dialo
   }
 }
 
+@media (max-width: 720px) {
+  html[data-modal-style] .modal-dialog--stylable .pd-remove-line-btn {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html[data-modal-style] .modal-dialog--stylable {
     animation: none !important;

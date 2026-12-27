@@ -5383,6 +5383,18 @@ select.qe-cell-input.qe-cell-input--readonly {
   border-inline-start: 3px solid var(--prod-tone-packaging);
 }
 
+.pd-editor-section--input .pd-editor-section__title {
+  color: var(--prod-tone-input-text);
+}
+
+.pd-editor-section--output .pd-editor-section__title {
+  color: var(--prod-tone-output-text);
+}
+
+.pd-editor-section--packaging .pd-editor-section__title {
+  color: var(--prod-tone-packaging-text);
+}
+
 .pd-editor-section__head {
   display: flex;
   align-items: center;
@@ -5844,6 +5856,18 @@ select.qe-cell-input.qe-cell-input--readonly {
 
 .prod-workbench-card--packaging {
   border-inline-start: 3.5px solid var(--prod-tone-packaging);
+}
+
+.prod-workbench-card--input .prod-section-title {
+  color: var(--prod-tone-input-text);
+}
+
+.prod-workbench-card--output .prod-section-title {
+  color: var(--prod-tone-output-text);
+}
+
+.prod-workbench-card--packaging .prod-section-title {
+  color: var(--prod-tone-packaging-text);
 }
 
 .prod-header-grid {

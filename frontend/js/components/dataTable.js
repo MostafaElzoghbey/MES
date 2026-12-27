@@ -129,6 +129,12 @@ function writeStoredHiddenColumns(tableId, hiddenKeys) {
   }
 }
 
+export function isDetailNoteField(field) {
+  return /(?:^|\s)(?:الملاحظات|ملاحظات|سبب الإلغاء|الوصف)(?:\s|$|:)/.test(
+    String(field?.label || "").trim()
+  );
+}
+
 /**
  * الحالة الحية لتنقل تفاصيل الصف: تُحسب من الصفوف الحالية في كل مرة
  * (لا من لقطة فتح النافذة) حتى تبقى الأزرار والعداد صحيحة بعد أي تحديث.
@@ -1376,14 +1382,12 @@ export function createDataTable(config) {
 
       const isAuditField = (f) =>
         /تاريخ الإضافة|تاريخ التسجيل|آخر تحديث|تاريخ الإنشاء|تاريخ التعديل|تاريخ التحديث/.test(String(f?.label || ""));
-      const isNoteField = (f) => /(?:^|\s)(?:الملاحظات|ملاحظات|سبب الإلغاء|الوصف)(?:\s|$|:)/.test(String(f?.label || "").trim());
-
       const regularFields = [];
       const noteFields = [];
       const auditFields = [];
       for (const f of (fieldsToRender || []).filter(Boolean)) {
         if (isAuditField(f)) auditFields.push(f);
-        else if (isNoteField(f)) noteFields.push(f);
+        else if (isDetailNoteField(f)) noteFields.push(f);
         else regularFields.push(f);
       }
 

@@ -522,7 +522,11 @@ export function createOperationTypesPage(container) {
             default_price_list: priceListSelect.value,
             is_quick_preset: presetCheckbox.checked,
             preset_label: presetLabelInput.value,
-            is_active: isEdit ? existingRecord.is_active !== false : true,
+            is_active: isEdit
+              ? existingRecord.is_active !== false
+              : isDuplicate
+                ? duplicateFrom.is_active !== false
+                : true,
             notes: notesInput.value,
           };
 

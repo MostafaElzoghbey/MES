@@ -249,6 +249,18 @@ export function createSearchableSelect({
     close({ restoreFocus: false });
   }
 
+  function restoreFocusWithoutScroll(scrollHost) {
+    if (document.body.contains(trigger) && !trigger.disabled) {
+      trigger.focus({ preventScroll: true });
+      return;
+    }
+    const dialog = scrollHost?.closest?.(".modal-dialog, .qe-lines-popover") || document.body;
+    const fallback = dialog?.querySelector?.(
+      '.modal-close-btn:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    );
+    fallback?.focus?.({ preventScroll: true });
+  }
+
   function handleViewportChange(e) {
     if (!isOpen) return;
     if (e?.type === "scroll" && popover.contains(e.target)) return;
@@ -262,7 +274,11 @@ export function createSearchableSelect({
         const tRect = trigger.getBoundingClientRect();
         const hRect = scrollHost.getBoundingClientRect();
         if (tRect.bottom <= hRect.top + 4 || tRect.top >= hRect.bottom - 4) {
+          const hadFocus = popover.contains(document.activeElement) || root.contains(document.activeElement);
           close({ restoreFocus: false });
+          if (hadFocus) {
+            restoreFocusWithoutScroll(scrollHost);
+          }
           return;
         }
       }

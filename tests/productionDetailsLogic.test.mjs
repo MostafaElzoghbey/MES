@@ -6,13 +6,16 @@ import { fileURLToPath } from "node:url";
 import {
   OUTPUT_PRODUCT_TYPES,
   buildProductionDetailBody,
+  countPopulatedRecipeLines,
   formatRecipeLinesForExcel,
   getAllowedAccountsForRecipeRole,
   getDefaultAccountsForRecipeRole,
   getOutputTargetKey,
+  isPopulatedRecipeLine,
   parsePositiveRecipeQuantity,
   parseRecipeLines,
   parseRecipeLinesFromExcel,
+  prepareProductionDetailSaveBody,
   resolveProductionOperationRoles,
   validateProductionDetailPayload,
 } from "../frontend/js/services/productionDetailsService.js";
@@ -398,22 +401,67 @@ test("parseRecipeLinesFromExcel does not silently pick between duplicate names",
   assert.notEqual(parsed[0].item, "itm_b");
 });
 
-test("productionDetails form removes is_active toggle, defaults active on create, and keeps accounts inline", () => {
+test("prepareProductionDetailSaveBody defaults active on create, preserves duplicate status, and strips is_active on edit", () => {
+  const validLines = {
+    name: "وصفة اختبار التفعيل",
+    tone: "production",
+    input_items: [
+      { item: "itm_milk", unit: "unit_kg", default_quantity: 5, from_account: "acc_main", to_account: "acc_line_wh" },
+    ],
+    output_items: [
+      { item: "itm_cheese", unit: "unit_kg", output_type: "منتج أساسي", default_quantity: 2, from_account: "acc_op", to_account: "acc_fg" },
+    ],
+    packaging_items: [],
+  };
+
+  // Ordinary create (form or quick-entry) omits is_active -> defaults to true.
+  const createBody = prepareProductionDetailSaveBody(validLines, CTX, { isEdit: false });
+  assert.equal(createBody.is_active, true);
+
+  // Explicit undefined/null on create -> still defaults to true.
+  assert.equal(prepareProductionDetailSaveBody({ ...validLines, is_active: undefined }, CTX).is_active, true);
+  assert.equal(prepareProductionDetailSaveBody({ ...validLines, is_active: null }, CTX).is_active, true);
+
+  // Duplicating an inactive recipe preserves is_active: false.
+  const dupInactiveBody = prepareProductionDetailSaveBody(
+    { ...validLines, name: "وصفة منسوخة معطلة", is_active: false },
+    CTX,
+    { isEdit: false }
+  );
+  assert.equal(dupInactiveBody.is_active, false);
+
+  // Edit path strips is_active so toggling stays strictly in the activate/deactivate button.
+  const editBody = prepareProductionDetailSaveBody(
+    { ...validLines, name: "وصفة معدلة", is_active: false },
+    CTX,
+    { isEdit: true }
+  );
+  assert.equal("is_active" in editBody, false);
+
+  // Placeholder / blank rows are excluded from live summary counts.
+  assert.equal(isPopulatedRecipeLine({ item: "", unit: "", default_quantity: "" }), false);
+  assert.equal(isPopulatedRecipeLine({ item: "itm_milk", unit: "", default_quantity: 5 }), false);
+  assert.equal(isPopulatedRecipeLine({ item: "itm_milk", unit: "unit_kg", default_quantity: 0 }), false);
+  assert.equal(isPopulatedRecipeLine({ item: "itm_milk", unit: "unit_kg", default_quantity: 5 }), true);
+  assert.equal(
+    countPopulatedRecipeLines([
+      { item: "", unit: "", default_quantity: "" },
+      { item: "itm_milk", unit: "unit_kg", default_quantity: "2.5" },
+      { item: "itm_whey", unit: "unit_kg", default_quantity: "" },
+    ]),
+    1
+  );
+
+  // Both the Add/Edit modal submit and quickEntry.onCreateRow route through the shared helper.
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const root = path.resolve(__dirname, "..");
   const pageSrc = fs.readFileSync(path.join(root, "frontend/js/pages/productionDetailsPage.js"), "utf8");
   const cssSrc = fs.readFileSync(path.join(root, "frontend/css/components.css"), "utf8");
-
   assert.doesNotMatch(pageSrc, /createSwitchControl/);
-  assert.doesNotMatch(pageSrc, /const activeSwitch\s*=/);
-  assert.match(pageSrc, /delete body\.is_active;/);
-  assert.match(pageSrc, /body\.is_active = true;/);
+  assert.equal((pageSrc.match(/prepareProductionDetailSaveBody\(/g) || []).length >= 2, true);
   const quickEntryMatch = pageSrc.match(/quickEntry:\s*\{[\s\S]*?renderInlineBar:/);
   assert.ok(quickEntryMatch, "quickEntry section must exist");
   assert.doesNotMatch(quickEntryMatch[0], /key:\s*"is_active"/);
-
-  assert.match(pageSrc, /pd-line-row__accounts/);
-  assert.match(pageSrc, /detailSections:\s*\(r\)\s*=>/);
   assert.match(cssSrc, /\.pd-line-row__accounts\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\)/);
   assert.match(cssSrc, /\.pd-detail-table\s+th,\s*\.pd-detail-table\s+td\s*\{[\s\S]*?white-space:\s*nowrap/);
 });

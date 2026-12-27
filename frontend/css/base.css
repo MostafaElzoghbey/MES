@@ -85,8 +85,7 @@ input.ltr-num::placeholder {
 
 /* Keep the Arabic unit outside the LTR number run so RTL reading order is
    "number then unit" instead of the unit appearing before the number. */
-.qty-with-unit,
-.currency-value {
+.qty-with-unit {
   display: inline-flex;
   align-items: baseline;
   gap: 0.28em;
@@ -99,8 +98,11 @@ input.ltr-num::placeholder {
   unicode-bidi: normal;
 }
 
+/* Keep .currency-value inline-block (not flex) so the explicit space text node
+   between amount and currency renders visually AND is preserved on copy/AT. */
 .currency-value {
-  flex-wrap: nowrap;
+  display: inline-block;
+  direction: rtl;
   white-space: nowrap;
 }
 

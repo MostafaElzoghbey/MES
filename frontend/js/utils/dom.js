@@ -113,6 +113,7 @@ export function renderCurrency(
   }
   return el(tag, { className: classes }, [
     el("span", { className: "ltr-num", text: amount }),
+    " ",
     el("span", { className: "currency-unit", text: currency }),
   ]);
 }
@@ -120,10 +121,40 @@ export function renderCurrency(
 let overlayLocked = false;
 let lockedPaddingSide = "";
 let lockedPrevPadding = "";
+let overlayResizeHandler = null;
+
+function restoreOverlayPadding(body) {
+  if (lockedPaddingSide) {
+    body.style[lockedPaddingSide] = lockedPrevPadding;
+    lockedPaddingSide = "";
+    lockedPrevPadding = "";
+  }
+}
+
+function applyOverlayScrollLock(html, body) {
+  restoreOverlayPadding(body);
+  html.classList.remove("has-overlay-open");
+  body.classList.remove("has-overlay-open");
+
+  const sbWidth = Math.max(0, window.innerWidth - html.clientWidth);
+  const prevLeft = html.getBoundingClientRect?.().left ?? 0;
+  html.classList.add("has-overlay-open");
+  body.classList.add("has-overlay-open");
+
+  if (sbWidth > 0) {
+    const nextLeft = html.getBoundingClientRect?.().left ?? 0;
+    const side = Math.abs(nextLeft - prevLeft) > 0.5 ? "paddingLeft" : "paddingRight";
+    lockedPaddingSide = side;
+    lockedPrevPadding = body.style[side] || "";
+    const currentPx = parseFloat(window.getComputedStyle?.(body)?.[side]) || 0;
+    body.style[side] = `${currentPx + sbWidth}px`;
+  }
+}
 
 /**
  * قفل تمرير الصفحة بشكل موحّد عند فتح نافذة منبثقة أو قائمة جانبية على الجوال،
- * مع تعويض عرض شريط التمرير لمنع اهتزاز الصفحة أو ظهور فجوة جانبية بجانب الخلفية.
+ * مع تعويض عرض شريط التمرير وإعادة حسابه عند تغيّر أبعاد النافذة لمنع اهتزاز الصفحة
+ * أو بقاء هامش قديم بعد التبديل بين سطح المكتب والجوال.
  */
 export function syncOverlayLock() {
   if (typeof document === "undefined" || typeof window === "undefined") return;
@@ -138,34 +169,26 @@ export function syncOverlayLock() {
   );
   const shouldLock = Boolean(sidebarOpen || modalOpen || themeSheetOpen);
 
-  if (shouldLock && !overlayLocked) {
-    const sbWidth = Math.max(0, window.innerWidth - html.clientWidth);
-    const prevLeft = html.getBoundingClientRect().left;
-    html.classList.add("has-overlay-open");
-    body.classList.add("has-overlay-open");
-    if (sbWidth > 0) {
-      const nextLeft = html.getBoundingClientRect().left;
-      const side = Math.abs(nextLeft - prevLeft) > 0.5 ? "paddingLeft" : "paddingRight";
-      lockedPaddingSide = side;
-      lockedPrevPadding = body.style[side] || "";
-      const currentPx = parseFloat(window.getComputedStyle(body)[side]) || 0;
-      body.style[side] = `${currentPx + sbWidth}px`;
-    } else {
-      lockedPaddingSide = "";
-      lockedPrevPadding = "";
+  if (shouldLock) {
+    applyOverlayScrollLock(html, body);
+    if (!overlayLocked) {
+      overlayLocked = true;
+      if (typeof window.addEventListener === "function" && !overlayResizeHandler) {
+        overlayResizeHandler = () => syncOverlayLock();
+        window.addEventListener("resize", overlayResizeHandler);
+      }
     }
-    overlayLocked = true;
-  } else if (!shouldLock && overlayLocked) {
+  } else if (overlayLocked) {
     html.classList.remove("has-overlay-open");
     body.classList.remove("has-overlay-open");
-    if (lockedPaddingSide) {
-      body.style[lockedPaddingSide] = lockedPrevPadding;
+    restoreOverlayPadding(body);
+    if (overlayResizeHandler && typeof window.removeEventListener === "function") {
+      window.removeEventListener("resize", overlayResizeHandler);
     }
-    lockedPaddingSide = "";
-    lockedPrevPadding = "";
+    overlayResizeHandler = null;
     overlayLocked = false;
   } else {
-    html.classList.toggle("has-overlay-open", shouldLock);
-    body.classList.toggle("has-overlay-open", shouldLock);
+    html.classList.toggle("has-overlay-open", false);
+    body.classList.toggle("has-overlay-open", false);
   }
 }

@@ -17,8 +17,10 @@ import {
   getAllowedAccountsForRecipeRole,
   getDefaultAccountsForRecipeRole,
   getOutputTargetKey,
+  isPopulatedRecipeLine,
   parseRecipeLines,
   parseRecipeLinesFromExcel,
+  prepareProductionDetailSaveBody,
   productionDetailsService,
   resolveProductionOperationRoles,
   validateProductionDetailPayload,
@@ -888,9 +890,9 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       const tone = snap.tone || "production";
       summaryToneBadge.className = `tx-type-pill tx-type-pill--${tone}`;
       summaryToneBadge.textContent = TONE_LABELS[tone] || tone;
-      const inLines = Array.isArray(snap.input_items) ? snap.input_items : [];
-      const outLines = Array.isArray(snap.output_items) ? snap.output_items : [];
-      const pkgLines = Array.isArray(snap.packaging_items) ? snap.packaging_items : [];
+      const inLines = (Array.isArray(snap.input_items) ? snap.input_items : []).filter(isPopulatedRecipeLine);
+      const outLines = (Array.isArray(snap.output_items) ? snap.output_items : []).filter(isPopulatedRecipeLine);
+      const pkgLines = (Array.isArray(snap.packaging_items) ? snap.packaging_items : []).filter(isPopulatedRecipeLine);
       const mainCount = outLines.filter((l) => (l?.output_type || "منتج أساسي") !== "منتج فرعي").length;
       const subCount = outLines.length - mainCount;
       summaryInputsVal.textContent = formatNumber(inLines.length, 0);
@@ -949,19 +951,20 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       saveBtn.disabled = true;
 
       try {
-        const body = buildProductionDetailBody(payload, {
-          ...getValidationContext(),
-          existingRecords: state.records,
-          currentId: isEdit ? record.id : "",
-        });
+        const body = prepareProductionDetailSaveBody(
+          payload,
+          {
+            ...getValidationContext(),
+            existingRecords: state.records,
+            currentId: isEdit ? record.id : "",
+          },
+          { isEdit }
+        );
 
         if (isEdit) {
-          // Keep status changes strictly controlled by the activate/deactivate button.
-          delete body.is_active;
           await productionDetailsService.update(record.id, body);
           showToast(`تم تحديث وصفة "${body.name}" بنجاح.`, "success");
         } else {
-          body.is_active = true;
           await productionDetailsService.create(body);
           showToast(`تم إنشاء وصفة "${body.name}" بنجاح.`, "success");
         }
@@ -1872,7 +1875,7 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
         return validation.valid ? null : validation.errors.slice(0, 3).join("؛ ");
       },
       onCreateRow: (record) => {
-        const body = buildProductionDetailBody(record, getValidationContext());
+        const body = prepareProductionDetailSaveBody(record, getValidationContext(), { isEdit: false });
         return productionDetailsService.create(body);
       },
       onComplete: () => loadData(),

@@ -27,6 +27,7 @@ import {
   resolveFieldAdvanceTarget,
   resolveTabTrapTarget,
 } from "../frontend/js/components/modal.js";
+import { isDetailNoteField } from "../frontend/js/components/dataTable.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -186,8 +187,16 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   assert.doesNotMatch(opSrc, /quickEntry[\s\S]*?key:\s*"is_active"/);
   assert.match(opSrc, /className:\s*"form-account-pair form-field--full"/);
 
-  // Recipe note-field classifier must not match "الوصفة" (contains "الوصف").
-  assert.doesNotMatch(dtSrc, /\/ملاحظات\|سبب الإلغاء\|الوصف\//);
+  // Recipe note-field classifier must exclude "الوصفة" (contains "الوصف")
+  // while still matching genuine note/description/cancellation-reason labels.
+  assert.equal(isDetailNoteField({ label: "اسم الوصفة" }), false);
+  assert.equal(isDetailNoteField({ label: "وصفة التصنيع" }), false);
+  assert.equal(isDetailNoteField({ label: "الوصفة" }), false);
+  assert.equal(isDetailNoteField({ label: "ملاحظات" }), true);
+  assert.equal(isDetailNoteField({ label: "الملاحظات" }), true);
+  assert.equal(isDetailNoteField({ label: "سبب الإلغاء الموثق" }), true);
+  assert.equal(isDetailNoteField({ label: "الوصف" }), true);
+  assert.equal(isDetailNoteField({ label: "الوصف:" }), true);
 
   // .modal-backdrop must use flex (not implicit grid tracks that collapse
   // container-query modals on mobile).
@@ -200,11 +209,37 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   assert.match(cssSrc, /--modal-section-pad:/);
   assert.match(cssSrc, /--modal-icon-btn-size:/);
 
-  // Theme-harmonious --prod-tone-* tokens live in tokens.css (not hardcoded in components.css).
+  // Theme-harmonious --prod-tone-* tokens live in tokens.css and all 3 text tokens are consumed.
   const tokensSrc = fs.readFileSync(path.join(ROOT, "frontend/css/tokens.css"), "utf8");
   assert.match(tokensSrc, /\[data-theme="midnight-dark"\][\s\S]*?--prod-tone-input:/);
   assert.match(tokensSrc, /\[data-theme="obsidian-amber"\][\s\S]*?--prod-tone-input:/);
   assert.doesNotMatch(compCssSrc, /--prod-tone-input:\s*#/);
+  assert.match(compCssSrc, /var\(--prod-tone-input-text\)/);
+  assert.match(compCssSrc, /var\(--prod-tone-output-text\)/);
+  assert.match(compCssSrc, /var\(--prod-tone-packaging-text\)/);
+
+  // Mobile remove-button touch target (40px) beats shared modal density rule.
+  assert.match(
+    cssSrc,
+    /@media\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\.pd-remove-line-btn\s*\{[\s\S]*?width:\s*40px;[\s\S]*?height:\s*40px;/
+  );
+
+  // Overlay lock recomputes scrollbar compensation on resize.
+  assert.match(domSrc, /addEventListener\("resize",\s*overlayResizeHandler\)/);
+  assert.match(domSrc, /removeEventListener\("resize",\s*overlayResizeHandler\)/);
+
+  // renderCurrency inserts an explicit space text node inside a non-flex container
+  // so the space renders visually AND stays intact for copy/assistive tech.
+  assert.match(domSrc, /el\("span",\s*\{\s*className:\s*"ltr-num",\s*text:\s*amount\s*\}\),\s*" ",/);
+  assert.match(baseCssSrc, /\.currency-value\s*\{[^}]*display:\s*inline-block;/);
+  assert.doesNotMatch(baseCssSrc, /\.qty-with-unit,\s*\.currency-value\s*\{\s*display:\s*inline-flex;/);
+
+  // operationTypes preserves duplicateFrom.is_active when duplicating an inactive operation.
+  assert.match(opSrc, /isDuplicate\s*\?\s*duplicateFrom\.is_active\s*!==\s*false\s*:\s*true/);
+
+  // searchableSelect restores focus without scrolling when closing a scrolled-out trigger.
+  assert.match(ssSrc, /restoreFocusWithoutScroll/);
+  assert.match(ssSrc, /preventScroll:\s*true/);
 
   // Non-financial modals (recipes & operation types) supply live summary & detailHero for split-receipt.
   const pdSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/productionDetailsPage.js"), "utf8");
