@@ -4627,12 +4627,15 @@ select.qe-cell-input.qe-cell-input--readonly {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  overflow: hidden;
+  max-height: calc(100dvh - 16px);
 }
 
 .searchable-select__search-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .searchable-select__search-icon {
@@ -4662,6 +4665,8 @@ select.qe-cell-input.qe-cell-input--readonly {
 }
 
 .searchable-select__list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -4821,12 +4826,15 @@ select.qe-cell-input.qe-cell-input--readonly {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  overflow: hidden;
+  max-height: calc(100dvh - 16px);
 }
 
 .multi-select__search-wrap {
   position: relative;
   display: flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .multi-select__search-wrap[hidden] {
@@ -4865,6 +4873,7 @@ select.qe-cell-input.qe-cell-input--readonly {
   gap: 0.35rem;
   padding-bottom: 0.1rem;
   border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
 }
 
 .multi-select__action {
@@ -4888,6 +4897,8 @@ select.qe-cell-input.qe-cell-input--readonly {
 }
 
 .multi-select__list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -5132,18 +5143,25 @@ select.qe-cell-input.qe-cell-input--readonly {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .op-sets-checklist__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
   padding-bottom: 0.35rem;
   border-bottom: 1px solid var(--color-border);
+  min-width: 0;
 }
 
 .op-sets-checklist__summary {
+  flex: 1 1 120px;
+  min-width: 0;
   font-size: 0.78rem;
   font-weight: 700;
   color: var(--color-text-secondary);
@@ -5154,10 +5172,12 @@ select.qe-cell-input.qe-cell-input--readonly {
   background: transparent;
   color: var(--color-primary);
   font-family: inherit;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
   cursor: pointer;
-  padding: 0.1rem 0.35rem;
+  padding: 0.14rem 0.38rem;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
 }
 
 .op-sets-checklist__clear:hover {

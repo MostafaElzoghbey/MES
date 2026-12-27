@@ -39,6 +39,7 @@ export function createSearchableSelect({
   ariaLabel = "",
   minPopoverWidth = 230,
   inlineCreate = null,
+  gridMode = false,
   onChange = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
@@ -184,6 +185,16 @@ export function createSearchableSelect({
     createActionBtn.hidden = false;
   }
 
+  function scheduleAdvanceAfterCreate(savedTrigger, opts) {
+    if (opts?.advance === false || gridMode) return;
+    requestAnimationFrame(() => {
+      if (!savedTrigger.isConnected) return;
+      const ae = document.activeElement;
+      if (ae && ae !== savedTrigger && ae !== document.body) return;
+      savedTrigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
+    });
+  }
+
   function invokeInlineCreate(rawQuery = "") {
     if (!hasCreateAction()) return;
     const query = String(rawQuery || "").trim();
@@ -193,13 +204,24 @@ export function createSearchableSelect({
       query,
       trigger: savedTrigger,
       select: {
-        setValue: (v, opts) => selectValue(v, opts),
+        setValue: (v, opts) => {
+          selectValue(v, opts);
+          scheduleAdvanceAfterCreate(savedTrigger, opts);
+        },
         setOptions: (nextOpts, opts) => {
           normalizedOptions = normalizeOptions(nextOpts);
           if (opts?.placeholder !== undefined) currentPlaceholder = opts.placeholder;
           if (opts?.value !== undefined) currentValue = String(opts.value ?? "");
           syncTriggerUi();
           if (isOpen) renderOptionsList();
+          if (opts?.value !== undefined && opts.value !== "") {
+            scheduleAdvanceAfterCreate(savedTrigger, opts);
+          }
+        },
+        commitAndAdvance: () => {
+          if (savedTrigger.isConnected) {
+            savedTrigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
+          }
         },
         focus: (opts) => trigger.focus(opts),
       },
@@ -244,12 +266,11 @@ export function createSearchableSelect({
     const width = Math.max(rect.width, Number(minPopoverWidth) || 230);
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
-    const openAbove = spaceBelow < 210 && spaceAbove > spaceBelow;
-    const chromeExtra = hasCreateAction() ? 98 : 52;
-    const maxHeight = Math.max(150, Math.min(280, openAbove ? spaceAbove - chromeExtra : spaceBelow - chromeExtra));
+    const openAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
+    const available = Math.max(120, Math.floor(openAbove ? spaceAbove : spaceBelow));
 
-    listEl.style.maxHeight = `${maxHeight}px`;
     popover.style.width = `${Math.min(width, vw - 24)}px`;
+    popover.style.maxHeight = `${available}px`;
 
     let left = rect.left;
     if (left + width > vw - 12) {
@@ -266,6 +287,27 @@ export function createSearchableSelect({
       popover.style.top = `${rect.bottom + 4}px`;
       popover.classList.remove("searchable-select__popover--above");
     }
+
+    const popStyle = getComputedStyle(popover);
+    const padBorder =
+      (parseFloat(popStyle.paddingTop) || 0)
+      + (parseFloat(popStyle.paddingBottom) || 0)
+      + (parseFloat(popStyle.borderTopWidth) || 0)
+      + (parseFloat(popStyle.borderBottomWidth) || 0);
+    const gap = parseFloat(popStyle.rowGap || popStyle.gap) || 0;
+    let visibleSiblings = 0;
+    let chromeSum = padBorder;
+    for (const child of popover.children) {
+      if (child === listEl) continue;
+      if (child.hidden) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none") continue;
+      visibleSiblings += 1;
+      chromeSum += child.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    }
+    chromeSum += gap * visibleSiblings;
+    const maxListHeight = Math.max(56, Math.min(280, Math.floor(available - chromeSum)));
+    listEl.style.maxHeight = `${maxListHeight}px`;
   }
 
   function renderOptionsList() {
@@ -282,13 +324,17 @@ export function createSearchableSelect({
 
     if (filteredOptions.length === 0) {
       activeIndex = hasCreateAction() ? 0 : -1;
+      const shortcutText = inlineCreateConfig?.shortcut || "Alt+C";
       listEl.appendChild(
-        el("div", {
-          className: "searchable-select__empty",
-          text: hasCreateAction()
-            ? "لا توجد نتائج مطابقة — اضغط Enter أو Alt+C للإنشاء فوراً"
-            : "لا توجد نتائج مطابقة للبحث",
-        })
+        el("div", { className: "searchable-select__empty" }, [
+          el("span", { text: "لا توجد نتائج مطابقة" }),
+          hasCreateAction()
+            ? el("span", {
+                className: "shortcut-hint",
+                text: ` — اضغط Enter أو ${shortcutText} للإنشاء فوراً`,
+              })
+            : null,
+        ])
       );
       updateHighlight();
       return;
@@ -480,12 +526,16 @@ export function createSearchableSelect({
       invokeInlineEdit();
       return;
     }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (gridMode) return;
+      e.preventDefault();
+      open("");
+    } else if (e.key === " ") {
       e.preventDefault();
       open("");
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (e.shiftKey) {
-        // Let modal Enter/Shift+Enter navigation move to the previous field
+      if (e.shiftKey || gridMode) {
+        // Let modal/grid Enter navigation move to the next/previous field
         return;
       }
       if (currentValue && findOption(currentValue) && trigger.closest(".modal-dialog form")) {
@@ -600,6 +650,14 @@ export function createSearchableSelect({
     },
     closeDropdown(opts) {
       close(opts);
+    },
+    isDropdownOpen() {
+      return isOpen;
+    },
+    commitAndAdvance() {
+      if (trigger.isConnected) {
+        trigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
+      }
     },
     focus(opts) {
       trigger.focus(opts);

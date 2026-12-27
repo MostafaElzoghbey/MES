@@ -121,8 +121,8 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
   }
 
   const baseUnitId = normalizeText(baseInput && baseInput.unit);
-  if (subUnitsData.length > 0 && !baseUnitId) {
-    throw new BadRequestError("يرجى تحديد الوحدة الأساسية للصنف قبل إضافة وحدات فرعية.");
+  if (!baseUnitId) {
+    throw new BadRequestError("الوحدة الأساسية للصنف مطلوبة.");
   }
 
   validateBundleIntraDuplicates({
@@ -215,18 +215,18 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       baseRel.set("is_base", true);
       baseRel.set("conversion_factor", 1);
     }
-    if (baseInput) {
-      baseRel.set("unit", baseUnitId);
-      baseRel.set("conversion_factor", 1);
-      applyRelationPrices(baseRel, baseInput);
-      if (relCol.fields.getByName("barcode")) {
-        baseRel.set("barcode", normalizeBarcode(baseInput.barcode));
-      }
-      baseRel.set("notes", normalizeText(baseInput.notes));
-      txApp.save(baseRel);
-    } else if (!existingItemId) {
-      txApp.save(baseRel);
+    baseRel.set("unit", baseUnitId);
+    baseRel.set("conversion_factor", 1);
+    applyRelationPrices(baseRel, baseInput || {});
+    if (relCol.fields.getByName("barcode")) {
+      baseRel.set("barcode", normalizeBarcode(baseInput && baseInput.barcode));
     }
+    if (baseInput && Object.prototype.hasOwnProperty.call(baseInput, "notes")) {
+      baseRel.set("notes", normalizeText(baseInput.notes));
+    } else if (baseRel.isNew()) {
+      baseRel.set("notes", "");
+    }
+    txApp.save(baseRel);
     savedBaseRel = baseRel;
     savedRelations.push(baseRel);
 
@@ -255,7 +255,11 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       if (relCol.fields.getByName("barcode")) {
         subRel.set("barcode", normalizeBarcode(sub.barcode));
       }
-      subRel.set("notes", normalizeText(sub.notes));
+      if (Object.prototype.hasOwnProperty.call(sub, "notes")) {
+        subRel.set("notes", normalizeText(sub.notes));
+      } else if (subRel.isNew()) {
+        subRel.set("notes", "");
+      }
       txApp.save(subRel);
       savedRelations.push(subRel);
     }

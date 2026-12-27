@@ -379,7 +379,9 @@
 /* Hide keyboard shortcut keycaps on mobile & touch-only devices where they don't apply or crowd buttons */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) {
   .modal-kbd,
-  .modal-enter-hint {
+  .modal-enter-hint,
+  .searchable-select__create-kbd,
+  .shortcut-hint {
     display: none !important;
   }
 }
@@ -397,7 +399,9 @@
 }
 
 html[data-shortcut-hints="false"] .modal-kbd,
-html[data-shortcut-hints="false"] .modal-enter-hint {
+html[data-shortcut-hints="false"] .modal-enter-hint,
+html[data-shortcut-hints="false"] .searchable-select__create-kbd,
+html[data-shortcut-hints="false"] .shortcut-hint {
   display: none !important;
 }
 
@@ -2398,6 +2402,7 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
 
 /* Inline Create footer inside SearchableSelect & MultiSelect */
 .searchable-select__create-footer {
+  flex-shrink: 0;
   border-top: 1px solid var(--color-border);
   padding-top: 0.32rem;
   margin-top: 0.1rem;
@@ -2622,25 +2627,7 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
   font-weight: 700;
 }
 
-/* Items table unit summary & missing base action */
-.item-unit-missing-btn {
-  border: 1px solid color-mix(in srgb, var(--color-warning) 35%, transparent);
-  background: var(--color-warning-soft);
-  color: var(--color-warning);
-  border-radius: var(--radius-full);
-  padding: 0.2rem 0.65rem;
-  font-family: inherit;
-  font-size: 0.76rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 120ms ease, filter 120ms ease;
-}
-
-.item-unit-missing-btn:hover {
-  filter: brightness(0.96);
-  transform: translateY(-1px);
-}
-
+/* Items table unit summary */
 .item-units-summary-chip {
   display: inline-flex;
   align-items: center;
@@ -2721,7 +2708,76 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
 .op-sets-checklist__actions {
   display: inline-flex;
   align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.qe-cell-input--combo {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 36px;
+  padding: 0;
+}
+
+.qe-cell-input--combo .searchable-select {
+  width: 100%;
+  height: 100%;
+}
+
+.qe-cell-input--combo .searchable-select__trigger {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 0.5rem;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.82rem;
+  box-shadow: none;
+}
+
+.qe-cell-input--combo .searchable-select__trigger:focus,
+.qe-cell-input--combo .searchable-select__trigger:focus-visible {
+  background: var(--color-primary-soft);
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+
+.qe-cell-input--combo .searchable-select__clear {
+  display: none;
+}
+
+.searchable-select.qe-inline-input {
+  height: 38px;
+}
+
+.searchable-select.qe-inline-input .searchable-select__trigger {
+  height: 38px;
+  min-height: 38px;
+  font-size: 0.84rem;
+}
+
+.qe-subunits-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.qe-subunits-row {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.3fr) minmax(110px, 0.7fr) repeat(2, minmax(95px, 0.65fr)) auto;
   gap: 0.45rem;
+  align-items: end;
+  padding: 0.55rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+@media (max-width: 760px) {
+  .qe-subunits-row {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .missing-units-banner-inner {

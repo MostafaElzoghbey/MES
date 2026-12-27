@@ -530,7 +530,7 @@ export function createOperationTypesPage(container) {
             type: "button",
             className: "op-sets-checklist__clear modal-skip-enter",
             text: "+ فئة حساب",
-            title: "إضافة فئة حساب جديدة (Alt+C)",
+            title: "إضافة فئة حساب جديدة",
             onClick: () => addSetInline.onCreate({ query: "" }),
           }),
           el("button", {

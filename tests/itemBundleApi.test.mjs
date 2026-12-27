@@ -115,6 +115,16 @@ test("Atomic /api/items-with-units endpoint, barcode guards, rollback, and ledge
   const afterCount = (await (await fetch(`${ITEMS_URL}?perPage=1`)).json()).totalItems;
   assert.equal(afterCount, beforeCount, "Failed bundle create must roll back item creation");
 
+  // 2b. Missing baseUnit must be rejected unconditionally on /api/items-with-units
+  const missingBaseRes = await fetch(BUNDLE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف بلا وحدة أساسية" },
+    }),
+  });
+  assert.equal(missingBaseRes.status, 400, "Bundle endpoint must require baseUnit");
+
   // 3. Cross-collection barcode & SKU uniqueness
   const dupCodeRes = await fetch(BUNDLE_URL, {
     method: "POST",

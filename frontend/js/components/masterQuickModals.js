@@ -453,7 +453,7 @@ export function openUomGroupFormModal({
     options: toUnitOptions(initialData?.base_unit || ""),
     value: initialData?.base_unit || "",
     placeholder: "اختر الوحدة الأساسية للقالب...",
-    searchPlaceholder: "ابحث عن وحدة أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن وحدة...",
     required: true,
     ariaLabel: "الوحدة الأساسية",
     inlineCreate: {
@@ -466,11 +466,9 @@ export function openUomGroupFormModal({
           onCreated: (created) => {
             registerNewUnit(created);
             select.setValue(created.id, { emit: true });
-            select.focus({ preventScroll: true });
           },
           onUseExisting: (existing) => {
             select.setValue(existing.id, { emit: true });
-            select.focus({ preventScroll: true });
           },
         });
       },
@@ -528,12 +526,10 @@ export function openUomGroupFormModal({
                 registerNewUnit(created);
                 row.unit = created.id;
                 select.setValue(created.id, { emit: true });
-                select.focus({ preventScroll: true });
               },
               onUseExisting: (existing) => {
                 row.unit = existing.id;
                 select.setValue(existing.id, { emit: true });
-                select.focus({ preventScroll: true });
               },
             });
           },
@@ -982,8 +978,8 @@ export function openAccountQuickModal({
   const accountSetCombo = createSearchableSelect({
     options: toSetOptions(),
     value: defaultSetId,
-    placeholder: eligibleSets.length > 0 ? "اختر فئة الحساب..." : "لا توجد فئات متاحة — اضغط Alt+C",
-    searchPlaceholder: "ابحث عن فئة حساب أو اضغط Alt+C...",
+    placeholder: eligibleSets.length > 0 ? "اختر فئة الحساب..." : "لا توجد فئات متاحة",
+    searchPlaceholder: "ابحث عن فئة حساب...",
     required: true,
     ariaLabel: "فئة الحساب",
     inlineCreate: restrictedIds
@@ -1002,13 +998,11 @@ export function openAccountQuickModal({
                 eligibleSets = getEligibleSets();
                 select.setOptions(toSetOptions(), { value: created.id });
                 if (typeof onAccountSetCreated === "function") onAccountSetCreated(created);
-                select.focus({ preventScroll: true });
               },
               onUseExisting: (existing) => {
                 if (!onlyStockHolding || isStockHoldingAccountSet(existing)) {
                   select.setValue(existing.id, { emit: true });
                 }
-                select.focus({ preventScroll: true });
               },
             });
           },
@@ -1344,7 +1338,7 @@ export function openItemUnitQuickModal({
     options: toUnitOptions(),
     value: "",
     placeholder: "اختر الوحدة...",
-    searchPlaceholder: "ابحث عن وحدة أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن وحدة...",
     required: true,
     ariaLabel: "الوحدة",
     inlineCreate: {
@@ -1359,7 +1353,6 @@ export function openItemUnitQuickModal({
             if (typeof onUnitCreated === "function") onUnitCreated(created);
             select.setOptions(toUnitOptions(), { value: created.id });
             updatePreview();
-            select.focus({ preventScroll: true });
           },
           onUseExisting: (existing) => {
             if (!assignedUnitIds.has(existing.id)) {
@@ -1367,7 +1360,6 @@ export function openItemUnitQuickModal({
             } else {
               showToast("هذه الوحدة مرتبطة بالفعل بهذا الصنف.", "warning", 2500);
             }
-            select.focus({ preventScroll: true });
           },
         });
       },
@@ -1613,7 +1605,7 @@ export function openOperationTypeQuickModal({
     options: toSetOptions(),
     values: [],
     placeholder: "اختر فئات المصدر المسموحة...",
-    searchPlaceholder: "ابحث عن فئة أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن فئة...",
     ariaLabel: "فئات المصدر المسموحة",
     inlineCreate: {
       label: "إضافة فئة حساب جديدة",
@@ -1641,7 +1633,7 @@ export function openOperationTypeQuickModal({
     options: toSetOptions(),
     values: [],
     placeholder: "اختر فئات الوجهة المسموحة...",
-    searchPlaceholder: "ابحث عن فئة أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن فئة...",
     ariaLabel: "فئات الوجهة المسموحة",
     inlineCreate: {
       label: "إضافة فئة حساب جديدة",
@@ -1669,7 +1661,7 @@ export function openOperationTypeQuickModal({
     options: [],
     value: "",
     placeholder: "تلقائي (اختياري)...",
-    searchPlaceholder: "ابحث أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن حساب...",
     ariaLabel: "الحساب الافتراضي للمصدر",
     inlineCreate: {
       label: "إضافة حساب مصدر",
@@ -1702,7 +1694,7 @@ export function openOperationTypeQuickModal({
     options: [],
     value: "",
     placeholder: "تلقائي (اختياري)...",
-    searchPlaceholder: "ابحث أو اضغط Alt+C...",
+    searchPlaceholder: "ابحث عن حساب...",
     ariaLabel: "الحساب الافتراضي للوجهة",
     inlineCreate: {
       label: "إضافة حساب وجهة",

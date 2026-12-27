@@ -20,6 +20,7 @@ import {
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
 import { openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
+import { createSearchableSelect } from "./searchableSelect.js";
 import { setTooltip } from "./tooltip.js";
 import { showToast } from "./toast.js";
 
@@ -67,6 +68,41 @@ export function openQuickEntryGridModal({
   progressWrap.appendChild(progressText);
 
   const tbody = el("tbody");
+  const cellCleanups = [];
+
+  function cleanupCellControls() {
+    while (cellCleanups.length > 0) {
+      try {
+        cellCleanups.pop()();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+
+  function advanceFromCell(rowIdx, colIdx) {
+    const rowData = rows[rowIdx];
+    let nextCol = colIdx + 1;
+    while (nextCol < fields.length && isQuickEntryFieldReadOnly(fields[nextCol], rowData)) {
+      nextCol += 1;
+    }
+    if (nextCol < fields.length) {
+      setSelection({ row: rowIdx, col: nextCol });
+      focusCell(rowIdx, nextCol);
+      return;
+    }
+    if (rowIdx + 1 >= rows.length) {
+      appendRows(1);
+    }
+    const nextRowData = rows[rowIdx + 1];
+    let firstEditable = 0;
+    while (firstEditable < fields.length && isQuickEntryFieldReadOnly(fields[firstEditable], nextRowData)) {
+      firstEditable += 1;
+    }
+    const targetCol = firstEditable < fields.length ? firstEditable : 0;
+    setSelection({ row: rowIdx + 1, col: targetCol });
+    focusCell(rowIdx + 1, targetCol);
+  }
 
   const saveAllBtn = el("button", {
     type: "button",
@@ -576,19 +612,24 @@ export function openQuickEntryGridModal({
         const ph = typeof f.getPlaceholder === "function"
           ? f.getPlaceholder(rowData)
           : (f.placeholder || `اختر ${f.label}...`);
-        cellEl.replaceChildren(
-          el("option", { value: "", text: ph, selected: String(val) === "" }),
-          ...opts.map((opt) =>
-            el("option", {
-              value: String(opt.value),
-              text: opt.label,
-              selected: String(opt.value) === String(val),
-            })
-          )
-        );
-        cellEl.value = String(val);
-        cellEl.disabled = isRO;
-        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+        if (cellEl.__combo) {
+          cellEl.__combo.setOptions(opts, { value: String(val), placeholder: ph });
+          cellEl.__combo.setDisabled(isRO);
+        } else {
+          cellEl.replaceChildren(
+            el("option", { value: "", text: ph, selected: String(val) === "" }),
+            ...opts.map((opt) =>
+              el("option", {
+                value: String(opt.value),
+                text: opt.label,
+                selected: String(opt.value) === String(val),
+              })
+            )
+          );
+          cellEl.value = String(val);
+          cellEl.disabled = isRO;
+          cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+        }
       } else if (f.type === "multi-enum" && cellEl.__multiSelect) {
         cellEl.__multiSelect.setOptions(getQuickEntryFieldOptions(f, rowData), {
           values: Array.isArray(val) ? val : [],
@@ -617,11 +658,11 @@ export function openQuickEntryGridModal({
     if (rowIdx === rows.length - 1 && !isQuickEntryRowEmpty(rowData, fields)) {
       rows.push(buildQuickEntryDefaults(fields));
       renderBody();
-      focusCell(rowIdx, colIdx);
+      requestAnimationFrame(() => advanceFromCell(rowIdx, colIdx));
       return;
     }
     runValidationAndSyncSummary();
-    focusCell(rowIdx, colIdx);
+    requestAnimationFrame(() => advanceFromCell(rowIdx, colIdx));
   }
 
   function syncRowCellsInDom(rowIdx, changedColIdx = -1) {
@@ -638,19 +679,24 @@ export function openQuickEntryGridModal({
         const ph = typeof f.getPlaceholder === "function"
           ? f.getPlaceholder(rowData)
           : (f.placeholder || `اختر ${f.label}...`);
-        cellEl.replaceChildren(
-          el("option", { value: "", text: ph, selected: String(val) === "" }),
-          ...opts.map((opt) =>
-            el("option", {
-              value: String(opt.value),
-              text: opt.label,
-              selected: String(opt.value) === String(val),
-            })
-          )
-        );
-        cellEl.value = String(val);
-        cellEl.disabled = isRO;
-        cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+        if (cellEl.__combo) {
+          cellEl.__combo.setOptions(opts, { value: String(val), placeholder: ph });
+          cellEl.__combo.setDisabled(isRO);
+        } else {
+          cellEl.replaceChildren(
+            el("option", { value: "", text: ph, selected: String(val) === "" }),
+            ...opts.map((opt) =>
+              el("option", {
+                value: String(opt.value),
+                text: opt.label,
+                selected: String(opt.value) === String(val),
+              })
+            )
+          );
+          cellEl.value = String(val);
+          cellEl.disabled = isRO;
+          cellEl.classList.toggle("qe-cell-input--readonly", isRO);
+        }
       } else if (f.type === "multi-enum") {
         if (cellEl.__multiSelect) {
           cellEl.__multiSelect.setOptions(getQuickEntryFieldOptions(f, rowData), {
@@ -674,6 +720,7 @@ export function openQuickEntryGridModal({
 
   function renderBody({ forceRevealAll = false } = {}) {
     closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
+    cleanupCellControls();
     clearChildren(tbody);
 
     rows.forEach((rowData, rowIdx) => {
@@ -794,6 +841,7 @@ export function openQuickEntryGridModal({
             allSelectedLabel: field.allSelectedLabel || "",
             ariaLabel: `${field.label} - صف ${rowIdx + 1}`,
             disabled: isRO,
+            gridMode: true,
             inlineCreate: wrappedInlineCreate,
             onChange: (values) => {
               rowData[field.key] = values;
@@ -804,28 +852,17 @@ export function openQuickEntryGridModal({
               runValidationAndSyncSummary();
             },
           });
-          inputEl = el("div", {
-            className: `qe-cell-input qe-cell-input--multi ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
-            tabIndex: isRO ? -1 : 0,
-            dataset: { row: String(rowIdx), col: String(colIdx) },
-            "aria-label": `${field.label} - صف ${rowIdx + 1}`,
-          }, [multi.element]);
+          cellCleanups.push(() => multi.destroy());
+          inputEl = multi.trigger;
+          inputEl.classList.add("qe-cell-input");
+          inputEl.dataset.row = String(rowIdx);
+          inputEl.dataset.col = String(colIdx);
           inputEl.__multiSelect = multi;
-          inputEl.addEventListener("keydown", (e) => {
-            if (wrappedInlineCreate && !isRO && matchesShortcutEvent(e, wrappedInlineCreate.shortcut || "Alt+C")) {
-              e.preventDefault();
-              e.stopPropagation();
-              wrappedInlineCreate.onCreate({ query: "", trigger: inputEl });
-              return;
-            }
-            if (e.key === "Enter" || e.key === " " || e.key === "Space") {
-              const trigger = inputEl.querySelector(".multi-select__trigger");
-              if (trigger) {
-                e.preventDefault();
-                e.stopImmediatePropagation();
-                trigger.click();
-              }
-            }
+          var cellControlNode = el("div", {
+            className: `qe-cell-input qe-cell-input--multi ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+          }, [multi.element]);
+          inputEl.addEventListener("mes:field-commit", () => {
+            requestAnimationFrame(() => advanceFromCell(rowIdx, colIdx));
           });
         } else if (field.type === "lines") {
           const isRO = isQuickEntryFieldReadOnly(field, rowData);
@@ -858,32 +895,58 @@ export function openQuickEntryGridModal({
           const ph = typeof field.getPlaceholder === "function"
             ? field.getPlaceholder(rowData)
             : (field.placeholder || `اختر ${field.label}...`);
-          inputEl = el("select", {
-            className: `qe-cell-input ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+          const wrappedInlineCreate = field.inlineCreate && typeof field.inlineCreate.onCreate === "function"
+            ? {
+                ...field.inlineCreate,
+                onCreate: ({ query = "", trigger = null } = {}) => {
+                  field.inlineCreate.onCreate({
+                    query,
+                    rowData,
+                    trigger,
+                    select: {
+                      setValue: (nextId, opts = {}) =>
+                        applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
+                      setOptions: (nextOpts, opts = {}) => {
+                        if (opts?.value !== undefined) {
+                          applyInlineCreateValue(rowIdx, colIdx, opts.value, { emit: true });
+                        } else {
+                          combo.setOptions(nextOpts, opts);
+                        }
+                      },
+                    },
+                  });
+                },
+              }
+            : null;
+          const combo = createSearchableSelect({
+            options: enumOptions,
+            value: String(val),
+            placeholder: ph,
+            searchPlaceholder: `ابحث في ${field.label}...`,
+            ariaLabel: `${field.label} - صف ${rowIdx + 1}`,
             disabled: isRO,
-            dataset: { row: String(rowIdx), col: String(colIdx) },
-            "aria-label": `${field.label} - صف ${rowIdx + 1}`,
-          }, [
-            el("option", {
-              value: "",
-              text: ph,
-              selected: String(val) === "",
-            }),
-            ...enumOptions.map((opt) =>
-              el("option", {
-                value: String(opt.value),
-                text: opt.label,
-                selected: String(opt.value) === String(val),
-              })
-            ),
-          ]);
-          inputEl.addEventListener("change", () => {
-            rowData[field.key] = inputEl.value;
-            if (typeof onFieldChange === "function") {
-              onFieldChange(rowData, field.key, rows, rowIdx);
-              syncRowCellsInDom(rowIdx, colIdx);
-            }
-            runValidationAndSyncSummary();
+            gridMode: true,
+            inlineCreate: wrappedInlineCreate,
+            onChange: (nextVal) => {
+              rowData[field.key] = nextVal;
+              if (typeof onFieldChange === "function") {
+                onFieldChange(rowData, field.key, rows, rowIdx);
+                syncRowCellsInDom(rowIdx, colIdx);
+              }
+              runValidationAndSyncSummary();
+            },
+          });
+          cellCleanups.push(() => combo.destroy());
+          inputEl = combo.trigger;
+          inputEl.classList.add("qe-cell-input");
+          inputEl.dataset.row = String(rowIdx);
+          inputEl.dataset.col = String(colIdx);
+          inputEl.__combo = combo;
+          var cellControlNode = el("div", {
+            className: `qe-cell-input qe-cell-input--combo ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
+          }, [combo.element]);
+          inputEl.addEventListener("mes:field-commit", () => {
+            requestAnimationFrame(() => advanceFromCell(rowIdx, colIdx));
           });
         } else {
           const isRO = isQuickEntryFieldReadOnly(field, rowData);
@@ -997,13 +1060,13 @@ export function openQuickEntryGridModal({
             }
           }
           if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C" || e.code === "KeyC")) {
-            if (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean" || field.type === "lines") {
+            if (hasMultiSelection() || field.type === "enum" || field.type === "multi-enum" || field.type === "boolean" || field.type === "lines") {
               e.preventDefault();
               handleCopySelectedRange();
               return;
             }
           }
-          if ((e.key === "Delete" || e.key === "Backspace") && (hasMultiSelection() || inputEl.tagName === "SELECT" || field.type === "boolean" || field.type === "lines")) {
+          if ((e.key === "Delete" || e.key === "Backspace") && (hasMultiSelection() || field.type === "enum" || field.type === "multi-enum" || field.type === "boolean" || field.type === "lines")) {
             e.preventDefault();
             handleClearSelectedRange();
             return;
@@ -1105,10 +1168,11 @@ export function openQuickEntryGridModal({
           }
         });
 
+        const tdContent = (field.type === "enum" || field.type === "multi-enum") ? cellControlNode : inputEl;
         const cellTd = el("td", {
           className: "qe-cell-td",
           dataset: { row: String(rowIdx), col: String(colIdx) },
-        }, [inputEl]);
+        }, [tdContent]);
 
         cellTd.addEventListener("mousedown", (e) => {
           if (e.button !== 0) return;
@@ -1279,7 +1343,7 @@ export function openQuickEntryGridModal({
     const th = el("th", {
       dataset: { colIdx: String(colIdx) },
       title: f.inlineCreate
-        ? `اضغط لتحديد العمود بالكامل • Alt+C: ${f.inlineCreate.label || "إنشاء فوري"}`
+        ? `اضغط لتحديد العمود بالكامل • ${f.inlineCreate.label || "إنشاء فوري"}`
         : `اضغط أو اسحب لتحديد عمود ${f.label} بالكامل`,
     }, [
       el("span", { text: f.label }),
@@ -1288,8 +1352,8 @@ export function openQuickEntryGridModal({
         ? el("span", {
             className: "qe-col-inline-badge",
             text: "+",
-            "aria-label": `${f.inlineCreate.label || "إنشاء فوري"} (Alt+C)`,
-            title: `${f.inlineCreate.label || "إنشاء فوري"} (${f.inlineCreate.shortcut || "Alt+C"})`,
+            "aria-label": f.inlineCreate.label || "إنشاء فوري",
+            title: f.inlineCreate.label || "إنشاء فوري",
           })
         : null,
     ]);
@@ -1343,9 +1407,17 @@ export function openQuickEntryGridModal({
   document.addEventListener("mouseup", stopDraggingSelection);
 
   const tipBanner = el("div", { className: "bulk-info-banner qe-tip-banner" }, [
-    el("span", {
-      text: "مثل Excel: انسخ والصق من Excel (Ctrl+V)، حدد خلايا أو صفوفاً أو أعمدة بالسحب أو Shift+الأسهم، Delete لمسح المحدد، Ctrl+D للتعبئة لأسفل، Ctrl+C للنسخ، وAlt+C لإنشاء سجل جديد داخل الأعمدة المعلَّمة بـ (+).",
-    }),
+    el("span", {}, [
+      "مثل Excel: انسخ والصق من Excel ",
+      el("span", { className: "shortcut-hint", text: "(Ctrl+V)" }),
+      "، حدد خلايا أو صفوفاً أو أعمدة بالسحب أو ",
+      el("span", { className: "shortcut-hint", text: "Shift+الأسهم" }),
+      "، واضغط ",
+      el("span", { className: "shortcut-hint", text: "Delete / Ctrl+D / Ctrl+C" }),
+      " للتعديل السريع. الأعمدة المعلَّمة بـ (+) تدعم الإنشاء الفوري",
+      el("span", { className: "shortcut-hint", text: " (Alt+C)" }),
+      ".",
+    ]),
   ]);
 
   const toolbarRow = el("div", { className: "qe-grid-toolbar" }, [
@@ -1361,7 +1433,10 @@ export function openQuickEntryGridModal({
     title,
     wide: true,
     variant: "utility",
-    onClose: () => closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false }),
+    onClose: () => {
+      closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
+      cleanupCellControls();
+    },
     body: [
       tipBanner,
       toolbarRow,

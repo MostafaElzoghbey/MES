@@ -104,20 +104,65 @@ test("Phase 2 inline-create & duplicate guard wiring covers all screens, quickEn
     assert.match(read(rel), /createInlineCreateConfig|openInlineCreate|openUnitQuickModal|openItemCardModal|openRecipeFormModal/, `${rel} must wire inline create`);
   }
 
-  // dailyTransactionsPage keeps missing-unit CTA + Alt+E item edit + operationType button + intact renderSelectPills
+  // dailyTransactionsPage puts operationType inline inside dropdown, keeps Alt+E item edit + intact renderSelectPills
   const dtx = read("frontend/js/pages/dailyTransactionsPage.js");
-  assert.match(dtx, /تعيين وحدة لهذا الصنف الآن/);
+  assert.doesNotMatch(dtx, /inline-create-label-btn/);
+  assert.doesNotMatch(dtx, /missingUnitsBanner/);
+  assert.match(dtx, /opTypeCombo/);
   assert.match(dtx, /allowEditSelected:\s*true/);
   assert.match(dtx, /entity:\s*"operationType"/);
   assert.match(dtx, /entity:\s*"itemUnitRelation"/);
   assert.match(dtx, /entity:\s*"account"/);
   assert.match(dtx, /entity:\s*"item"/);
 
-  // quickEntryGridModal supports Alt+C inline create & header badge
+  // itemCardModal enforces mandatory base unit and keeps only ONE notes field for the item
+  const icm = read("frontend/js/components/itemCardModal.js");
+  assert.doesNotMatch(icm, /missingBaseNotice/);
+  assert.doesNotMatch(icm, /baseUnitNotesInput/);
+  assert.doesNotMatch(icm, /ملاحظات التعبئة/);
+  assert.match(icm, /if \(!baseUnitId\)/);
+
+  // itemsPage removes orphan button and wires base_unit + sub_units + saveWithUnits into quickEntry
+  const ip = read("frontend/js/pages/itemsPage.js");
+  assert.doesNotMatch(ip, /item-unit-missing-btn/);
+  assert.doesNotMatch(ip, /تعيين وحدة أساسية/);
+  assert.match(ip, /key:\s*"base_unit"/);
+  assert.match(ip, /key:\s*"sub_units"/);
+  assert.match(ip, /itemsService\.saveWithUnits\(/);
+
+  // quickEntryGridModal & dataTable inline bar use searchableSelect (Alt+C works open & closed) + auto-advance
   const qe = read("frontend/js/components/quickEntryGridModal.js");
+  assert.match(qe, /createSearchableSelect\(/);
+  assert.match(qe, /gridMode:\s*true/);
+  assert.match(qe, /advanceFromCell/);
   assert.match(qe, /qe-col-inline-badge/);
   assert.match(qe, /applyInlineCreateValue/);
-  assert.match(qe, /Alt\+C/);
+  assert.match(qe, /shortcut-hint/);
+
+  const dt = read("frontend/js/components/dataTable.js");
+  assert.match(dt, /createSearchableSelect\(/);
+  assert.match(dt, /advanceInlineFrom/);
+  assert.match(dt, /if \(field\.type === "lines"\) return;/);
+
+  // Shortcut hints setting hides Alt+C badges & .shortcut-hint globally
+  const modalsCss = read("frontend/css/modals.css");
+  assert.match(modalsCss, /html\[data-shortcut-hints="false"\][\s\S]*?\.searchable-select__create-kbd/);
+  assert.match(modalsCss, /html\[data-shortcut-hints="false"\][\s\S]*?\.shortcut-hint/);
+
+  // Checklist bar wraps so + فئة حساب never clips off-screen
+  const compCss = read("frontend/css/components.css");
+  assert.match(compCss, /\.op-sets-checklist__bar\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+
+  // searchableSelect & multiSelect cap popover maxHeight and measure actual chrome so Alt+C footer stays inside viewport
+  const ss = read("frontend/js/components/searchableSelect.js");
+  assert.match(ss, /scheduleAdvanceAfterCreate/);
+  assert.match(ss, /gridMode/);
+  assert.match(ss, /popover\.style\.maxHeight/);
+  const ms = read("frontend/js/components/multiSelect.js");
+  assert.match(ms, /popover\.style\.maxHeight/);
+  assert.match(compCss, /\.multi-select__list\s*\{[\s\S]*?min-height:\s*0;/);
+  assert.match(compCss, /\.searchable-select__list\s*\{[\s\S]*?min-height:\s*0;/);
+  assert.match(modalsCss, /\.searchable-select__create-footer\s*\{[\s\S]*?flex-shrink:\s*0;/);
 
   // shortcutsModal documents Alt+C and Alt+E
   const sc = read("frontend/js/components/shortcutsModal.js");

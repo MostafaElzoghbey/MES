@@ -711,43 +711,6 @@ export function createDailyTransactionsPage(container) {
       syncOptions();
     };
 
-    const assignUnitNowBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary btn-sm modal-skip-enter",
-      text: "تعيين وحدة لهذا الصنف الآن",
-      onClick: () => {
-        const curItemId = itemCombo.getValue();
-        if (!curItemId) return;
-        openInlineCreate("itemUnitRelation", {
-          context: {
-            itemId: curItemId,
-            item: state.items.find((i) => i.id === curItemId) || null,
-            units: state.units,
-            relations: state.itemUnitsRelations,
-            onMasterDataChanged: handleMasterDataChanged,
-          },
-          onResult: ({ record }) => {
-            if (!record?.id) return;
-            mergeMasterById(state.itemUnitsRelations, record);
-            syncOptions();
-            populateUnitOptions(curItemId, record.unit || "", { initialInit: false });
-            quantityInput.focus({ preventScroll: true });
-          },
-        });
-      },
-    });
-
-    const missingUnitsBanner = el("div", {
-      className: "bulk-info-banner",
-      hidden: true,
-    }, [
-      el("div", { className: "missing-units-banner-inner" }, [
-        el("span", {
-          text: "هذا الصنف لا يملك وحدات قياس معيّنة بعد. يمكنك ربط وحدته الأساسية فوراً دون مغادرة الحركة.",
-        }),
-        assignUnitNowBtn,
-      ]),
-    ]);
     const smartFillHintBanner = el("div", {
       className: "bulk-info-banner",
       hidden: true,
@@ -879,7 +842,7 @@ export function createDailyTransactionsPage(container) {
       initialData?.transaction_type || ""
     );
     const defaultTypeVal = initialData?.transaction_type || modalTypeOptions[0]?.value || "شراء";
-    const transactionTypeSelect = el("select", { className: "select", required: true }, [
+    const transactionTypeSelect = el("select", { className: "select", required: true, hidden: true }, [
       el("option", { value: "", text: "اختر نوع العملية..." }),
       ...modalTypeOptions.map((t) =>
         el("option", {
@@ -889,6 +852,53 @@ export function createDailyTransactionsPage(container) {
         })
       ),
     ]);
+
+    const buildOpTypeComboOptions = () =>
+      [...transactionTypeSelect.options]
+        .filter((o) => o.value !== "")
+        .map((o) => ({ value: o.value, label: o.text }));
+
+    const opTypeCombo = createSearchableSelect({
+      options: buildOpTypeComboOptions(),
+      value: defaultTypeVal,
+      placeholder: "اختر نوع العملية...",
+      searchPlaceholder: "ابحث عن نوع العملية...",
+      required: true,
+      ariaLabel: "نوع العملية",
+      inlineCreate: createInlineCreateConfig({
+        entity: "operationType",
+        label: "إضافة نوع عملية جديد",
+        getContext: () => ({
+          operationTypes: state.operationTypes,
+          accountSets: state.accountSets,
+          accounts: state.accounts,
+          onMasterDataChanged: handleMasterDataChanged,
+        }),
+        onCreated: ({ record, select }) => {
+          if (!record?.id) return;
+          mergeMasterById(state.operationTypes, record);
+          syncOptions();
+          const nextName = normalizeText(record.name);
+          if (nextName && ![...transactionTypeSelect.options].some((o) => o.value === nextName)) {
+            transactionTypeSelect.appendChild(
+              el("option", { value: nextName, text: nextName })
+            );
+          }
+          select?.setOptions(buildOpTypeComboOptions(), { value: nextName || "" });
+          if (nextName) {
+            transactionTypeSelect.value = nextName;
+            transactionTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          syncAllSegPills();
+        },
+      }),
+      onChange: (nextVal) => {
+        if (transactionTypeSelect.value !== nextVal) {
+          transactionTypeSelect.value = nextVal;
+          transactionTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      },
+    });
 
     const statusChoices = TRANSACTION_STATUSES.filter((s) => s.value !== "ملغى");
     const statusSelect = el("select", { className: "select", required: true }, [
@@ -1025,10 +1035,10 @@ export function createDailyTransactionsPage(container) {
       currentValidTo = validTo;
 
       fromAccountCombo.setOptions(toAccountComboOptions(validFrom), {
-        placeholder: validFrom.length > 0 ? "اختر حساب المصدر (من حساب)..." : "لا توجد حسابات — اضغط Alt+C للإضافة",
+        placeholder: validFrom.length > 0 ? "اختر حساب المصدر (من حساب)..." : "لا توجد حسابات مصدر متاحة",
       });
       toAccountCombo.setOptions(toAccountComboOptions(validTo), {
-        placeholder: validTo.length > 0 ? "اختر حساب الوجهة (إلى حساب)..." : "لا توجد حسابات — اضغط Alt+C للإضافة",
+        placeholder: validTo.length > 0 ? "اختر حساب الوجهة (إلى حساب)..." : "لا توجد حسابات وجهة متاحة",
       });
       fromAccountCombo.setDisabled(false);
       toAccountCombo.setDisabled(false);
@@ -1157,7 +1167,7 @@ export function createDailyTransactionsPage(container) {
           });
           if (record?.id) {
             priceTouchedManually = false;
-            (select || itemCombo).setValue(record.id, { emit: true });
+            (select || itemCombo).setValue(record.id, { emit: true, advance: false });
             if (unitCombo.getValue()) {
               quantityInput.focus({ preventScroll: true });
             } else {
@@ -1217,7 +1227,7 @@ export function createDailyTransactionsPage(container) {
         onCreate: ({ query = "", select }) => {
           const curItemId = itemCombo.getValue();
           if (!curItemId) {
-            showToast("اختر الصنف أولاً ثم اضغط Alt+C لإضافة أو تعيين وحدة له.", "info", 2600);
+            showToast("اختر الصنف أولاً لإضافة وحدة له.", "info", 2600);
             itemCombo.focus({ preventScroll: true });
             return;
           }
@@ -1237,7 +1247,6 @@ export function createDailyTransactionsPage(container) {
               populateUnitOptions(curItemId, record.unit || "", { initialInit: false });
               if (record.unit) {
                 (select || unitCombo).setValue(record.unit, { emit: true });
-                quantityInput.focus({ preventScroll: true });
               }
             },
           });
@@ -1404,6 +1413,35 @@ export function createDailyTransactionsPage(container) {
     }
 
     const typeSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "نوع العملية" });
+    typeSegGroup.addEventListener("keydown", (e) => {
+      if (matchesShortcutEvent(e, "Alt+C")) {
+        e.preventDefault();
+        e.stopPropagation();
+        openInlineCreate("operationType", {
+          context: {
+            operationTypes: state.operationTypes,
+            accountSets: state.accountSets,
+            accounts: state.accounts,
+            onMasterDataChanged: handleMasterDataChanged,
+          },
+          onResult: ({ record }) => {
+            if (!record?.id) return;
+            mergeMasterById(state.operationTypes, record);
+            syncOptions();
+            const nextName = normalizeText(record.name);
+            if (nextName && ![...transactionTypeSelect.options].some((o) => o.value === nextName)) {
+              transactionTypeSelect.appendChild(el("option", { value: nextName, text: nextName }));
+            }
+            opTypeCombo.setOptions(buildOpTypeComboOptions(), { value: nextName || "" });
+            if (nextName) {
+              transactionTypeSelect.value = nextName;
+              transactionTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+            syncAllSegPills();
+          },
+        });
+      }
+    });
     const priceSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "قائمة الأسعار" });
     const statusSegGroup = el("div", { className: "wb-seg-group", role: "group", "aria-label": "حالة الاعتماد" });
 
@@ -1661,16 +1699,14 @@ export function createDailyTransactionsPage(container) {
       if (!selectedItemId) {
         unitCombo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
         unitCombo.setDisabled(true);
-        missingUnitsBanner.hidden = true;
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: initialInit ? initialData?.price_list || "" : "" });
         return;
       }
 
       if (linkedRelations.length === 0) {
-        unitCombo.setOptions([], { value: "", placeholder: "لا توجد وحدات — اضغط Alt+C للربط" });
+        unitCombo.setOptions([], { value: "", placeholder: "لا توجد وحدات مرتبطة" });
         unitCombo.setDisabled(false);
-        missingUnitsBanner.hidden = false;
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: "يدوي" });
         return;
@@ -1693,7 +1729,6 @@ export function createDailyTransactionsPage(container) {
 
       unitCombo.setOptions(opts, { value: chosenUnit, placeholder: "اختر الوحدة..." });
       unitCombo.setDisabled(false);
-      missingUnitsBanner.hidden = true;
 
       const initialPriceList = initialInit ? initialData?.price_list || "" : "";
       populatePriceListOptions({
@@ -1729,6 +1764,7 @@ export function createDailyTransactionsPage(container) {
     });
 
     transactionTypeSelect.addEventListener("change", () => {
+      opTypeCombo.setValue(transactionTypeSelect.value, { emit: false });
       populateAccountSelects(transactionTypeSelect.value, {
         applySmartDefaults: !isEdit,
         resetExisting: !isEdit,
@@ -1935,7 +1971,6 @@ export function createDailyTransactionsPage(container) {
       [
         modeInfoBanner,
         smartFillHintBanner,
-        missingUnitsBanner,
         errorBanner,
 
         // Section 1: Basic Info & Account Route
@@ -1956,45 +1991,11 @@ export function createDailyTransactionsPage(container) {
               dateControl.element,
             ]),
             el("div", { className: "form-field" }, [
-              el("div", { className: "form-label-row" }, [
-                el("label", { className: "form-label" }, [
-                  "نوع العملية",
-                  el("span", { className: "form-required", text: "*" }),
-                ]),
-                el("button", {
-                  type: "button",
-                  className: "inline-create-label-btn modal-skip-enter",
-                  text: "+ نوع عملية",
-                  title: "إضافة نوع عملية جديد دون مغادرة الحركة (Alt+C)",
-                  onClick: () => {
-                    openInlineCreate("operationType", {
-                      context: {
-                        operationTypes: state.operationTypes,
-                        accountSets: state.accountSets,
-                        accounts: state.accounts,
-                        onMasterDataChanged: handleMasterDataChanged,
-                      },
-                      onResult: ({ record }) => {
-                        if (!record?.id) return;
-                        mergeMasterById(state.operationTypes, record);
-                        syncOptions();
-                        const nextName = normalizeText(record.name);
-                        if (nextName && ![...transactionTypeSelect.options].some((o) => o.value === nextName)) {
-                          transactionTypeSelect.appendChild(
-                            el("option", { value: nextName, text: nextName })
-                          );
-                        }
-                        if (nextName) {
-                          transactionTypeSelect.value = nextName;
-                          transactionTypeSelect.dispatchEvent(new Event("change", { bubbles: true }));
-                        }
-                        syncAllSegPills();
-                      },
-                    });
-                  },
-                }),
+              el("label", { className: "form-label" }, [
+                "نوع العملية",
+                el("span", { className: "form-required", text: "*" }),
               ]),
-              el("div", { className: "wb-seg-replaces" }, [transactionTypeSelect]),
+              el("div", { className: "wb-seg-replaces" }, [transactionTypeSelect, opTypeCombo.element]),
               typeSegGroup,
             ]),
           ]),
@@ -2155,6 +2156,7 @@ export function createDailyTransactionsPage(container) {
       summary: liveSummaryEl,
       footerEnd: [saveBtn, saveSameInvoiceBtn, saveAndAnotherBtn].filter(Boolean),
       onClose: () => {
+        opTypeCombo.destroy();
         fromAccountCombo.destroy();
         toAccountCombo.destroy();
         itemCombo.destroy();
@@ -2172,8 +2174,8 @@ export function createDailyTransactionsPage(container) {
       } else {
         itemCombo.focus({ preventScroll: true });
       }
-    } else if (transactionTypeSelect.offsetParent !== null) {
-      transactionTypeSelect.focus({ preventScroll: true });
+    } else if (opTypeCombo.trigger.offsetParent !== null) {
+      opTypeCombo.focus({ preventScroll: true });
     } else if (!fromAccountCombo.getValue()) {
       fromAccountCombo.focus({ preventScroll: true });
     } else if (!toAccountCombo.getValue()) {
@@ -2744,7 +2746,7 @@ export function createDailyTransactionsPage(container) {
       getPlaceholder: (row) => {
         if (!row?.item) return "اختر الصنف أولاً...";
         const linked = getItemLinkedUnitRelations(state.itemUnitsRelations, row.item);
-        return linked.length === 0 ? "لا توجد وحدات — Alt+C" : "اختر الوحدة...";
+        return linked.length === 0 ? "لا توجد وحدات مرتبطة" : "اختر الوحدة...";
       },
       isReadOnly: (row) => !row?.item,
       carryOver: false,

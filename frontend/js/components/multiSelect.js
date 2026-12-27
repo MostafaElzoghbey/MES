@@ -35,6 +35,7 @@ export function createMultiSelect({
   className = "",
   ariaLabel = "",
   inlineCreate = null,
+  gridMode = false,
   onChange = null,
   onOpen = null,
 } = {}) {
@@ -98,6 +99,11 @@ export function createMultiSelect({
   }
 
   const createLabelEl = el("span", { className: "searchable-select__create-label" });
+  const createKbdEl = el("kbd", {
+    className: "searchable-select__create-kbd",
+    dir: "ltr",
+    text: inlineCreateConfig?.shortcut || "Alt+C",
+  });
   const createBtn = el(
     "button",
     {
@@ -115,7 +121,7 @@ export function createMultiSelect({
         createIcon("plus", { size: 14 }),
         createLabelEl,
       ]),
-      el("kbd", { className: "searchable-select__create-kbd", dir: "ltr", text: inlineCreateConfig?.shortcut || "Alt+C" }),
+      createKbdEl,
     ]
   );
   const createFooterEl = el("div", { className: "searchable-select__create-footer", hidden: true }, [createBtn]);
@@ -133,6 +139,7 @@ export function createMultiSelect({
     const clean = String(query || "").trim();
     const base = inlineCreateConfig.label || "إضافة سجل جديد";
     createLabelEl.textContent = clean ? `إنشاء "${clean}" (${base})` : base;
+    createKbdEl.textContent = inlineCreateConfig.shortcut || "Alt+C";
     createFooterEl.hidden = false;
     createBtn.hidden = false;
   }
@@ -144,10 +151,18 @@ export function createMultiSelect({
     inlineCreateConfig.onCreate({
       query,
       trigger,
-      addValue: (val) => {
+      addValue: (val, opts) => {
         if (val) selected.add(String(val));
         syncTriggerUi();
         emitChange();
+        if (opts?.advance !== false && !gridMode) {
+          requestAnimationFrame(() => {
+            if (!trigger.isConnected) return;
+            const ae = document.activeElement;
+            if (ae && ae !== trigger && ae !== document.body) return;
+            trigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
+          });
+        }
       },
     });
   }
@@ -216,12 +231,11 @@ export function createMultiSelect({
     const width = Math.max(rect.width, 240);
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
-    const openAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const chromeHeight = shouldShowSearch() ? 88 : 48;
-    const maxHeight = Math.max(150, Math.min(290, (openAbove ? spaceAbove : spaceBelow) - chromeHeight));
+    const openAbove = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const available = Math.max(120, Math.floor(openAbove ? spaceAbove : spaceBelow));
 
-    listEl.style.maxHeight = `${maxHeight}px`;
     popover.style.width = `${Math.min(width, vw - 24)}px`;
+    popover.style.maxHeight = `${available}px`;
 
     let left = rect.left;
     if (left + width > vw - 12) {
@@ -238,6 +252,29 @@ export function createMultiSelect({
       popover.style.top = `${rect.bottom + 4}px`;
       popover.classList.remove("multi-select__popover--above");
     }
+
+    // Measure actual non-list chrome (padding, borders, gaps, search, actions, create footer)
+    // so the inline-create footer is never pushed below the viewport bottom.
+    const popStyle = getComputedStyle(popover);
+    const padBorder =
+      (parseFloat(popStyle.paddingTop) || 0)
+      + (parseFloat(popStyle.paddingBottom) || 0)
+      + (parseFloat(popStyle.borderTopWidth) || 0)
+      + (parseFloat(popStyle.borderBottomWidth) || 0);
+    const gap = parseFloat(popStyle.rowGap || popStyle.gap) || 0;
+    let visibleSiblings = 0;
+    let chromeSum = padBorder;
+    for (const child of popover.children) {
+      if (child === listEl) continue;
+      if (child.hidden) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none") continue;
+      visibleSiblings += 1;
+      chromeSum += child.getBoundingClientRect().height + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    }
+    chromeSum += gap * visibleSiblings;
+    const maxListHeight = Math.max(56, Math.min(280, Math.floor(available - chromeSum)));
+    listEl.style.maxHeight = `${maxListHeight}px`;
   }
 
   function renderList() {
@@ -356,7 +393,12 @@ export function createMultiSelect({
       invokeInlineCreate("");
       return;
     }
-    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+    if (e.key === "ArrowDown" || e.key === "Enter") {
+      if (gridMode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      open();
+    } else if (e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
       open();
@@ -384,6 +426,12 @@ export function createMultiSelect({
   // على مستوى الحاوية كلها: عند خلو القائمة بلا بحث يقع التركيز على زر
   // "تفريغ" (خارج listEl)، ويجب أن يستمر Escape في إغلاق القائمة من هناك أيضًا.
   popover.addEventListener("keydown", (e) => {
+    if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
+      e.preventDefault();
+      e.stopPropagation();
+      invokeInlineCreate(searchInput.value);
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -450,6 +498,16 @@ export function createMultiSelect({
     setInlineCreate(nextConfig) {
       inlineCreateConfig = nextConfig;
       if (isOpen) syncCreateFooter(searchInput.value);
+    },
+    trigger,
+    isDropdownOpen() {
+      return isOpen;
+    },
+    openDropdown() {
+      open();
+    },
+    focus(opts) {
+      trigger.focus(opts);
     },
     destroy() {
       close({ restoreFocus: false });

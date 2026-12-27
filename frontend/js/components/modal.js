@@ -661,6 +661,8 @@ export function openModal({
     if (!source || !dialog.contains(source)) return;
     requestAnimationFrame(() => {
       if (closed || !isTopLayer() || !source.isConnected) return;
+      const ae = document.activeElement;
+      if (ae && ae !== source && ae !== document.body && dialog.contains(ae)) return;
       advanceFromControl(source, 1);
     });
   }

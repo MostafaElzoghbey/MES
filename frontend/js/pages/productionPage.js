@@ -442,7 +442,7 @@ export function createProductionPage(container) {
       })),
       value: batch.recipeId || "",
       placeholder: "اختر وصفة التصنيع...",
-      searchPlaceholder: "ابحث باسم الوصفة أو اضغط Alt+C...",
+      searchPlaceholder: "ابحث باسم الوصفة...",
       ariaLabel: "وصفة التصنيع",
       minPopoverWidth: 320,
       inlineCreate: createInlineCreateConfig({

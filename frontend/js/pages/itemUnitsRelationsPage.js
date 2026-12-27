@@ -333,7 +333,7 @@ export function createItemUnitsRelationsPage(container) {
       options: toItemOptions(),
       value: initialData?.item || "",
       placeholder: "اختر الصنف...",
-      searchPlaceholder: "ابحث باسم الصنف أو اضغط Alt+C...",
+      searchPlaceholder: "ابحث باسم الصنف...",
       required: true,
       disabled: isBaseEditing,
       ariaLabel: "اسم الصنف",
@@ -366,11 +366,9 @@ export function createItemUnitsRelationsPage(container) {
               }
               syncSelectOptions();
               select.setOptions(toItemOptions(), { value: createdItem.id });
-              select.focus({ preventScroll: true });
             },
             onUseExisting: (existing) => {
               select.setValue(existing.id, { emit: true });
-              select.focus({ preventScroll: true });
             },
           });
         },
@@ -390,7 +388,7 @@ export function createItemUnitsRelationsPage(container) {
       options: toUnitOptions(),
       value: initialData?.unit || "",
       placeholder: "اختر الوحدة...",
-      searchPlaceholder: "ابحث عن وحدة أو اضغط Alt+C...",
+      searchPlaceholder: "ابحث عن وحدة...",
       required: true,
       ariaLabel: "الوحدة",
       inlineCreate: {
@@ -405,11 +403,9 @@ export function createItemUnitsRelationsPage(container) {
               if (!availableUnits.some((u) => u.id === created.id)) availableUnits.push(created);
               syncSelectOptions();
               select.setOptions(toUnitOptions(), { value: created.id });
-              select.focus({ preventScroll: true });
             },
             onUseExisting: (existing) => {
               select.setValue(existing.id, { emit: true });
-              select.focus({ preventScroll: true });
             },
           });
         },

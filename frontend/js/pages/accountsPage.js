@@ -245,7 +245,7 @@ export function createAccountsPage(container) {
       options: toSetOptions(),
       value: initialData?.account_set || "",
       placeholder: "اختر فئة الحساب...",
-      searchPlaceholder: "ابحث عن فئة أو اضغط Alt+C...",
+      searchPlaceholder: "ابحث عن فئة...",
       required: true,
       ariaLabel: "فئة الحساب",
       inlineCreate: createInlineCreateConfig({
@@ -256,7 +256,6 @@ export function createAccountsPage(container) {
           if (!availableSets.some((s) => s.id === record.id)) availableSets.push(record);
           syncAccountSetOptions();
           select.setOptions(toSetOptions(), { value: record.id });
-          select.focus({ preventScroll: true });
         },
       }),
     });

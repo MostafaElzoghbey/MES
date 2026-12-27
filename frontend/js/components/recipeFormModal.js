@@ -237,7 +237,7 @@ export function createRecipeLinesSectionEditor({
     ],
     value: selectedOperationTypeId,
     placeholder: "تلقائي حسب القواعد",
-    searchPlaceholder: "ابحث عن نوع حركة أو Alt+C...",
+    searchPlaceholder: "ابحث عن نوع حركة...",
     ariaLabel: `نوع الحركة لقسم ${title}`,
     className: "pd-section-op-select",
     minPopoverWidth: 230,
@@ -447,7 +447,8 @@ export function createRecipeLinesSectionEditor({
         line.unit = valid;
         combo.setOptions(unitOpts, {
           value: valid,
-          placeholder: unitOpts.length === 0 ? "بلا وحدات — اضغط Alt+C" : "اختر الوحدة...",
+          placeholder: unitOpts.length === 0 ? "بلا وحدات مرتبطة" : "اختر الوحدة...",
+          searchPlaceholder: "ابحث عن وحدة...",
         });
       };
 
@@ -455,7 +456,7 @@ export function createRecipeLinesSectionEditor({
         options: getLinkedUnitOptionsForItem(line.item, line.unit),
         value: line.unit || "",
         placeholder: line.item ? "اختر الوحدة..." : "اختر الصنف أولاً...",
-        searchPlaceholder: "ابحث أو اضغط Alt+C لإضافة وحدة...",
+        searchPlaceholder: "ابحث عن وحدة...",
         disabled: !line.item,
         ariaLabel: `الوحدة - صف ${idx + 1}`,
         minPopoverWidth: 220,
@@ -489,7 +490,6 @@ export function createRecipeLinesSectionEditor({
                 syncUnitComboForItem(select, line.item, rel.unit);
                 line.unit = rel.unit;
                 notifyChange();
-                select.focus({ preventScroll: true });
               },
             });
           },
@@ -505,7 +505,7 @@ export function createRecipeLinesSectionEditor({
         options: getItemSelectOptions(line.item),
         value: line.item || "",
         placeholder: "اختر الصنف...",
-        searchPlaceholder: "ابحث باسم الصنف أو الكود أو Alt+C...",
+        searchPlaceholder: "ابحث باسم الصنف أو الكود...",
         ariaLabel: `الصنف - صف ${idx + 1}`,
         className: "pd-combo-item",
         minPopoverWidth: 270,
@@ -654,7 +654,7 @@ export function createRecipeLinesSectionEditor({
           })),
           value: (side === "from" ? line.from_account : line.to_account) || "",
           placeholder: side === "from" ? "من مخزن / حساب..." : "إلى مخزن / حساب...",
-          searchPlaceholder: "ابحث في الحسابات أو Alt+C...",
+          searchPlaceholder: "ابحث في الحسابات...",
           ariaLabel: `${side === "from" ? "من مخزن / حساب" : "إلى مخزن / حساب"} - صف ${idx + 1}`,
           className: "pd-combo-account",
           minPopoverWidth: 240,
@@ -680,14 +680,12 @@ export function createRecipeLinesSectionEditor({
                   else line.to_account = created.id;
                   select.setValue(created.id, { emit: false });
                   notifyChange();
-                  select.focus({ preventScroll: true });
                 },
                 onUseExisting: (existing) => {
                   if (side === "from") line.from_account = existing.id;
                   else line.to_account = existing.id;
                   select.setValue(existing.id, { emit: false });
                   notifyChange();
-                  select.focus({ preventScroll: true });
                 },
               });
             },
