@@ -1,4 +1,4 @@
-import { clearChildren, el } from "../utils/dom.js";
+import { clearChildren, el, syncOverlayLock } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { THEMES, applyTheme, getStoredThemeId, getThemeById } from "../services/themeService.js";
 import { setTooltip } from "./tooltip.js";
@@ -56,10 +56,7 @@ export function mountThemeSwitcher(container, { onThemeChange = null, onOpenSett
   }
 
   function syncMobileBodyLock() {
-    const isMobileSheet = isOpen && window.innerWidth <= 640;
-    const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
-    const modalOpen = Boolean(document.getElementById("modal-root")?.hasChildNodes());
-    document.body.classList.toggle("has-overlay-open", Boolean(isMobileSheet || sidebarOpen || modalOpen));
+    syncOverlayLock();
   }
 
   function closePopover({ restoreFocus = false } = {}) {

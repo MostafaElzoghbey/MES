@@ -157,6 +157,77 @@ test("modal engine, dataTable overflow routing, Enter navigation, and modals.css
   for (const styleId of ["side-drawer", "executive-dialog", "split-receipt", "compact-workbench"]) {
     assert.ok(cssSrc.includes(`data-modal-style="${styleId}"`), `modals.css must style ${styleId}`);
   }
+
+  // Scroll locking applies to both html and body via shared syncOverlayLock()
+  // with zero touch-action: none blocking nested scroll containers.
+  const baseCssSrc = fs.readFileSync(path.join(ROOT, "frontend/css/base.css"), "utf8");
+  const domSrc = fs.readFileSync(path.join(ROOT, "frontend/js/utils/dom.js"), "utf8");
+  assert.match(domSrc, /export function syncOverlayLock\(/);
+  assert.match(baseCssSrc, /html\.has-overlay-open,\s*\nbody\.has-overlay-open/);
+  assert.doesNotMatch(baseCssSrc, /body\.has-overlay-open\s*\{[^}]*touch-action:\s*none/);
+  assert.match(modalSrc, /syncOverlayLock\(\)/);
+
+  // Account flow (from -> to) stays on a single line across all 4 styles and mobile.
+  assert.match(cssSrc, /\.form-account-pair/);
+  assert.match(
+    cssSrc,
+    /data-modal-style="side-drawer"[\s\S]*?\.form-flow-box[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\)/
+  );
+  const mobileBlock = cssSrc.match(/@media\s*\(max-width:\s*760px\)\s*\{[\s\S]*$/);
+  assert.ok(mobileBlock, "mobile media block must exist in modals.css");
+  assert.match(
+    mobileBlock[0],
+    /\.form-flow-box,\s*\.form-account-pair,\s*\.detail-route-box\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\);/
+  );
+
+  // No Add/Edit modal renders an is_active switch or checkbox (use toggle action instead).
+  const opSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/operationTypesPage.js"), "utf8");
+  assert.doesNotMatch(opSrc, /const activeCheckbox\s*=/);
+  assert.doesNotMatch(opSrc, /quickEntry[\s\S]*?key:\s*"is_active"/);
+  assert.match(opSrc, /className:\s*"form-account-pair form-field--full"/);
+
+  // Recipe note-field classifier must not match "الوصفة" (contains "الوصف").
+  assert.doesNotMatch(dtSrc, /\/ملاحظات\|سبب الإلغاء\|الوصف\//);
+
+  // .modal-backdrop must use flex (not implicit grid tracks that collapse
+  // container-query modals on mobile).
+  const compCssSrc = fs.readFileSync(path.join(ROOT, "frontend/css/components.css"), "utf8");
+  assert.match(compCssSrc, /\.modal-backdrop\s*\{[^}]*display:\s*flex;/);
+  assert.match(mobileBlock[0], /\.modal-backdrop\s*\{[^}]*display:\s*flex\s*!important;/);
+
+  // Unified modal CSS custom properties keep the 4 styles DRY.
+  assert.match(cssSrc, /--modal-max-w:/);
+  assert.match(cssSrc, /--modal-section-pad:/);
+  assert.match(cssSrc, /--modal-icon-btn-size:/);
+
+  // Theme-harmonious --prod-tone-* tokens live in tokens.css (not hardcoded in components.css).
+  const tokensSrc = fs.readFileSync(path.join(ROOT, "frontend/css/tokens.css"), "utf8");
+  assert.match(tokensSrc, /\[data-theme="midnight-dark"\][\s\S]*?--prod-tone-input:/);
+  assert.match(tokensSrc, /\[data-theme="obsidian-amber"\][\s\S]*?--prod-tone-input:/);
+  assert.doesNotMatch(compCssSrc, /--prod-tone-input:\s*#/);
+
+  // Non-financial modals (recipes & operation types) supply live summary & detailHero for split-receipt.
+  const pdSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/productionDetailsPage.js"), "utf8");
+  assert.match(pdSrc, /summary:\s*recipeLiveSummaryEl/);
+  assert.match(pdSrc, /detailHero:\s*\(r\)\s*=>/);
+  assert.match(opSrc, /summary:\s*opLiveSummaryEl/);
+  assert.match(opSrc, /detailHero:\s*\(r\)\s*=>/);
+
+  // Mobile unification note is surfaced in system settings.
+  assert.match(settingsPageSrc, /settings-mobile-note/);
+
+  // Transaction number row gets full width and protects OP-YYYYMMDD-NNN from clipping.
+  assert.match(compCssSrc, /\.tx-number-row\s*\{[^}]*minmax\(175px,\s*1fr\)/);
+  assert.doesNotMatch(dtxSrc, /placeholder:\s*"أدخل سعر الوحدة\.\.\."/);
+
+  // Currency BiDi structure keeps number LTR and currency label RTL outside .ltr-num.
+  assert.match(baseCssSrc, /\.currency-value/);
+  assert.match(baseCssSrc, /input\.ltr-num::placeholder\s*\{\s*unicode-bidi:\s*plaintext;/);
+  assert.match(domSrc, /export function renderCurrency\(/);
+  assert.doesNotMatch(dtxSrc, /className:\s*"ltr-num",\s*text:\s*formatCurrency\(/);
+  assert.doesNotMatch(settingsPageSrc, /ltr-num[^}]*10,880\.00 ج\.م/);
+  const kpiSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/kpiGrid.js"), "utf8");
+  assert.match(kpiSrc, /item\.value instanceof Node/);
 });
 
 test("modal pure navigation logic: Enter advance, field-commit target, Tab trap, and overflow-menu keys", () => {

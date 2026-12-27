@@ -1,3 +1,5 @@
+import { formatCurrencyParts } from "./format.js";
+
 /**
  * أدوات مساعدة لبناء عناصر DOM بأمان (دون حقن HTML غير موثوق).
  */
@@ -97,4 +99,73 @@ export function createSwitchControl({
 
   sync();
   return { element: card, input };
+}
+
+export function renderCurrency(
+  value,
+  { currencyLabel = "ج.م", className = "", strong = false } = {}
+) {
+  const { amount, currency } = formatCurrencyParts(value, currencyLabel);
+  const tag = strong ? "strong" : "span";
+  const classes = ["currency-value", className].filter(Boolean).join(" ");
+  if (!currency) {
+    return el(tag, { className: classes, text: amount });
+  }
+  return el(tag, { className: classes }, [
+    el("span", { className: "ltr-num", text: amount }),
+    el("span", { className: "currency-unit", text: currency }),
+  ]);
+}
+
+let overlayLocked = false;
+let lockedPaddingSide = "";
+let lockedPrevPadding = "";
+
+/**
+ * قفل تمرير الصفحة بشكل موحّد عند فتح نافذة منبثقة أو قائمة جانبية على الجوال،
+ * مع تعويض عرض شريط التمرير لمنع اهتزاز الصفحة أو ظهور فجوة جانبية بجانب الخلفية.
+ */
+export function syncOverlayLock() {
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+  const html = document.documentElement;
+  const body = document.body;
+  if (!html || !body) return;
+
+  const sidebarOpen = Boolean(document.getElementById("sidebar")?.classList.contains("is-open"));
+  const modalOpen = Boolean(document.getElementById("modal-root")?.hasChildNodes());
+  const themeSheetOpen = Boolean(
+    window.innerWidth <= 640 && document.querySelector(".theme-popover-backdrop")
+  );
+  const shouldLock = Boolean(sidebarOpen || modalOpen || themeSheetOpen);
+
+  if (shouldLock && !overlayLocked) {
+    const sbWidth = Math.max(0, window.innerWidth - html.clientWidth);
+    const prevLeft = html.getBoundingClientRect().left;
+    html.classList.add("has-overlay-open");
+    body.classList.add("has-overlay-open");
+    if (sbWidth > 0) {
+      const nextLeft = html.getBoundingClientRect().left;
+      const side = Math.abs(nextLeft - prevLeft) > 0.5 ? "paddingLeft" : "paddingRight";
+      lockedPaddingSide = side;
+      lockedPrevPadding = body.style[side] || "";
+      const currentPx = parseFloat(window.getComputedStyle(body)[side]) || 0;
+      body.style[side] = `${currentPx + sbWidth}px`;
+    } else {
+      lockedPaddingSide = "";
+      lockedPrevPadding = "";
+    }
+    overlayLocked = true;
+  } else if (!shouldLock && overlayLocked) {
+    html.classList.remove("has-overlay-open");
+    body.classList.remove("has-overlay-open");
+    if (lockedPaddingSide) {
+      body.style[lockedPaddingSide] = lockedPrevPadding;
+    }
+    lockedPaddingSide = "";
+    lockedPrevPadding = "";
+    overlayLocked = false;
+  } else {
+    html.classList.toggle("has-overlay-open", shouldLock);
+    body.classList.toggle("has-overlay-open", shouldLock);
+  }
 }

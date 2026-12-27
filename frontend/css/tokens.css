@@ -74,6 +74,14 @@
   --cat-weight-bg: #e0e7ff;
   --cat-weight-fg: #3730a3;
 
+  /* Production Section Semantic Tones (centralized across all 7 themes) */
+  --prod-tone-input: #d97706;
+  --prod-tone-input-text: #b45309;
+  --prod-tone-output: #7c3aed;
+  --prod-tone-output-text: #6d28d9;
+  --prod-tone-packaging: #0e7490;
+  --prod-tone-packaging-text: #155e75;
+
   /* Toast */
   --color-toast-bg: #0f172a;
   --color-toast-fg: #ffffff;
@@ -221,6 +229,14 @@
   --color-skeleton-a: #f3ede4;
   --color-skeleton-b: #e7e5e4;
   --color-toast-bg: #1c1917;
+
+  /* Warmer earthy section tones matching Warm Sand */
+  --prod-tone-input: #b45309;
+  --prod-tone-input-text: #92400e;
+  --prod-tone-output: #7e22ce;
+  --prod-tone-output-text: #6b21a8;
+  --prod-tone-packaging: #0f766e;
+  --prod-tone-packaging-text: #115e59;
 }
 
 /* Theme 5: الليلي الداكن */
@@ -300,6 +316,14 @@
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 10px 26px -4px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 24px 50px -12px rgba(0, 0, 0, 0.72);
+
+  /* Calm, harmonious dark section tones tuned for Midnight Dark */
+  --prod-tone-input: #c98a4a;
+  --prod-tone-input-text: #e6b47c;
+  --prod-tone-output: #8e7cc3;
+  --prod-tone-output-text: #bfb2e8;
+  --prod-tone-packaging: #2ca89e;
+  --prod-tone-packaging-text: #6ee7dc;
 }
 
 /* Theme 6: الأوبسيديان الذهبي (غرف التحكم والورديات الليلية) */
@@ -379,6 +403,14 @@
   --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.4);
   --shadow-md: 0 10px 26px -4px rgba(0, 0, 0, 0.55);
   --shadow-lg: 0 24px 50px -12px rgba(0, 0, 0, 0.78);
+
+  /* Muted warm section tones tuned for Obsidian Amber */
+  --prod-tone-input: #c98a40;
+  --prod-tone-input-text: #eab875;
+  --prod-tone-output: #9280bd;
+  --prod-tone-output-text: #c4b5e6;
+  --prod-tone-packaging: #4c9aa6;
+  --prod-tone-packaging-text: #7ec7d1;
 }
 
 
@@ -434,4 +466,12 @@
   --color-chip-border: #dce2f0;
   --color-toast-bg: #1e1b4b;
   --color-toast-fg: #ffffff;
+
+  /* Cool crisp section tones matching Crystal Indigo */
+  --prod-tone-input: #c27820;
+  --prod-tone-input-text: #9a5a12;
+  --prod-tone-output: #6366f1;
+  --prod-tone-output-text: #4338ca;
+  --prod-tone-packaging: #0284c7;
+  --prod-tone-packaging-text: #0369a1;
 }

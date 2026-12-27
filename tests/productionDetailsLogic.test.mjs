@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   OUTPUT_PRODUCT_TYPES,
   buildProductionDetailBody,
@@ -393,4 +396,24 @@ test("parseRecipeLinesFromExcel does not silently pick between duplicate names",
   // instead of silently binding to an arbitrary duplicate record.
   assert.notEqual(parsed[0].item, "itm_a");
   assert.notEqual(parsed[0].item, "itm_b");
+});
+
+test("productionDetails form removes is_active toggle, defaults active on create, and keeps accounts inline", () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const root = path.resolve(__dirname, "..");
+  const pageSrc = fs.readFileSync(path.join(root, "frontend/js/pages/productionDetailsPage.js"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(root, "frontend/css/components.css"), "utf8");
+
+  assert.doesNotMatch(pageSrc, /createSwitchControl/);
+  assert.doesNotMatch(pageSrc, /const activeSwitch\s*=/);
+  assert.match(pageSrc, /delete body\.is_active;/);
+  assert.match(pageSrc, /body\.is_active = true;/);
+  const quickEntryMatch = pageSrc.match(/quickEntry:\s*\{[\s\S]*?renderInlineBar:/);
+  assert.ok(quickEntryMatch, "quickEntry section must exist");
+  assert.doesNotMatch(quickEntryMatch[0], /key:\s*"is_active"/);
+
+  assert.match(pageSrc, /pd-line-row__accounts/);
+  assert.match(pageSrc, /detailSections:\s*\(r\)\s*=>/);
+  assert.match(cssSrc, /\.pd-line-row__accounts\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s+auto\s+minmax\(0,\s*1fr\)/);
+  assert.match(cssSrc, /\.pd-detail-table\s+th,\s*\.pd-detail-table\s+td\s*\{[\s\S]*?white-space:\s*nowrap/);
 });

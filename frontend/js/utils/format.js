@@ -40,13 +40,24 @@ export function formatNumber(value, maxDecimals = 4) {
   }).format(num);
 }
 
-export function formatCurrency(value, currencyLabel = "ج.م") {
+export function formatCurrencyParts(value, currencyLabel = "ج.م") {
   const num = Number(value);
-  if (!Number.isFinite(num)) return "—";
-  return `${new Intl.NumberFormat("en-US", {
+  if (!Number.isFinite(num)) {
+    return { amount: "—", currency: "", text: "—" };
+  }
+  const amount = new Intl.NumberFormat("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
-  }).format(num)} ${currencyLabel}`;
+  }).format(num);
+  return {
+    amount,
+    currency: currencyLabel,
+    text: `${amount} ${currencyLabel}`,
+  };
+}
+
+export function formatCurrency(value, currencyLabel = "ج.م") {
+  return formatCurrencyParts(value, currencyLabel).text;
 }
 
 export function getTodayIsoDate(now = new Date()) {

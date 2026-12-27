@@ -33,10 +33,10 @@ body {
   transition: background-color 220ms ease, color 220ms ease;
 }
 
+html.has-overlay-open,
 body.has-overlay-open {
   overflow: hidden;
   overscroll-behavior: none;
-  touch-action: none;
 }
 
 h1, h2, h3, h4, p {
@@ -79,18 +79,29 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+input.ltr-num::placeholder {
+  unicode-bidi: plaintext;
+}
+
 /* Keep the Arabic unit outside the LTR number run so RTL reading order is
    "number then unit" instead of the unit appearing before the number. */
-.qty-with-unit {
+.qty-with-unit,
+.currency-value {
   display: inline-flex;
   align-items: baseline;
   gap: 0.28em;
   flex-wrap: wrap;
 }
 
-.qty-with-unit .qty-unit-name {
+.qty-with-unit .qty-unit-name,
+.currency-value .currency-unit {
   direction: rtl;
   unicode-bidi: normal;
+}
+
+.currency-value {
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
 
 .invoice-no-with-count {

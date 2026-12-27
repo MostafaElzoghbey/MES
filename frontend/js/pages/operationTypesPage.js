@@ -7,6 +7,7 @@ import { accountsSetsService } from "../services/accountsSetsService.js";
 import {
   DEFAULT_PRICE_LIST_CHOICES,
   filterAccountsByAllowedSetIds,
+  OPERATION_TONE_LABELS,
   OPERATION_TONES,
   operationTypesService,
   validateOperationTypePayload,
@@ -485,11 +486,6 @@ export function createOperationTypesPage(container) {
       maxLength: 60,
     });
 
-    const activeCheckbox = el("input", {
-      type: "checkbox",
-      checked: seed.is_active !== false,
-    });
-
     const notesInput = el("textarea", {
       className: "textarea",
       rows: 2,
@@ -526,7 +522,7 @@ export function createOperationTypesPage(container) {
             default_price_list: priceListSelect.value,
             is_quick_preset: presetCheckbox.checked,
             preset_label: presetLabelInput.value,
-            is_active: activeCheckbox.checked,
+            is_active: isEdit ? existingRecord.is_active !== false : true,
             notes: notesInput.value,
           };
 
@@ -579,33 +575,34 @@ export function createOperationTypesPage(container) {
           el("label", { className: "form-label", text: "لون الشارة" }),
           tonePickerControl,
         ]),
-        el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label", text: "الفئات المسموحة في (من حساب)" }),
-          fromSetsChecklist,
-          el("span", {
-            className: "form-help",
-            text: "يجب تحديد فئة واحدة على الأقل في كل جهة؛ «تحديد الكل» يختار جميع الفئات",
-          }),
+        el("div", { className: "form-row-2 form-field--full" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الفئات المسموحة في (من حساب)" }),
+            fromSetsChecklist,
+            el("span", {
+              className: "form-help",
+              text: "اختر فئة واحدة على الأقل؛ «تحديد الكل» يختار جميع الفئات",
+            }),
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الفئات المسموحة في (إلى حساب)" }),
+            toSetsChecklist,
+            el("span", {
+              className: "form-help",
+              text: "اختر فئة واحدة على الأقل؛ «تحديد الكل» يختار جميع الفئات",
+            }),
+          ]),
         ]),
-        el("div", { className: "form-field form-field--full" }, [
-          el("label", { className: "form-label", text: "الفئات المسموحة في (إلى حساب)" }),
-          toSetsChecklist,
-          el("span", {
-            className: "form-help",
-            text: "يجب تحديد فئة واحدة على الأقل في كل جهة؛ «تحديد الكل» يختار جميع الفئات",
-          }),
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "الحساب الافتراضي للمصدر (من حساب)" }),
-          defaultFromSelect,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "الحساب الافتراضي للوجهة (إلى حساب)" }),
-          defaultToSelect,
-        ]),
-        el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "قائمة الأسعار الافتراضية" }),
-          priceListSelect,
+        el("div", { className: "form-account-pair form-field--full" }, [
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الحساب الافتراضي للمصدر (من حساب)" }),
+            defaultFromSelect,
+          ]),
+          el("div", { className: "form-flow-arrow-inline", "aria-hidden": "true", text: "←" }),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label", text: "الحساب الافتراضي للوجهة (إلى حساب)" }),
+            defaultToSelect,
+          ]),
         ]),
         el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-check" }, [
@@ -614,15 +611,12 @@ export function createOperationTypesPage(container) {
           ]),
         ]),
         el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "عنوان زر الاختصار السريع" }),
-          presetLabelInput,
+          el("label", { className: "form-label", text: "قائمة الأسعار الافتراضية" }),
+          priceListSelect,
         ]),
         el("div", { className: "form-field" }, [
-          el("label", { className: "form-label", text: "حالة التفعيل" }),
-          el("label", { className: "form-check" }, [
-            activeCheckbox,
-            el("span", { text: "نوع عملية نشط ومتاح للإدخال" }),
-          ]),
+          el("label", { className: "form-label", text: "عنوان زر الاختصار السريع" }),
+          presetLabelInput,
         ]),
         el("div", { className: "form-field form-field--full" }, [
           el("label", { className: "form-label", text: "ملاحظات" }),
@@ -630,6 +624,81 @@ export function createOperationTypesPage(container) {
         ]),
       ]
     );
+
+    const summaryTonePill = el("span", {
+      className: `tx-type-pill tx-type-pill--${selectedTone}`,
+      text: OPERATION_TONE_LABELS[selectedTone] || selectedTone,
+    });
+    const summaryFromCountVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
+    const summaryToCountVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
+    const summaryTotalSetsVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0" });
+    const receiptOpNameVal = el("strong", { text: "—" });
+    const receiptDefaultFromVal = el("strong", { text: "تلقائي" });
+    const receiptDefaultToVal = el("strong", { text: "تلقائي" });
+    const receiptPriceListVal = el("strong", { text: "تحديد آلي" });
+    const receiptPresetVal = el("strong", { text: "غير مفعل" });
+
+    const opLiveSummaryEl = el("div", { className: "tx-live-summary" }, [
+      el("div", { className: "tx-live-summary__head" }, [
+        el("span", { text: isEdit ? "ملخص تعديل القاعدة" : "ملخص القاعدة المباشر" }),
+        summaryTonePill,
+      ]),
+      el("div", { className: "tx-live-summary__metrics" }, [
+        el("div", { className: "tx-live-metric" }, [
+          el("span", { className: "tx-live-metric__label", text: "فئات المصدر" }),
+          summaryFromCountVal,
+        ]),
+        el("div", { className: "tx-live-metric" }, [
+          el("span", { className: "tx-live-metric__label", text: "فئات الوجهة" }),
+          summaryToCountVal,
+        ]),
+        el("div", { className: "tx-live-metric tx-live-metric--total" }, [
+          el("span", { className: "tx-live-metric__label", text: "إجمالي الفئات" }),
+          summaryTotalSetsVal,
+        ]),
+      ]),
+      el("div", { className: "tx-live-summary__receipt-rows" }, [
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "اسم العملية" }), receiptOpNameVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "المصدر الافتراضي" }), receiptDefaultFromVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الوجهة الافتراضية" }), receiptDefaultToVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "التسعير الافتراضي" }), receiptPriceListVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الاختصار السريع" }), receiptPresetVal]),
+      ]),
+    ]);
+
+    function updateOpSummaryUI() {
+      const fromCount = selectedFromSets.size;
+      const toCount = selectedToSets.size;
+      summaryTonePill.className = `tx-type-pill tx-type-pill--${selectedTone}`;
+      summaryTonePill.textContent = OPERATION_TONE_LABELS[selectedTone] || selectedTone;
+      summaryFromCountVal.textContent = formatNumber(fromCount, 0);
+      summaryToCountVal.textContent = formatNumber(toCount, 0);
+      summaryTotalSetsVal.textContent = formatNumber(fromCount + toCount, 0);
+      receiptOpNameVal.textContent = normalizeText(nameInput.value) || "لم يُكتب بعد";
+      receiptDefaultFromVal.textContent = defaultFromSelect.value
+        ? (getAccountName(defaultFromSelect.value) || "تلقائي")
+        : "تلقائي / MRU";
+      receiptDefaultToVal.textContent = defaultToSelect.value
+        ? (getAccountName(defaultToSelect.value) || "تلقائي")
+        : "تلقائي / MRU";
+      receiptPriceListVal.textContent = priceListSelect.value || "تحديد آلي";
+      receiptPresetVal.textContent = presetCheckbox.checked
+        ? (normalizeText(presetLabelInput.value) || "مفعل")
+        : "غير مفعل";
+    }
+
+    nameInput.addEventListener("input", updateOpSummaryUI);
+    defaultFromSelect.addEventListener("change", updateOpSummaryUI);
+    defaultToSelect.addEventListener("change", updateOpSummaryUI);
+    priceListSelect.addEventListener("change", updateOpSummaryUI);
+    presetCheckbox.addEventListener("change", updateOpSummaryUI);
+    presetLabelInput.addEventListener("input", updateOpSummaryUI);
+    toneSwatchButtons.forEach((btn) => btn.addEventListener("click", updateOpSummaryUI));
+    fromSetsChecklist.addEventListener("change", updateOpSummaryUI);
+    fromSetsChecklist.addEventListener("click", updateOpSummaryUI);
+    toSetsChecklist.addEventListener("change", updateOpSummaryUI);
+    toSetsChecklist.addEventListener("click", updateOpSummaryUI);
+    updateOpSummaryUI();
 
     const close = openModal({
       title: isEdit
@@ -641,6 +710,7 @@ export function createOperationTypesPage(container) {
       variant: "form",
       eyebrow: "أنواع العمليات وقواعد التوجيه",
       body: [form],
+      summary: opLiveSummaryEl,
       footerEnd: [saveBtn],
     });
 
@@ -740,25 +810,54 @@ export function createOperationTypesPage(container) {
     isRowInactive: (r) => r.is_active === false,
     detailTitle: (r) => `قواعد العملية: ${r.name}`,
     detailMeta: () => "أنواع العمليات وقواعد التوجيه الديناميكية",
-    detailFields: (r) => [
-      { label: "نوع العملية", value: el("strong", { text: r.name }) },
-      { label: "فئات (من حساب)", value: formatSetNames(r.allowed_from_sets, r, "from") },
-      { label: "فئات (إلى حساب)", value: formatSetNames(r.allowed_to_sets, r, "to") },
+    detailBadges: (r) => [
+      el("span", {
+        className: `tx-type-pill tx-type-pill--${r.tone || "adjustment"}`,
+        text: OPERATION_TONE_LABELS[r.tone] || r.tone || "لون",
+      }),
+    ],
+    detailHero: (r) => {
+      const fromCount = Array.isArray(r.allowed_from_sets) ? r.allowed_from_sets.length : 0;
+      const toCount = Array.isArray(r.allowed_to_sets) ? r.allowed_to_sets.length : 0;
+      return {
+        label: "نطاق الفئات المسموحة",
+        value: `${formatNumber(fromCount, 0)} مصدر • ${formatNumber(toCount, 0)} وجهة`,
+        sub: `التسعير الافتراضي: ${r.default_price_list || "تحديد آلي"}`,
+        asideLabel: "الاختصار السريع",
+        asideValue: r.is_quick_preset ? (r.preset_label || "مفعل") : "غير مفعل",
+        tone: r.is_active === false ? "danger" : "default",
+      };
+    },
+    detailSections: (r) => [
       {
-        label: "الحساب الافتراضي للمصدر",
-        value: getAccountName(r.default_from_account, r.expand?.default_from_account) || "تلقائي / MRU",
+        type: "route",
+        title: "فئات الحسابات المسموحة",
+        fromLabel: "فئات (من حساب)",
+        fromValue: formatSetNames(r.allowed_from_sets, r, "from"),
+        toLabel: "فئات (إلى حساب)",
+        toValue: formatSetNames(r.allowed_to_sets, r, "to"),
       },
       {
-        label: "الحساب الافتراضي للوجهة",
-        value: getAccountName(r.default_to_account, r.expand?.default_to_account) || "تلقائي / MRU",
+        type: "route",
+        title: "الحسابات الافتراضية",
+        fromLabel: "الحساب الافتراضي للمصدر (من حساب)",
+        fromValue: getAccountName(r.default_from_account, r.expand?.default_from_account) || "تلقائي / MRU",
+        toLabel: "الحساب الافتراضي للوجهة (إلى حساب)",
+        toValue: getAccountName(r.default_to_account, r.expand?.default_to_account) || "تلقائي / MRU",
       },
-      { label: "التسعير الافتراضي", value: r.default_price_list || "تحديد آلي" },
       {
-        label: "الاختصار السريع",
-        value: r.is_quick_preset ? r.preset_label || "مفعل" : "غير مفعل",
+        type: "grid",
+        title: "التسعير والاختصار السريع",
+        fields: [
+          { label: "التسعير الافتراضي", value: r.default_price_list || "تحديد آلي" },
+          { label: "الاختصار السريع", value: r.is_quick_preset ? r.preset_label || "مفعل" : "غير مفعل" },
+        ],
       },
-      { label: "الملاحظات", value: r.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
-      { label: "آخر تحديث", value: formatDateTime(r.updated) },
+      { type: "notes", title: "الملاحظات", value: r.notes || "لا توجد ملاحظات مسجلة." },
+      {
+        type: "audit",
+        items: [{ icon: "clock", label: "آخر تحديث", value: formatDateTime(r.updated) }],
+      },
     ],
     getRowActions: (r) => [
       {
@@ -1060,14 +1159,6 @@ export function createOperationTypesPage(container) {
           falseLabel: "لا",
         },
         { key: "preset_label", label: "عنوان الاختصار", type: "text", maxLength: 60, placeholder: "اختياري" },
-        {
-          key: "is_active",
-          label: "حالة التفعيل",
-          type: "boolean",
-          defaultValue: true,
-          trueLabel: "نشط",
-          falseLabel: "معطل",
-        },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "اختياري" },
       ],
       onFieldChange: (draft, key) => {

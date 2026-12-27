@@ -256,6 +256,17 @@ export function createSearchableSelect({
       close({ restoreFocus: false });
       return;
     }
+    if (e?.type === "scroll") {
+      const scrollHost = trigger.closest(".modal-body, .qe-lines-popover__body");
+      if (scrollHost) {
+        const tRect = trigger.getBoundingClientRect();
+        const hRect = scrollHost.getBoundingClientRect();
+        if (tRect.bottom <= hRect.top + 4 || tRect.top >= hRect.bottom - 4) {
+          close({ restoreFocus: false });
+          return;
+        }
+      }
+    }
     positionPopover();
   }
 

@@ -1376,7 +1376,7 @@ export function createDataTable(config) {
 
       const isAuditField = (f) =>
         /تاريخ الإضافة|تاريخ التسجيل|آخر تحديث|تاريخ الإنشاء|تاريخ التعديل|تاريخ التحديث/.test(String(f?.label || ""));
-      const isNoteField = (f) => /ملاحظات|سبب الإلغاء|الوصف/.test(String(f?.label || ""));
+      const isNoteField = (f) => /(?:^|\s)(?:الملاحظات|ملاحظات|سبب الإلغاء|الوصف)(?:\s|$|:)/.test(String(f?.label || "").trim());
 
       const regularFields = [];
       const noteFields = [];

@@ -30,7 +30,7 @@ import {
   getStoredShortcutHints,
 } from "./services/modalStyleService.js";
 import { systemSettingsService } from "./services/systemSettingsService.js";
-import { clearChildren } from "./utils/dom.js";
+import { clearChildren, syncOverlayLock } from "./utils/dom.js";
 import { createIcon } from "./utils/icons.js";
 import { shortcutManager } from "./utils/shortcuts.js";
 
@@ -152,9 +152,7 @@ function writeDesktopSidebarCollapsed(collapsed) {
 }
 
 function syncOverlayBodyLock() {
-  const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
-  const modalOpen = Boolean(document.getElementById("modal-root")?.hasChildNodes());
-  document.body.classList.toggle("has-overlay-open", Boolean(sidebarOpen || modalOpen));
+  syncOverlayLock();
 }
 
 function initSidebarToggle() {

@@ -1,4 +1,4 @@
-import { el } from "../utils/dom.js";
+import { el, renderCurrency } from "../utils/dom.js";
 import { applyFieldLabels } from "../utils/formLabels.js";
 import { createIcon } from "../utils/icons.js";
 import { formatCurrency, formatDateDmy, formatDateTime, formatNumber, normalizeText, parseDateToIso } from "../utils/format.js";
@@ -980,6 +980,7 @@ export function createDailyTransactionsPage(container) {
         type: "button",
         className: "form-flow-swap-btn modal-skip-enter",
         tabIndex: -1,
+        "aria-label": "عكس الحسابين",
         onClick: () => {
           const fromVal = fromAccountCombo.getValue();
           const toVal = toAccountCombo.getValue();
@@ -994,7 +995,7 @@ export function createDailyTransactionsPage(container) {
           recalculateTotalsUI();
         },
       },
-      [createIcon("swap", { size: 14 }), el("span", { text: "عكس الحسابين" })]
+      [createIcon("swap", { size: 14 }), el("span", { className: "form-flow-swap-label", text: "عكس الحسابين" })]
     );
     setTooltip(swapAccountsBtn, "تبديل حساب المصدر مع حساب الوجهة");
 
@@ -1074,7 +1075,7 @@ export function createDailyTransactionsPage(container) {
       type: "number",
       step: "any",
       min: "0",
-      placeholder: "أدخل سعر الوحدة...",
+      placeholder: "أدخل سعر الوحدة",
       value:
         initialData?.unit_price !== undefined && initialData?.unit_price !== null && initialData?.unit_price !== ""
           ? String(initialData.unit_price)
@@ -1200,9 +1201,9 @@ export function createDailyTransactionsPage(container) {
     }
 
     // Live Summary Widget (adapts across all 4 styles via modals.css)
-    const liveFactorVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "—" });
+    const liveFactorVal = el("strong", { className: "tx-live-metric__value", text: "— (تلقائي)" });
     const liveTotalQtyVal = el("strong", { className: "tx-live-metric__value", text: "0" });
-    const liveTotalPriceVal = el("strong", { className: "tx-live-metric__value ltr-num", text: "0.00 ج.م" });
+    const liveTotalPriceVal = renderCurrency(0, { strong: true, className: "tx-live-metric__value" });
     const liveStatusBadge = el("span", { className: "tx-status-pill tx-status-pill--approved", text: statusSelect.value || "معتمد" });
 
     const receiptTxNoVal = el("strong", { className: "ltr-num", text: initialTxNumber });
@@ -1238,24 +1239,26 @@ export function createDailyTransactionsPage(container) {
         el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الصنف" }), receiptItemVal]),
         el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "من حساب" }), receiptFromVal]),
         el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "إلى حساب" }), receiptToVal]),
-        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "الحساب" }), receiptMathVal]),
+        el("div", { className: "tx-live-receipt-row" }, [el("span", { text: "تفصيل السعر" }), receiptMathVal]),
       ]),
       liveDiffBar,
     ]);
 
     function updateLiveSummaryUI(factor, qty, unitPrice, totalQuantity, totalPrice) {
       const baseUnitName = getBaseUnitNameForItem(itemCombo.getValue());
-      liveFactorVal.textContent = Number.isFinite(factor) && factor > 0 ? `×${formatNumber(factor, 4)}` : "— (تلقائي)";
+      const hasFactor = Number.isFinite(factor) && factor > 0;
+      liveFactorVal.classList.toggle("ltr-num", hasFactor);
+      liveFactorVal.textContent = hasFactor ? `×${formatNumber(factor, 4)}` : "— (تلقائي)";
       liveTotalQtyVal.textContent =
         Number.isFinite(totalQuantity) && totalQuantity > 0
           ? baseUnitName
             ? `${formatNumber(totalQuantity, 4)} ${baseUnitName}`
             : formatNumber(totalQuantity, 4)
           : "0";
-      liveTotalPriceVal.textContent =
-        Number.isFinite(totalPrice) && totalPrice >= 0 && Number.isFinite(qty) && qty > 0
-          ? formatCurrency(totalPrice)
-          : "0.00 ج.م";
+      const hasValidTotal = Number.isFinite(totalPrice) && totalPrice >= 0 && Number.isFinite(qty) && qty > 0;
+      liveTotalPriceVal.replaceChildren(
+        ...renderCurrency(hasValidTotal ? totalPrice : 0).childNodes
+      );
 
       const curStatus = statusSelect.value || "معتمد";
       liveStatusBadge.className = `tx-status-pill ${curStatus === "مسودة" ? "tx-status-pill--draft" : "tx-status-pill--approved"}`;
@@ -1834,24 +1837,22 @@ export function createDailyTransactionsPage(container) {
               el("span", { text: "الاعتماد والفاتورة والملاحظات" }),
             ]),
           ]),
-          el("div", { className: "form-row-2" }, [
-            el("div", { className: "form-field" }, [
-              el("label", { className: "form-label" }, [
-                "حالة الاعتماد",
-                el("span", { className: "form-required", text: "*" }),
-              ]),
-              el("div", { className: "wb-seg-replaces" }, [statusSelect]),
-              statusSegGroup,
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label" }, [
+              "حالة الاعتماد",
+              el("span", { className: "form-required", text: "*" }),
             ]),
-            el("div", { className: "form-field" }, [
-              el("label", { className: "form-label" }, [
-                "رقم العملية (الفاتورة)",
-                el("span", { className: "form-required", text: "*" }),
-              ]),
-              el("div", { className: "tx-number-controls" }, [
-                el("div", { className: "tx-number-row" }, [txModeSelect.element, transactionNumberInput]),
-                invoiceLinkBar,
-              ]),
+            el("div", { className: "wb-seg-replaces" }, [statusSelect]),
+            statusSegGroup,
+          ]),
+          el("div", { className: "form-field" }, [
+            el("label", { className: "form-label" }, [
+              "رقم العملية (الفاتورة)",
+              el("span", { className: "form-required", text: "*" }),
+            ]),
+            el("div", { className: "tx-number-controls" }, [
+              el("div", { className: "tx-number-row" }, [txModeSelect.element, transactionNumberInput]),
+              invoiceLinkBar,
             ]),
           ]),
           el("div", { className: "form-field" }, [
@@ -2281,7 +2282,7 @@ export function createDailyTransactionsPage(container) {
         },
         {
           label: "إجمالي المبيعات المعتمدة",
-          value: formatCurrency(salesValue),
+          value: renderCurrency(salesValue),
           hint: `${formatNumber(salesCount, 0)} حركة بيع معتمدة`,
           icon: "trendingUp",
           tone: "green",
@@ -2297,7 +2298,7 @@ export function createDailyTransactionsPage(container) {
         },
         {
           label: negativeCount > 0 ? "أرصدة سالبة (تنبيه خطأ)" : "إجمالي المشتريات المعتمدة",
-          value: negativeCount > 0 ? formatNumber(negativeCount, 0) : formatCurrency(purchasesValue),
+          value: negativeCount > 0 ? formatNumber(negativeCount, 0) : renderCurrency(purchasesValue),
           hint:
             negativeCount > 0
               ? "أصناف بالمخازن رصيدها سالب — اضغط للمراجعة"
@@ -2541,7 +2542,7 @@ export function createDailyTransactionsPage(container) {
       const baseUnit = getBaseUnitNameForItem(rec.item);
       return {
         label: "إجمالي قيمة الحركة",
-        value: el("span", { className: "ltr-num", text: formatCurrency(rec.total_price ?? 0) }),
+        value: renderCurrency(rec.total_price ?? 0),
         sub: `${formatNumber(rec.quantity ?? 0, 4)} ${getUnitName(rec)} × ${formatCurrency(rec.unit_price ?? 0)} (${rec.price_list || "يدوي"})`,
         asideLabel: "إجمالي الكمية الأساسية",
         asideValue: el("span", { className: "qty-with-unit" }, [
@@ -2579,12 +2580,12 @@ export function createDailyTransactionsPage(container) {
             },
             {
               label: "سعر الوحدة",
-              value: el("span", { className: "ltr-num", text: formatCurrency(rec.unit_price ?? 0) }),
+              value: renderCurrency(rec.unit_price ?? 0),
               sub: `قائمة الأسعار: ${rec.price_list || "—"}`,
             },
             {
               label: "إجمالي السعر",
-              value: el("span", { className: "ltr-num", text: formatCurrency(rec.total_price ?? 0) }),
+              value: renderCurrency(rec.total_price ?? 0),
               accent: true,
             },
           ],
@@ -2670,11 +2671,11 @@ export function createDailyTransactionsPage(container) {
         { label: "قائمة الأسعار", value: rec.price_list || "—" },
         {
           label: "سعر الوحدة",
-          value: el("span", { className: "ltr-num", text: formatCurrency(rec.unit_price ?? 0) }),
+          value: renderCurrency(rec.unit_price ?? 0),
         },
         {
           label: "إجمالي السعر",
-          value: el("strong", { className: "ltr-num", text: formatCurrency(rec.total_price ?? 0) }),
+          value: renderCurrency(rec.total_price ?? 0, { strong: true }),
         },
         rec.cancel_reason ? { label: "سبب الإلغاء الموثق", value: rec.cancel_reason, fullWidth: true } : null,
         rec.reversed_transaction
@@ -2835,10 +2836,7 @@ export function createDailyTransactionsPage(container) {
               ]),
               el("div", { className: "tx-card-metric tx-card-metric--highlight" }, [
                 el("span", { className: "tx-card-metric-label", text: "الإجمالي" }),
-                el("strong", {
-                  className: "tx-card-metric-val ltr-num",
-                  text: formatCurrency(rec.total_price ?? 0),
-                }),
+                renderCurrency(rec.total_price ?? 0, { strong: true, className: "tx-card-metric-val" }),
               ]),
             ]),
             rec.cancel_reason

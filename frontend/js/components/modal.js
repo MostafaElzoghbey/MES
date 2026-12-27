@@ -1,4 +1,4 @@
-import { clearChildren, el } from "../utils/dom.js";
+import { clearChildren, el, syncOverlayLock } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
 import { hideTooltipImmediate, setTooltip } from "./tooltip.js";
@@ -9,9 +9,7 @@ let activeModalId = 0;
 let activeModalTeardown = null;
 
 function syncBodyOverlayLock() {
-  const sidebarOpen = document.getElementById("sidebar")?.classList.contains("is-open");
-  const modalOpen = Boolean(modalRoot()?.hasChildNodes());
-  document.body.classList.toggle("has-overlay-open", Boolean(sidebarOpen || modalOpen));
+  syncOverlayLock();
 }
 
 export function closeModal() {
@@ -106,6 +104,7 @@ export function getOverflowMenuKeyAction(key) {
 function focusControlFast(target) {
   if (!target) return;
   target.focus({ preventScroll: false });
+  target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   if (target.tagName === "INPUT" && (target.type === "text" || target.type === "number" || target.type === "search")) {
     try {
       if (target.value) target.select();

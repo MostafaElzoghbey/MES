@@ -11,7 +11,7 @@ import {
   systemSettingsService,
 } from "../services/systemSettingsService.js";
 import { THEMES } from "../services/themeService.js";
-import { clearChildren, createSwitchControl, el } from "../utils/dom.js";
+import { clearChildren, createSwitchControl, el, renderCurrency } from "../utils/dom.js";
 import { formatDateTime } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
 
@@ -136,7 +136,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
           el("div", { className: "detail-hero-main" }, [
             el("span", { className: "detail-hero-label", text: "إجمالي قيمة الحركة" }),
             el("div", { className: "detail-hero-value" }, [
-              el("span", { className: "ltr-num", text: "10,880.00 ج.م" }),
+              renderCurrency(10880),
             ]),
             el("span", { className: "detail-hero-sub", text: "8 كرتونة × 1,360.00 ج.م (سعر جملة)" }),
           ]),
@@ -162,7 +162,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
             ]),
             el("div", { className: "tx-live-metric tx-live-metric--total" }, [
               el("span", { className: "tx-live-metric__label", text: "إجمالي السعر" }),
-              el("strong", { className: "tx-live-metric__value ltr-num", text: "10,880.00 ج.م" }),
+              renderCurrency(10880, { strong: true, className: "tx-live-metric__value" }),
             ]),
           ]),
           el("div", { className: "tx-live-summary__receipt-rows" }, [
@@ -216,7 +216,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
               ]),
               el("div", { className: "detail-item" }, [
                 el("span", { className: "detail-item-label", text: "سعر الوحدة" }),
-                el("div", { className: "detail-item-value ltr-num", text: "1,360.00 ج.م" }),
+                el("div", { className: "detail-item-value" }, [renderCurrency(1360)]),
               ]),
             ]),
           ]),
@@ -484,6 +484,12 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
       return card;
     }));
 
+    const mobileStylesNote = el("div", { className: "bulk-info-banner settings-mobile-note" }, [
+      el("span", {
+        text: "على شاشات الهواتف الصغيرة (≤ 760px): تتوحّد الأنماط الأربعة تلقائياً في لوحة سفلية مريحة للمس (Bottom Sheet) مع الإبقاء على الكثافة الأعلى في وضع «مساحة العمل المضغوطة».",
+      }),
+    ]);
+
     const modalSection = el("section", { className: "settings-section" }, [
       el("div", { className: "settings-section-head" }, [
         el("div", { className: "settings-section-title-group" }, [
@@ -494,7 +500,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
           ]),
         ]),
       ]),
-      el("div", { className: "settings-section-body" }, [stylesGrid]),
+      el("div", { className: "settings-section-body" }, [stylesGrid, mobileStylesNote]),
     ]);
 
     const themeCards = new Map();
