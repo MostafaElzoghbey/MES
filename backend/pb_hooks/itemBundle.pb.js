@@ -67,6 +67,7 @@ routerAdd("GET", "/api/item-unit-usage/{id}", (e) => {
     }
   };
 
+  const { isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
   try {
     const txCol = $app.findCollectionByNameOrId("dailyTransactions");
     if (txCol) {
@@ -82,8 +83,10 @@ routerAdd("GET", "/api/item-unit-usage/{id}", (e) => {
         markUsed(txRows[i].getString("unit"), "حركات يومية");
       }
     }
-  } catch (_) {
-    // ignore missing collection
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      return e.json(500, { message: "تعذر فحص استخدام الوحدات في سجل الحركات اليومية." });
+    }
   }
 
   try {
@@ -101,9 +104,15 @@ routerAdd("GET", "/api/item-unit-usage/{id}", (e) => {
           try {
             list = JSON.parse(raw);
           } catch (_) {
-            list = [];
+            return e.json(500, {
+              message: `تعذر فحص استخدام الوحدات في وصفة التصنيع "${recipeName}" لأن بياناتها تالفة.`,
+            });
           }
-          if (!Array.isArray(list)) continue;
+          if (!Array.isArray(list)) {
+            return e.json(500, {
+              message: `تعذر فحص استخدام الوحدات في وصفة التصنيع "${recipeName}" لأن صيغتها غير صالحة.`,
+            });
+          }
           for (let j = 0; j < list.length; j++) {
             const line = list[j];
             if (line && String(line.item || "").trim() === itemId) {
@@ -113,8 +122,10 @@ routerAdd("GET", "/api/item-unit-usage/{id}", (e) => {
         }
       }
     }
-  } catch (_) {
-    // ignore missing collection
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      return e.json(500, { message: "تعذر فحص استخدام الوحدات في وصفات التصنيع." });
+    }
   }
 
   return e.json(200, {

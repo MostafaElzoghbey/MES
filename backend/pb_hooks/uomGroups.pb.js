@@ -157,6 +157,7 @@ onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
 
+  const { isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
   try {
     const itemsCol = $app.findCollectionByNameOrId("items");
     if (itemsCol && itemsCol.fields.getByName("uom_group")) {
@@ -176,6 +177,9 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط قالب الوحدات بالأصناف بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
   return e.next();

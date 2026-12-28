@@ -106,49 +106,58 @@ export const itemsService = {
     });
   },
 
-  async saveWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = [] } = {}) {
-    const cleanItem = {
-      name: normalizeText(item.name),
-      item_set: normalizeText(item.item_set),
-      item_family: normalizeText(item.item_family) || "",
-      uom_group: normalizeText(item.uom_group) || "",
-      item_code: normalizeText(toWesternDigits(item.item_code || "")),
-      barcode: normalizeBarcodeValue(item.barcode || ""),
-      net_weight: normalizeNetWeightForSave(item.net_weight),
-      notes: normalizeText(item.notes),
-      ...(Object.prototype.hasOwnProperty.call(item, "is_active")
-        ? { is_active: Boolean(item.is_active) }
-        : {}),
-    };
-    const cleanBase = baseUnit
-      ? {
-          unit: normalizeText(baseUnit.unit),
-          purchase_price: baseUnit.purchase_price ?? "",
-          retail_price: baseUnit.retail_price ?? "",
-          wholesale_price: baseUnit.wholesale_price ?? "",
-          special_price: baseUnit.special_price ?? "",
-          barcode: normalizeBarcodeValue(baseUnit.barcode || ""),
-          notes: normalizeText(baseUnit.notes || ""),
-        }
-      : null;
-    const cleanSubs = (Array.isArray(subUnits) ? subUnits : []).map((s) => ({
-      ...(s.id ? { id: normalizeText(s.id) } : {}),
-      unit: normalizeText(s.unit),
-      conversion_factor: s.conversion_factor,
-      purchase_price: s.purchase_price ?? "",
-      retail_price: s.retail_price ?? "",
-      wholesale_price: s.wholesale_price ?? "",
-      special_price: s.special_price ?? "",
-      barcode: normalizeBarcodeValue(s.barcode || ""),
-      notes: normalizeText(s.notes || ""),
-    }));
+  async saveWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = undefined } = {}) {
+    const hasOwn = (obj, key) =>
+      Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
+    const isEdit = Boolean(existingItemId);
 
-    return pbClient.saveItemWithUnits({
-      existingItemId,
-      item: cleanItem,
-      baseUnit: cleanBase,
-      subUnits: cleanSubs,
-    });
+    const cleanItem = {};
+    if (!isEdit || hasOwn(item, "name")) cleanItem.name = normalizeText(item.name);
+    if (!isEdit || hasOwn(item, "item_set")) cleanItem.item_set = normalizeText(item.item_set);
+    if (!isEdit || hasOwn(item, "item_family")) cleanItem.item_family = normalizeText(item.item_family) || "";
+    if (!isEdit || hasOwn(item, "uom_group")) cleanItem.uom_group = normalizeText(item.uom_group) || "";
+    if (!isEdit || hasOwn(item, "item_code")) cleanItem.item_code = normalizeText(toWesternDigits(item.item_code || ""));
+    if (!isEdit || hasOwn(item, "barcode")) cleanItem.barcode = normalizeBarcodeValue(item.barcode || "");
+    if (!isEdit || hasOwn(item, "net_weight")) cleanItem.net_weight = normalizeNetWeightForSave(item.net_weight);
+    if (hasOwn(item, "notes")) cleanItem.notes = normalizeText(item.notes);
+    if (hasOwn(item, "is_active")) cleanItem.is_active = Boolean(item.is_active);
+
+    const cleanRelationFields = (src, { includeId = false, includeFactor = false, allowPartial = false } = {}) => {
+      const out = {};
+      if (includeId && hasOwn(src, "id") && src.id) out.id = normalizeText(src.id);
+      if (!allowPartial || hasOwn(src, "unit")) out.unit = normalizeText(src.unit);
+      if (includeFactor && (!allowPartial || hasOwn(src, "conversion_factor"))) {
+        out.conversion_factor = src.conversion_factor;
+      }
+      for (const pk of ["purchase_price", "retail_price", "wholesale_price", "special_price"]) {
+        if (hasOwn(src, pk)) out[pk] = src[pk];
+      }
+      if (hasOwn(src, "barcode")) out.barcode = normalizeBarcodeValue(src.barcode || "");
+      if (hasOwn(src, "notes")) out.notes = normalizeText(src.notes);
+      return out;
+    };
+
+    const cleanBase = baseUnit
+      ? cleanRelationFields(baseUnit, { allowPartial: isEdit })
+      : null;
+
+    let cleanSubs = undefined;
+    if (subUnits !== undefined) {
+      if (!Array.isArray(subUnits)) {
+        throw new Error("قائمة الوحدات الفرعية (subUnits) يجب أن تكون مصفوفة صالحة.");
+      }
+      cleanSubs = subUnits.map((s) =>
+        cleanRelationFields(s, {
+          includeId: true,
+          includeFactor: true,
+          allowPartial: Boolean(isEdit && s && s.id),
+        })
+      );
+    }
+
+    const req = { existingItemId, item: cleanItem, baseUnit: cleanBase };
+    if (cleanSubs !== undefined) req.subUnits = cleanSubs;
+    return pbClient.saveItemWithUnits(req);
   },
 
   async getUnitUsage(itemId) {

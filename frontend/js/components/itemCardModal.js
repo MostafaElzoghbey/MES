@@ -40,6 +40,91 @@ function priceToInput(val) {
   return Number.isFinite(num) && num > 0 ? String(num) : "";
 }
 
+/**
+ * Pure helper for applying a UoM Group template onto existing item sub-unit drafts.
+ * - Matches existing rows by unit ID to preserve relation `id`, prices, barcodes, and touched state.
+ * - Keeps locked/used rows intact even if absent from the template (prevents delete failures & data loss).
+ * - Marks newly introduced template rows with `fromTemplate: true` so "مسح القالب" removes ONLY template rows.
+ */
+export function mergeUomTemplateSubUnits({
+  existingDrafts = [],
+  templateSubs = [],
+  lockedUnitIds = [],
+} = {}) {
+  const lockedSet = new Set(
+    (Array.isArray(lockedUnitIds) ? lockedUnitIds : []).map((id) => normalizeText(id)).filter(Boolean)
+  );
+  const existingByUnit = new Map();
+  const manualOrSavedDrafts = [];
+
+  for (const d of Array.isArray(existingDrafts) ? existingDrafts : []) {
+    if (!d) continue;
+    const uId = normalizeText(d.unit);
+    if (uId) existingByUnit.set(uId, d);
+    manualOrSavedDrafts.push(d);
+  }
+
+  const next = [];
+  const usedUnits = new Set();
+
+  for (const s of Array.isArray(templateSubs) ? templateSubs : []) {
+    const unitId = normalizeText(s?.unit || "");
+    if (!unitId || usedUnits.has(unitId)) continue;
+    usedUnits.add(unitId);
+
+    const tplFactor =
+      s?.conversion_factor !== undefined && s?.conversion_factor !== null
+        ? String(s.conversion_factor)
+        : "";
+    const existing = existingByUnit.get(unitId);
+
+    if (existing) {
+      const isLocked = Boolean(existing.id && lockedSet.has(unitId));
+      const factorChanged = !isLocked && tplFactor && normalizeText(existing.conversion_factor) !== normalizeText(tplFactor);
+      const nextTouched = { ...(existing.touched || {}) };
+      if (factorChanged) nextTouched.conversion_factor = true;
+      next.push({
+        ...existing,
+        conversion_factor: isLocked ? existing.conversion_factor : (tplFactor || existing.conversion_factor),
+        touched: nextTouched,
+      });
+    } else {
+      next.push({
+        id: "",
+        unit: unitId,
+        conversion_factor: tplFactor,
+        purchase_price: "",
+        retail_price: "",
+        wholesale_price: "",
+        special_price: "",
+        barcode: "",
+        showPrices: false,
+        fromTemplate: true,
+        touched: {},
+      });
+    }
+  }
+
+  // Preserve saved relations and manual non-template drafts not listed in the template
+  // so applying a template never silently drops locked rows, prices, or barcodes.
+  for (const d of manualOrSavedDrafts) {
+    const unitId = normalizeText(d.unit);
+    if (unitId && usedUnits.has(unitId)) continue;
+    const hasSavedId = Boolean(d.id);
+    const isLocked = Boolean(hasSavedId && unitId && lockedSet.has(unitId));
+    const hasCustomData = Boolean(
+      !d.fromTemplate
+      && (PRICE_FIELD_META.some((p) => String(d[p.key] || "").trim() !== "") || normalizeBarcodeValue(d.barcode || ""))
+    );
+    if (isLocked || hasSavedId || hasCustomData) {
+      next.push(d);
+      if (unitId) usedUnits.add(unitId);
+    }
+  }
+
+  return next;
+}
+
 const MRU_ITEM_SET_KEY = "mes_mru_item_set";
 
 function readMruItemSet(validSets = []) {
@@ -119,7 +204,20 @@ export function openItemCardModal({
     special_price: priceToInput(rel.special_price),
     barcode: isEdit ? normalizeBarcodeValue(rel.barcode || "") : "",
     showPrices: PRICE_FIELD_META.some((p) => Number(rel[p.key]) > 0) || Boolean(isEdit && rel.barcode),
+    fromTemplate: false,
+    touched: {},
   }));
+
+  let subUnitsMutated = false;
+  const baseUnitTouched = {
+    unit: false,
+    purchase_price: false,
+    retail_price: false,
+    wholesale_price: false,
+    special_price: false,
+    barcode: false,
+  };
+  const initialBaseUnitId = normalizeText(sourceBaseRel?.unit || "");
 
   const subCombos = [];
   let submitting = false;
@@ -364,7 +462,10 @@ export function openItemCardModal({
         });
       },
     },
-    onChange: () => {
+    onChange: (val) => {
+      if (normalizeText(val) !== initialBaseUnitId) {
+        baseUnitTouched.unit = true;
+      }
       subCombos.forEach((entry) => entry.updatePreview());
     },
   });
@@ -379,6 +480,9 @@ export function openItemCardModal({
       placeholder: "اختياري",
       value: priceToInput(sourceBaseRel?.[pf.key]),
       "aria-label": `${pf.label} للوحدة الأساسية`,
+      onInput: () => {
+        baseUnitTouched[pf.key] = true;
+      },
     });
   }
 
@@ -388,6 +492,9 @@ export function openItemCardModal({
     maxLength: 80,
     placeholder: "باركود الوحدة الأساسية (اختياري)",
     value: isEdit ? normalizeBarcodeValue(sourceBaseRel?.barcode || "") : "",
+    onInput: () => {
+      baseUnitTouched.barcode = true;
+    },
   });
 
   // ---- UoM Group Template ----
@@ -402,7 +509,7 @@ export function openItemCardModal({
     if (hasExistingCustomUnits) {
       const ok = await confirmDialog({
         title: "تطبيق قالب الوحدات",
-        message: `سيتم استبدال الوحدات الحالية في البطاقة بوحدات قالب "${grp.name}" (معامل التحويل يُنسخ ولا يُربط بشكل حيّ). هل تريد المتابعة؟`,
+        message: `سيتم دمج وحدات قالب "${grp.name}" مع البطاقة مع الحفاظ على الأسعار والباركود والمعرّفات للوحدات المرتبطة مسبقاً (معامل التحويل يُنسخ ولا يُربط بشكل حيّ). هل تريد المتابعة؟`,
         confirmText: "نعم، طبّق القالب",
         cancelText: "إبقاء الحالي",
       });
@@ -412,22 +519,14 @@ export function openItemCardModal({
     if (grp.base_unit) {
       baseUnitCombo.setValue(grp.base_unit, { emit: true });
     }
+    const merged = mergeUomTemplateSubUnits({
+      existingDrafts: subUnitDrafts,
+      templateSubs: grpSubs,
+      lockedUnitIds: Object.keys(unitUsageReasons),
+    });
     subUnitDrafts.length = 0;
-    for (const s of grpSubs) {
-      subUnitDrafts.push({
-        id: "",
-        unit: normalizeText(s.unit || ""),
-        conversion_factor: s.conversion_factor !== undefined && s.conversion_factor !== null
-          ? String(s.conversion_factor)
-          : "",
-        purchase_price: "",
-        retail_price: "",
-        wholesale_price: "",
-        special_price: "",
-        barcode: "",
-        showPrices: false,
-      });
-    }
+    for (const row of merged) subUnitDrafts.push(row);
+    subUnitsMutated = true;
     clearTemplateBtn.hidden = false;
     renderSubUnits();
     showToast(`تم تطبيق قالب "${grp.name}" (${formatNumber(grpSubs.length, 0)} وحدة فرعية).`, "info", 2400);
@@ -437,8 +536,9 @@ export function openItemCardModal({
     uomGroupCombo.setValue("", { emit: false });
     applyTemplateBtn.hidden = true;
     clearTemplateBtn.hidden = true;
-    // Remove only template-copied (unsaved) sub-units and reset base unit if unsaved
-    const keptExisting = subUnitDrafts.filter((r) => Boolean(r.id));
+    // Remove ONLY template-copied (unsaved) sub-units; keep all saved/manual rows intact.
+    const keptExisting = subUnitDrafts.filter((r) => Boolean(r.id) || !r.fromTemplate);
+    if (keptExisting.length !== subUnitDrafts.length) subUnitsMutated = true;
     subUnitDrafts.length = 0;
     for (const r of keptExisting) subUnitDrafts.push(r);
     if (!isEdit) {
@@ -566,6 +666,8 @@ export function openItemCardModal({
         },
         onChange: (val) => {
           row.unit = val;
+          row.touched = { ...(row.touched || {}), unit: true };
+          subUnitsMutated = true;
           updatePreview();
         },
       });
@@ -581,6 +683,8 @@ export function openItemCardModal({
         "aria-label": `معامل التحويل ${idx + 1}`,
         onInput: () => {
           row.conversion_factor = factorInput.value;
+          row.touched = { ...(row.touched || {}), conversion_factor: true };
+          subUnitsMutated = true;
           updatePreview();
         },
       });
@@ -601,6 +705,8 @@ export function openItemCardModal({
               value: row[pf.key],
               onInput: (e) => {
                 row[pf.key] = e.target.value;
+                row.touched = { ...(row.touched || {}), [pf.key]: true };
+                subUnitsMutated = true;
               },
             }),
           ])
@@ -615,6 +721,8 @@ export function openItemCardModal({
             value: row.barcode,
             onInput: (e) => {
               row.barcode = e.target.value;
+              row.touched = { ...(row.touched || {}), barcode: true };
+              subUnitsMutated = true;
             },
           }),
         ]),
@@ -639,6 +747,7 @@ export function openItemCardModal({
         onClick: () => {
           if (isLockedByUsage) return;
           subUnitDrafts.splice(idx, 1);
+          subUnitsMutated = true;
           renderSubUnits();
         },
       }, [createIcon("trash", { size: 15 })]);
@@ -699,7 +808,10 @@ export function openItemCardModal({
         special_price: "",
         barcode: "",
         showPrices: false,
+        fromTemplate: false,
+        touched: {},
       });
+      subUnitsMutated = true;
       renderSubUnits();
       subCombos[subCombos.length - 1]?.combo?.focus?.({ preventScroll: true });
     },
@@ -985,6 +1097,50 @@ export function openItemCardModal({
       setBusy(true);
 
       const baseUnitId = baseUnitCombo.getValue();
+      const baseUnitPayload = isEdit
+        ? {
+            unit: baseUnitId,
+            ...(baseUnitTouched.purchase_price ? { purchase_price: basePriceInputs.purchase_price.value } : {}),
+            ...(baseUnitTouched.retail_price ? { retail_price: basePriceInputs.retail_price.value } : {}),
+            ...(baseUnitTouched.wholesale_price ? { wholesale_price: basePriceInputs.wholesale_price.value } : {}),
+            ...(baseUnitTouched.special_price ? { special_price: basePriceInputs.special_price.value } : {}),
+            ...(baseUnitTouched.barcode ? { barcode: baseUnitBarcodeInput.value } : {}),
+          }
+        : {
+            unit: baseUnitId,
+            purchase_price: basePriceInputs.purchase_price.value,
+            retail_price: basePriceInputs.retail_price.value,
+            wholesale_price: basePriceInputs.wholesale_price.value,
+            special_price: basePriceInputs.special_price.value,
+            barcode: baseUnitBarcodeInput.value,
+          };
+
+      const activeSubRows = subUnitDrafts.filter((r) => r.unit || String(r.conversion_factor || "").trim());
+      const subUnitsPayload = isEdit && !subUnitsMutated
+        ? undefined
+        : activeSubRows.map((r) => {
+            if (isEdit && r.id) {
+              const t = r.touched || {};
+              const out = { id: r.id };
+              if (t.unit) out.unit = r.unit;
+              if (t.conversion_factor) out.conversion_factor = r.conversion_factor;
+              for (const pf of PRICE_FIELD_META) {
+                if (t[pf.key]) out[pf.key] = r[pf.key];
+              }
+              if (t.barcode) out.barcode = r.barcode;
+              return out;
+            }
+            return {
+              unit: r.unit,
+              conversion_factor: r.conversion_factor,
+              purchase_price: r.purchase_price,
+              retail_price: r.retail_price,
+              wholesale_price: r.wholesale_price,
+              special_price: r.special_price,
+              barcode: r.barcode,
+            };
+          });
+
       const payload = {
         existingItemId: isEdit ? existingItem.id : null,
         item: {
@@ -1000,15 +1156,8 @@ export function openItemCardModal({
             ? {}
             : { is_active: inheritDuplicateActive ? duplicateFrom.is_active !== false : true }),
         },
-        baseUnit: {
-          unit: baseUnitId,
-          purchase_price: basePriceInputs.purchase_price.value,
-          retail_price: basePriceInputs.retail_price.value,
-          wholesale_price: basePriceInputs.wholesale_price.value,
-          special_price: basePriceInputs.special_price.value,
-          barcode: baseUnitBarcodeInput.value,
-        },
-        subUnits: subUnitDrafts.filter((r) => r.unit || String(r.conversion_factor || "").trim()),
+        baseUnit: baseUnitPayload,
+        ...(subUnitsPayload !== undefined ? { subUnits: subUnitsPayload } : {}),
       };
 
       try {

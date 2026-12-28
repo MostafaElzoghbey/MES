@@ -25,6 +25,16 @@ function normalizeBarcode(val) {
     .trim();
 }
 
+function isNotFoundError(err) {
+  const msg = String((err && err.message) || err || "").toLowerCase();
+  return (
+    msg.includes("no rows")
+    || msg.includes("not found")
+    || msg.includes("wasn't found")
+    || msg.includes("doesn't exist")
+  );
+}
+
 function assertUniqueItemCode(appInstance, itemCode, excludeItemId) {
   const code = normalizeCode(itemCode);
   if (!code) return "";
@@ -35,8 +45,9 @@ function assertUniqueItemCode(appInstance, itemCode, excludeItemId) {
   let itemsCol = null;
   try {
     itemsCol = appInstance.findCollectionByNameOrId("items");
-  } catch (_) {
-    return code;
+  } catch (err) {
+    if (isNotFoundError(err)) return code;
+    throw new BadRequestError("تعذر التحقق من تفرد كود الصنف بسبب خطأ في قاعدة البيانات.");
   }
   if (!itemsCol || !itemsCol.fields.getByName("item_code")) return code;
 
@@ -86,6 +97,9 @@ function assertUniqueBarcode(appInstance, rawBarcode, { excludeItemId = "", excl
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول الأصناف بسبب خطأ غير متوقع.");
+    }
   }
 
   try {
@@ -105,7 +119,10 @@ function assertUniqueBarcode(appInstance, rawBarcode, { excludeItemId = "", excl
           try {
             const ownerItem = appInstance.findRecordById("items", rel.getString("item"));
             ownerName = ownerItem ? ownerItem.getString("name") : "";
-          } catch (_) {
+          } catch (ownerErr) {
+            if (!isNotFoundError(ownerErr)) {
+              throw new BadRequestError("تعذر تحديد الصنف المرتبط بالباركود المكرر بسبب خطأ في قاعدة البيانات.");
+            }
             ownerName = "";
           }
           const suffix = ownerName ? ` (الصنف: "${ownerName}")` : "";
@@ -117,6 +134,9 @@ function assertUniqueBarcode(appInstance, rawBarcode, { excludeItemId = "", excl
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول وحدات الأصناف بسبب خطأ غير متوقع.");
+    }
   }
 
   return barcode;

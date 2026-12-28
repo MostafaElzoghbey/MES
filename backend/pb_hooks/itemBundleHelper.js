@@ -40,11 +40,23 @@ function parsePositiveNumber(raw, label) {
   return Math.round(num * 1e6) / 1e6;
 }
 
-function applyRelationPrices(relRec, src) {
-  relRec.set("purchase_price", parseOptionalNonNegNumber(src.purchase_price, "سعر الشراء"));
-  relRec.set("retail_price", parseOptionalNonNegNumber(src.retail_price, "سعر البيع قطاعي"));
-  relRec.set("wholesale_price", parseOptionalNonNegNumber(src.wholesale_price, "سعر البيع جملة"));
-  relRec.set("special_price", parseOptionalNonNegNumber(src.special_price, "سعر خاص"));
+const PRICE_KEYS = [
+  { key: "purchase_price", label: "سعر الشراء" },
+  { key: "retail_price", label: "سعر البيع قطاعي" },
+  { key: "wholesale_price", label: "سعر البيع جملة" },
+  { key: "special_price", label: "سعر خاص" },
+];
+
+function hasField(obj, key) {
+  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
+}
+
+function applyRelationPrices(relRec, src, { isUpdate = false } = {}) {
+  for (let i = 0; i < PRICE_KEYS.length; i++) {
+    const meta = PRICE_KEYS[i];
+    if (isUpdate && !hasField(src, meta.key)) continue;
+    relRec.set(meta.key, parseOptionalNonNegNumber(src ? src[meta.key] : "", meta.label));
+  }
 }
 
 function validateBundleIntraDuplicates({ itemData, baseUnitData, subUnitsData }) {
@@ -90,52 +102,86 @@ function validateBundleIntraDuplicates({ itemData, baseUnitData, subUnitsData })
 }
 
 function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payload = {} }) {
-  const itemInput = (payload && typeof payload.item === "object" && payload.item) || {};
-  const baseInput = (payload && typeof payload.baseUnit === "object" && payload.baseUnit) || null;
-  const hasSubUnitsField = Boolean(
-    payload && Object.prototype.hasOwnProperty.call(payload, "subUnits")
-  );
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new BadRequestError("صيغة بيانات طلب حفظ الصنف غير صالحة.");
+  }
+  const itemInput = payload.item;
+  if (itemInput !== undefined && (itemInput === null || typeof itemInput !== "object" || Array.isArray(itemInput))) {
+    throw new BadRequestError("بيانات الصنف (item) يجب أن تكون كائناً صالحاً.");
+  }
+  const safeItemInput = itemInput || {};
+
+  const hasBaseUnitField = hasField(payload, "baseUnit");
+  const baseInput = payload.baseUnit;
+  if (hasBaseUnitField && (baseInput === null || typeof baseInput !== "object" || Array.isArray(baseInput))) {
+    throw new BadRequestError("بيانات الوحدة الأساسية (baseUnit) يجب أن تكون كائناً صالحاً.");
+  }
+  const safeBaseInput = hasBaseUnitField ? baseInput : null;
+
+  const hasSubUnitsField = hasField(payload, "subUnits");
+  if (hasSubUnitsField && !Array.isArray(payload.subUnits)) {
+    throw new BadRequestError("حقل الوحدات الفرعية (subUnits) يجب أن يكون مصفوفة صالحة؛ لا يُحذف شيء إلا بمصفوفة فارغة صريحة [].");
+  }
   const shouldSyncSubUnits = !existingItemId || hasSubUnitsField;
-  const rawSubUnits = hasSubUnitsField && Array.isArray(payload.subUnits) ? payload.subUnits : [];
+  const rawSubUnits = hasSubUnitsField ? payload.subUnits : [];
 
-  const subUnitsData = shouldSyncSubUnits
-    ? rawSubUnits.filter((row) => {
-        if (!row || typeof row !== "object") return false;
-        const hasUnit = Boolean(normalizeText(row.unit));
-        const hasFactor = row.conversion_factor !== null && row.conversion_factor !== undefined && String(row.conversion_factor).trim() !== "";
-        const hasAnyPrice = ["purchase_price", "retail_price", "wholesale_price", "special_price"].some(
-          (k) => row[k] !== null && row[k] !== undefined && String(row[k]).trim() !== "" && Number(row[k]) > 0
-        );
-        const hasBc = Boolean(normalizeBarcode(row.barcode));
-        return hasUnit || hasFactor || hasAnyPrice || hasBc;
-      })
-    : [];
-
-  const itemData = {
-    name: normalizeText(itemInput.name),
-    item_set: normalizeText(itemInput.item_set),
-    item_family: normalizeText(itemInput.item_family),
-    uom_group: normalizeText(itemInput.uom_group),
-    item_code: normalizeCode(itemInput.item_code),
-    barcode: normalizeBarcode(itemInput.barcode),
-    net_weight: parseOptionalNonNegNumber(itemInput.net_weight, "الوزن الصافي"),
-    notes: normalizeText(itemInput.notes),
-  };
-
-  if (!itemData.name) {
-    throw new BadRequestError("اسم الصنف مطلوب ولا يمكن أن يكون فارغاً.");
+  const subUnitsData = [];
+  if (shouldSyncSubUnits) {
+    for (let i = 0; i < rawSubUnits.length; i++) {
+      const row = rawSubUnits[i];
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        throw new BadRequestError(`بيانات الوحدة الفرعية في السطر رقم ${i + 1} غير صالحة.`);
+      }
+      const hasUnit = Boolean(normalizeText(row.unit));
+      const hasFactor = row.conversion_factor !== null && row.conversion_factor !== undefined && String(row.conversion_factor).trim() !== "";
+      const hasAnyPrice = PRICE_KEYS.some(
+        (m) => row[m.key] !== null && row[m.key] !== undefined && String(row[m.key]).trim() !== "" && Number(row[m.key]) > 0
+      );
+      const hasBc = Boolean(normalizeBarcode(row.barcode));
+      const hasId = Boolean(normalizeText(row.id));
+      if (hasId || hasUnit || hasFactor || hasAnyPrice || hasBc) {
+        subUnitsData.push(row);
+      }
+    }
   }
 
-  const baseUnitId = normalizeText(baseInput && baseInput.unit);
-  if (!baseUnitId) {
+  const isUpdate = Boolean(existingItemId);
+  const itemData = {
+    name: hasField(safeItemInput, "name") ? normalizeText(safeItemInput.name) : undefined,
+    item_set: hasField(safeItemInput, "item_set") ? normalizeText(safeItemInput.item_set) : undefined,
+    item_family: hasField(safeItemInput, "item_family") ? normalizeText(safeItemInput.item_family) : undefined,
+    uom_group: hasField(safeItemInput, "uom_group") ? normalizeText(safeItemInput.uom_group) : undefined,
+    item_code: hasField(safeItemInput, "item_code") ? normalizeCode(safeItemInput.item_code) : undefined,
+    barcode: hasField(safeItemInput, "barcode") ? normalizeBarcode(safeItemInput.barcode) : undefined,
+    net_weight: hasField(safeItemInput, "net_weight")
+      ? parseOptionalNonNegNumber(safeItemInput.net_weight, "الوزن الصافي")
+      : undefined,
+    notes: hasField(safeItemInput, "notes") ? normalizeText(safeItemInput.notes) : undefined,
+  };
+
+  if (!isUpdate || itemData.name !== undefined) {
+    if (!itemData.name) {
+      throw new BadRequestError("اسم الصنف مطلوب ولا يمكن أن يكون فارغاً.");
+    }
+  }
+
+  const baseUnitIdInput = safeBaseInput && hasField(safeBaseInput, "unit")
+    ? normalizeText(safeBaseInput.unit)
+    : undefined;
+  if (!isUpdate && !baseUnitIdInput) {
+    throw new BadRequestError("الوحدة الأساسية للصنف مطلوبة.");
+  }
+  if (isUpdate && safeBaseInput && hasField(safeBaseInput, "unit") && !baseUnitIdInput) {
     throw new BadRequestError("الوحدة الأساسية للصنف مطلوبة.");
   }
 
-  validateBundleIntraDuplicates({
-    itemData,
-    baseUnitData: baseInput,
-    subUnitsData,
-  });
+  if (!isUpdate) {
+    validateBundleIntraDuplicates({
+      itemData: { ...itemData, barcode: itemData.barcode || "" },
+      baseUnitData: safeBaseInput,
+      subUnitsData,
+    });
+  }
 
   let savedItem = null;
   let savedBaseRel = null;
@@ -154,7 +200,7 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
     let existingSubRels = [];
     let existingSubById = new Map();
 
-    if (existingItemId) {
+    if (isUpdate) {
       try {
         itemRec = txApp.findRecordById("items", existingItemId);
       } catch (_) {
@@ -171,6 +217,42 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       baseRel = existingAllRels.find((r) => Boolean(r.getBool("is_base"))) || null;
       existingSubRels = existingAllRels.filter((r) => !r.getBool("is_base"));
       existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
+
+      const effectiveBaseUnit = baseUnitIdInput !== undefined
+        ? baseUnitIdInput
+        : (baseRel ? normalizeText(baseRel.getString("unit")) : "");
+      if (!effectiveBaseUnit) {
+        throw new BadRequestError("الوحدة الأساسية للصنف مطلوبة.");
+      }
+
+      const effectiveItemBarcode = itemData.barcode !== undefined
+        ? itemData.barcode
+        : (itemsCol.fields.getByName("barcode") ? normalizeBarcode(itemRec.getString("barcode")) : "");
+      const effectiveBaseBarcode = safeBaseInput && hasField(safeBaseInput, "barcode")
+        ? normalizeBarcode(safeBaseInput.barcode)
+        : (baseRel && relCol.fields.getByName("barcode") ? normalizeBarcode(baseRel.getString("barcode")) : "");
+
+      const effectiveSubUnitsForValidation = shouldSyncSubUnits
+        ? subUnitsData.map((sub) => {
+            const sid = normalizeText(sub.id);
+            const prev = sid ? existingSubById.get(sid) : null;
+            return {
+              unit: hasField(sub, "unit") ? sub.unit : (prev ? prev.getString("unit") : ""),
+              barcode: hasField(sub, "barcode")
+                ? sub.barcode
+                : (prev && relCol.fields.getByName("barcode") ? prev.getString("barcode") : ""),
+            };
+          })
+        : existingSubRels.map((prev) => ({
+            unit: prev.getString("unit"),
+            barcode: relCol.fields.getByName("barcode") ? prev.getString("barcode") : "",
+          }));
+
+      validateBundleIntraDuplicates({
+        itemData: { barcode: effectiveItemBarcode },
+        baseUnitData: { unit: effectiveBaseUnit, barcode: effectiveBaseBarcode },
+        subUnitsData: effectiveSubUnitsForValidation,
+      });
 
       // Delete removed sub-units BEFORE saving itemRec so any barcode freed
       // by a removed sub-unit can be reused on the item (or base unit) in the same PUT.
@@ -190,27 +272,35 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       }
     } else {
       itemRec = new Record(itemsCol);
-      itemRec.set("is_active", itemInput.is_active !== undefined ? Boolean(itemInput.is_active) : true);
+      itemRec.set("is_active", safeItemInput.is_active !== undefined ? Boolean(safeItemInput.is_active) : true);
     }
 
-    itemRec.set("name", itemData.name);
-    itemRec.set("item_set", itemData.item_set);
-    if (itemsCol.fields.getByName("item_family")) {
-      itemRec.set("item_family", itemData.item_family);
+    if (!isUpdate || itemData.name !== undefined) {
+      itemRec.set("name", itemData.name || "");
     }
-    if (itemsCol.fields.getByName("uom_group")) {
-      itemRec.set("uom_group", itemData.uom_group);
+    if (!isUpdate || itemData.item_set !== undefined) {
+      itemRec.set("item_set", itemData.item_set || "");
     }
-    if (itemsCol.fields.getByName("item_code")) {
-      itemRec.set("item_code", itemData.item_code);
+    if (itemsCol.fields.getByName("item_family") && (!isUpdate || itemData.item_family !== undefined)) {
+      itemRec.set("item_family", itemData.item_family || "");
     }
-    if (itemsCol.fields.getByName("barcode")) {
-      itemRec.set("barcode", itemData.barcode);
+    if (itemsCol.fields.getByName("uom_group") && (!isUpdate || itemData.uom_group !== undefined)) {
+      itemRec.set("uom_group", itemData.uom_group || "");
     }
-    itemRec.set("net_weight", itemData.net_weight);
-    itemRec.set("notes", itemData.notes);
-    if (existingItemId && Object.prototype.hasOwnProperty.call(itemInput, "is_active")) {
-      itemRec.set("is_active", Boolean(itemInput.is_active));
+    if (itemsCol.fields.getByName("item_code") && (!isUpdate || itemData.item_code !== undefined)) {
+      itemRec.set("item_code", itemData.item_code || "");
+    }
+    if (itemsCol.fields.getByName("barcode") && (!isUpdate || itemData.barcode !== undefined)) {
+      itemRec.set("barcode", itemData.barcode || "");
+    }
+    if (!isUpdate || itemData.net_weight !== undefined) {
+      itemRec.set("net_weight", itemData.net_weight !== undefined ? itemData.net_weight : 0);
+    }
+    if (!isUpdate || itemData.notes !== undefined) {
+      itemRec.set("notes", itemData.notes || "");
+    }
+    if (isUpdate && hasField(safeItemInput, "is_active")) {
+      itemRec.set("is_active", Boolean(safeItemInput.is_active));
     }
 
     txApp.save(itemRec);
@@ -218,7 +308,7 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
 
     // On create, items.pb.js auto-creates an empty base relation (unit: "").
     // Reuse and update it in-place rather than duplicating base rows.
-    if (!existingItemId) {
+    if (!isUpdate) {
       existingAllRels = txApp.findRecordsByFilter(
         "itemUnitsRelations",
         "item = {:item}",
@@ -232,25 +322,36 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
     }
 
-    // Save or update base unit relation
-    if (!baseRel) {
+    // Save or update base unit relation (preserve existing fields when omitted on PUT)
+    const baseIsNew = !baseRel;
+    if (baseIsNew) {
       baseRel = new Record(relCol);
       baseRel.set("item", itemRec.id);
       baseRel.set("is_base", true);
       baseRel.set("conversion_factor", 1);
     }
-    baseRel.set("unit", baseUnitId);
-    baseRel.set("conversion_factor", 1);
-    applyRelationPrices(baseRel, baseInput || {});
-    if (relCol.fields.getByName("barcode")) {
-      baseRel.set("barcode", normalizeBarcode(baseInput && baseInput.barcode));
+    if (!isUpdate || baseIsNew || safeBaseInput) {
+      if (baseUnitIdInput !== undefined) {
+        baseRel.set("unit", baseUnitIdInput);
+      }
+      baseRel.set("conversion_factor", 1);
+      if (safeBaseInput) {
+        applyRelationPrices(baseRel, safeBaseInput, { isUpdate: isUpdate && !baseIsNew });
+        if (relCol.fields.getByName("barcode") && (!isUpdate || baseIsNew || hasField(safeBaseInput, "barcode"))) {
+          baseRel.set("barcode", normalizeBarcode(safeBaseInput.barcode));
+        }
+        if (hasField(safeBaseInput, "notes")) {
+          baseRel.set("notes", normalizeText(safeBaseInput.notes));
+        } else if (baseIsNew) {
+          baseRel.set("notes", "");
+        }
+      } else if (baseIsNew) {
+        applyRelationPrices(baseRel, {}, { isUpdate: false });
+        if (relCol.fields.getByName("barcode")) baseRel.set("barcode", "");
+        baseRel.set("notes", "");
+      }
+      txApp.save(baseRel);
     }
-    if (baseInput && Object.prototype.hasOwnProperty.call(baseInput, "notes")) {
-      baseRel.set("notes", normalizeText(baseInput.notes));
-    } else if (baseRel.isNew()) {
-      baseRel.set("notes", "");
-    }
-    txApp.save(baseRel);
     savedBaseRel = baseRel;
     savedRelations.push(baseRel);
 
@@ -262,23 +363,26 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
         const isUpdatingExisting = Boolean(sid && existingSubById.has(sid));
         const subRel = isUpdatingExisting ? existingSubById.get(sid) : new Record(relCol);
 
-        const unitId = normalizeText(sub.unit);
-        const factor = parsePositiveNumber(
-          sub.conversion_factor,
-          `معامل التحويل للوحدة الفرعية رقم ${i + 1}`
-        );
-
         subRel.set("item", itemRec.id);
-        subRel.set("unit", unitId);
         subRel.set("is_base", false);
-        subRel.set("conversion_factor", factor);
-        applyRelationPrices(subRel, sub);
-        if (relCol.fields.getByName("barcode")) {
+
+        if (!isUpdatingExisting || hasField(sub, "unit")) {
+          subRel.set("unit", normalizeText(sub.unit));
+        }
+        if (!isUpdatingExisting || hasField(sub, "conversion_factor")) {
+          const factor = parsePositiveNumber(
+            sub.conversion_factor,
+            `معامل التحويل للوحدة الفرعية رقم ${i + 1}`
+          );
+          subRel.set("conversion_factor", factor);
+        }
+        applyRelationPrices(subRel, sub, { isUpdate: isUpdatingExisting });
+        if (relCol.fields.getByName("barcode") && (!isUpdatingExisting || hasField(sub, "barcode"))) {
           subRel.set("barcode", normalizeBarcode(sub.barcode));
         }
-        if (Object.prototype.hasOwnProperty.call(sub, "notes")) {
+        if (hasField(sub, "notes")) {
           subRel.set("notes", normalizeText(sub.notes));
-        } else if (subRel.isNew()) {
+        } else if (!isUpdatingExisting) {
           subRel.set("notes", "");
         }
         txApp.save(subRel);

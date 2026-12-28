@@ -16,6 +16,7 @@ import {
   OUTPUT_PRODUCT_TYPES,
   buildProductionDetailBody,
   formatRecipeLinesForExcel,
+  getDefaultAccountsForRecipeRole,
   getOutputTargetKey,
   parseRecipeLines,
   parseRecipeLinesFromExcel,
@@ -171,6 +172,24 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       if (matched) return matched.name;
     }
     return resolveProductionOperationRoles(state.operationTypes)[role]?.name || "—";
+  }
+
+  function getOperationTypeOptionsForRole(role, selectedId = "") {
+    const roles = resolveProductionOperationRoles(state.operationTypes);
+    const preferredTone = roles[role]?.tone || (role === "output" ? "production" : "issue");
+    const keepId = normalizeText(selectedId);
+    return (state.operationTypes || [])
+      .filter((op) => op && (op.is_active !== false || normalizeText(op.id) === keepId))
+      .sort((a, b) => {
+        const aMatch = normalizeText(a.tone) === preferredTone ? 0 : 1;
+        const bMatch = normalizeText(b.tone) === preferredTone ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+        return String(a.name || "").localeCompare(String(b.name || ""), "ar");
+      })
+      .map((op) => ({
+        value: op.id,
+        label: op.is_active === false ? `${op.name} (معطلة)` : op.name,
+      }));
   }
 
   function resolveOperationTypeIdInput(rawVal, role) {

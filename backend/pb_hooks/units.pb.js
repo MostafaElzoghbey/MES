@@ -34,25 +34,29 @@ onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
 
+  const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
+
   let relCol = null;
   try {
     relCol = $app.findCollectionByNameOrId("itemUnitsRelations");
-  } catch (_) {
-    return e.next();
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط وحدة القياس بعلاقات الأصناف بسبب خطأ في قاعدة البيانات.");
+    }
   }
-  if (!relCol) return e.next();
+  if (relCol) {
+    const linkedRelations = $app.findRecordsByFilter(
+      "itemUnitsRelations",
+      "unit = {:unit}",
+      "",
+      1,
+      0,
+      { unit: record.id }
+    );
 
-  const linkedRelations = $app.findRecordsByFilter(
-    "itemUnitsRelations",
-    "unit = {:unit}",
-    "",
-    1,
-    0,
-    { unit: record.id }
-  );
-
-  if (linkedRelations.length > 0) {
-    throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في علاقات الأصناف بالوحدات.");
+    if (linkedRelations.length > 0) {
+      throw new BadRequestError("لا يمكن حذف وحدة القياس لأنها مستخدمة في علاقات الأصناف بالوحدات.");
+    }
   }
 
   try {
@@ -72,6 +76,9 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط وحدة القياس بحدود الطلب بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
   try {
@@ -91,9 +98,11 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط وحدة القياس بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
-  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
   assertNotReferencedInRecipes(
     (l) => String(l.unit || "").trim() === record.id,
     (recipeName) => `لا يمكن حذف وحدة القياس لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
@@ -104,9 +113,10 @@ onRecordDelete((e) => {
     if (uomCol) {
       const allGroups = $app.findAllRecords(uomCol);
       for (const grp of allGroups) {
+        const grpName = grp.getString("name");
         if (String(grp.getString("base_unit") || "").trim() === record.id) {
           throw new BadRequestError(
-            `لا يمكن حذف وحدة القياس لأنها الوحدة الأساسية في قالب الوحدات "${grp.getString("name")}".`
+            `لا يمكن حذف وحدة القياس لأنها الوحدة الأساسية في قالب الوحدات "${grpName}".`
           );
         }
         const rawSub = String(grp.getString("sub_units") || "").trim();
@@ -115,14 +125,18 @@ onRecordDelete((e) => {
           try {
             subList = JSON.parse(rawSub);
           } catch (_) {
-            subList = [];
-          }
-          if (
-            Array.isArray(subList)
-            && subList.some((entry) => entry && String(entry.unit || "").trim() === record.id)
-          ) {
             throw new BadRequestError(
-              `لا يمكن حذف وحدة القياس لأنها مستخدمة في قالب الوحدات "${grp.getString("name")}".`
+              `تعذر التحقق من ارتباط وحدة القياس بقالب الوحدات "${grpName}" لأن بيانات الوحدات الفرعية تالفة.`
+            );
+          }
+          if (!Array.isArray(subList)) {
+            throw new BadRequestError(
+              `تعذر التحقق من ارتباط وحدة القياس بقالب الوحدات "${grpName}" لأن صيغة الوحدات الفرعية غير صالحة.`
+            );
+          }
+          if (subList.some((entry) => entry && String(entry.unit || "").trim() === record.id)) {
+            throw new BadRequestError(
+              `لا يمكن حذف وحدة القياس لأنها مستخدمة في قالب الوحدات "${grpName}".`
             );
           }
         }
@@ -130,6 +144,9 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط وحدة القياس بقوالب الوحدات بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
   return e.next();

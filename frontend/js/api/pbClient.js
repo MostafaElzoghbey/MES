@@ -214,14 +214,17 @@ export class PocketBaseClient {
    * Save an item together with its base unit and 0..N sub-unit relations
    * atomically inside one SQLite transaction.
    */
-  async saveItemWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = [] } = {}) {
+  async saveItemWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = undefined } = {}) {
     const isEdit = Boolean(existingItemId);
     const path = isEdit
       ? `/api/items-with-units/${encodeURIComponent(existingItemId)}`
       : "/api/items-with-units";
+    const body = { item };
+    if (baseUnit !== null && baseUnit !== undefined) body.baseUnit = baseUnit;
+    if (subUnits !== undefined) body.subUnits = subUnits;
     return this.request(path, {
       method: isEdit ? "PUT" : "POST",
-      body: JSON.stringify({ item, baseUnit, subUnits }),
+      body: JSON.stringify(body),
     });
   }
 

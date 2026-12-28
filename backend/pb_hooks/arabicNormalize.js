@@ -41,8 +41,15 @@ function assertUniqueNormalizedName(appInstance, collectionName, candidateName, 
   let records = [];
   try {
     records = appInstance.findAllRecords(collectionName);
-  } catch (_) {
-    return;
+  } catch (err) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    const missingCol =
+      msg.includes("no rows")
+      || msg.includes("not found")
+      || msg.includes("wasn't found")
+      || msg.includes("doesn't exist");
+    if (missingCol) return;
+    throw new BadRequestError(`تعذر التحقق من عدم تكرار اسم ${entityLabel} بسبب خطأ في قاعدة البيانات.`);
   }
 
   for (let i = 0; i < records.length; i++) {

@@ -362,4 +362,99 @@ test("Atomic /api/items-with-units endpoint, barcode guards, rollback, and ledge
   const usageJson = await usageRes.json();
   assert.ok(Array.isArray(usageJson.usedUnitIds));
   assert.ok(usageJson.usedUnitIds.includes(u2.id), "Expected u2 to be reported as used in dailyTransactions");
+
+  // 11. Malformed subUnits (null, {}, string) must be rejected with HTTP 400 and delete NOTHING
+  const partialSeedRes = await fetch(BUNDLE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار الحفظ الجزئي", barcode: "BC-PART-MAIN", notes: "ملاحظة الصنف" },
+      baseUnit: {
+        unit: u1.id,
+        purchase_price: 25,
+        retail_price: 40,
+        wholesale_price: 35,
+        special_price: 30,
+        barcode: "BC-PART-BASE",
+        notes: "ملاحظة الأساسية",
+      },
+      subUnits: [
+        {
+          unit: u4.id,
+          conversion_factor: 20,
+          purchase_price: 480,
+          retail_price: 750,
+          wholesale_price: 680,
+          special_price: 600,
+          barcode: "BC-PART-SUB",
+          notes: "ملاحظة الفرعية",
+        },
+      ],
+    }),
+  });
+  assert.equal(partialSeedRes.status, 200);
+  const partialItem = await partialSeedRes.json();
+  const partialSub = partialItem.relations.find((r) => !r.is_base);
+  assert.ok(partialSub);
+
+  for (const badSubUnits of [null, {}, "invalid", 123]) {
+    const badRes = await fetch(`${BUNDLE_URL}/${partialItem.item.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item: { name: "صنف اختبار الحفظ الجزئي" },
+        baseUnit: { unit: u1.id },
+        subUnits: badSubUnits,
+      }),
+    });
+    assert.equal(badRes.status, 400, `Malformed subUnits (${JSON.stringify(badSubUnits)}) must return 400`);
+    const badBody = await badRes.json();
+    assert.match(badBody.message || "", /مصفوفة/);
+  }
+  const relsAfterMalformed = await (await fetch(`${REL_URL}?filter=item='${partialItem.item.id}'`)).json();
+  assert.equal(relsAfterMalformed.totalItems, 2, "Malformed subUnits must not delete any relation");
+
+  // 12. Partial PUT (name-only or omitted notes/prices/barcode) preserves all existing relation data
+  const nameOnlyRes = await fetch(`${BUNDLE_URL}/${partialItem.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار الحفظ الجزئي - معدل" },
+      baseUnit: { unit: u1.id },
+      subUnits: [{ id: partialSub.id }],
+    }),
+  });
+  assert.equal(nameOnlyRes.status, 200);
+  const afterPartial = await nameOnlyRes.json();
+  assert.equal(afterPartial.item.name, "صنف اختبار الحفظ الجزئي - معدل");
+  assert.equal(afterPartial.item.notes, "ملاحظة الصنف");
+  assert.equal(afterPartial.item.barcode, "BC-PART-MAIN");
+  assert.equal(afterPartial.baseRelation.purchase_price, 25);
+  assert.equal(afterPartial.baseRelation.retail_price, 40);
+  assert.equal(afterPartial.baseRelation.wholesale_price, 35);
+  assert.equal(afterPartial.baseRelation.special_price, 30);
+  assert.equal(afterPartial.baseRelation.barcode, "BC-PART-BASE");
+  assert.equal(afterPartial.baseRelation.notes, "ملاحظة الأساسية");
+  const afterPartialSub = afterPartial.relations.find((r) => r.id === partialSub.id);
+  assert.equal(afterPartialSub.conversion_factor, 20);
+  assert.equal(afterPartialSub.purchase_price, 480);
+  assert.equal(afterPartialSub.retail_price, 750);
+  assert.equal(afterPartialSub.wholesale_price, 680);
+  assert.equal(afterPartialSub.special_price, 600);
+  assert.equal(afterPartialSub.barcode, "BC-PART-SUB");
+  assert.equal(afterPartialSub.notes, "ملاحظة الفرعية");
+
+  // Explicit subUnits: [] deletes ONLY unused sub-units
+  const explicitClearRes = await fetch(`${BUNDLE_URL}/${partialItem.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار الحفظ الجزئي - معدل" },
+      subUnits: [],
+    }),
+  });
+  assert.equal(explicitClearRes.status, 200);
+  const relsAfterExplicitClear = await (await fetch(`${REL_URL}?filter=item='${partialItem.item.id}'`)).json();
+  assert.equal(relsAfterExplicitClear.totalItems, 1, "Explicit subUnits: [] must remove unused sub-units");
+  assert.equal(relsAfterExplicitClear.items[0].is_base, true);
 });

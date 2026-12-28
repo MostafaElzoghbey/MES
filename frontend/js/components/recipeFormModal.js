@@ -157,12 +157,14 @@ export function createRecipeLinesSectionEditor({
     );
 
   const getAllowedSetIdsForSide = (side = "from") => {
+    const opId = normalizeText(selectedOperationTypeId);
+    if (!opId) return undefined;
     const op = (dataCtx.operationTypes || []).find(
-      (o) => normalizeText(o.id) === normalizeText(selectedOperationTypeId)
+      (o) => normalizeText(o.id) === opId
     );
-    if (!op) return null;
+    if (!op) return [];
     const raw = side === "from" ? op.allowed_from_sets : op.allowed_to_sets;
-    return Array.isArray(raw) && raw.length > 0 ? raw.filter(Boolean) : null;
+    return Array.isArray(raw) ? raw.filter(Boolean) : [];
   };
 
   const makeBlankLine = () => {

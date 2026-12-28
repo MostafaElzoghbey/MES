@@ -28,7 +28,7 @@ onRecordDelete((e) => {
   const unitId = String(record.getString("unit") || "").trim();
   if (!itemId || !unitId) return e.next();
 
-  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
   assertNotReferencedInRecipes(
     (l) =>
       String(l.item || "").trim() === itemId
@@ -53,6 +53,9 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط هذه الوحدة بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
   return e.next();
@@ -127,7 +130,7 @@ onRecordValidate((e) => {
         throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
       }
       if (origUnitId && (itemId !== origItemId || unitId !== origUnitId)) {
-        const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+        const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
         assertNotReferencedInRecipes(
           (l) =>
             normalizeText(l.item) === origItemId
@@ -151,6 +154,9 @@ onRecordValidate((e) => {
           }
         } catch (err) {
           if (err instanceof BadRequestError) throw err;
+          if (!isNotFoundError(err)) {
+            throw new BadRequestError("تعذر التحقق من ارتباط هذه الوحدة بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+          }
         }
       }
     }

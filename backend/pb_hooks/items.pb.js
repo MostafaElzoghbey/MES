@@ -107,6 +107,8 @@ onRecordDelete((e) => {
   const record = e.record;
   if (!record) return e.next();
 
+  const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
+
   try {
     const txCol = $app.findCollectionByNameOrId("dailyTransactions");
     if (txCol) {
@@ -124,9 +126,11 @@ onRecordDelete((e) => {
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط الصنف بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+    }
   }
 
-  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
   assertNotReferencedInRecipes(
     (l) => String(l.item || "").trim() === record.id,
     (recipeName) => `لا يمكن حذف الصنف لأنه مستخدم في وصفة التصنيع "${recipeName}".`
