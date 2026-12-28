@@ -18,7 +18,7 @@ import {
 } from "../services/reorderLevelsService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
-import { createInlineCreateConfig, openInlineCreate } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated, openInlineCreate } from "../services/inlineCreateRegistry.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -40,6 +40,42 @@ export function createReorderLevelsPage(container) {
     loading: true,
     error: null,
   };
+
+  function upsertInList(list, rec) {
+    if (!rec?.id || !Array.isArray(list)) return;
+    const idx = list.findIndex((x) => x.id === rec.id);
+    if (idx >= 0) list[idx] = rec;
+    else list.push(rec);
+  }
+
+  function handleMasterDataChanged(evt) {
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    if (rec?.id) {
+      if (type === "accountSet") upsertInList(state.accountSets, rec);
+      if (type === "account") {
+        upsertInList(state.allAccounts, rec);
+        state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+      }
+      if (type === "item") upsertInList(state.items, rec);
+      if (type === "unit") upsertInList(state.units, rec);
+      if (type === "itemUnitRelation") upsertInList(state.itemUnitsRelations, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) upsertInList(state.itemUnitsRelations, rel);
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    handleMasterDataChanged(evt);
+  });
 
   const warehouseFilterOptions = [];
   const warehouseSelectOptions = [];
@@ -1435,6 +1471,33 @@ export function createReorderLevelsPage(container) {
           carryOver: true,
         },
         {
+          key: "source_warehouse",
+          label: "المخزن الممول",
+          type: "enum",
+          required: false,
+          options: warehouseSelectOptions,
+          placeholder: "اختياري (عند النقل)...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "account",
+            label: "إضافة مخزن ممول",
+            getContext: () => ({
+              accounts: state.allAccounts,
+              accountSets: state.accountSets,
+              onlyStockHolding: true,
+              sideLabel: "المخزن الممول",
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.allAccounts.some((a) => a.id === record.id)) state.allAccounts.push(record);
+              state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+              syncOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
           key: "item",
           label: "الصنف",
           type: "enum",
@@ -1450,6 +1513,7 @@ export function createReorderLevelsPage(container) {
               items: state.items,
               units: state.units,
               relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
             }),
             onCreated: ({ record, meta, select }) => {
               if (!record?.id) return;
@@ -1473,14 +1537,20 @@ export function createReorderLevelsPage(container) {
           placeholder: "اختر الوحدة...",
           carryOver: true,
           inlineCreate: createInlineCreateConfig({
-            entity: "unit",
-            label: "إضافة وحدة",
-            getContext: () => ({ units: state.units }),
+            entity: "itemUnitRelation",
+            label: "إضافة / تعيين وحدة للصنف",
+            getContext: ({ rowData }) => ({
+              itemId: rowData?.item || "",
+              item: state.items.find((i) => i.id === rowData?.item) || null,
+              units: state.units,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
             onCreated: ({ record, select }) => {
               if (!record?.id) return;
-              if (!state.units.some((u) => u.id === record.id)) state.units.push(record);
+              upsertInList(state.itemUnitsRelations, record);
               syncOptions();
-              select?.setValue(record.id, { emit: true });
+              if (record.unit) select?.setValue(record.unit, { emit: true });
             },
           }),
         },

@@ -27,6 +27,7 @@ const BUILTIN_CONTEXT_SHORTCUTS = [
       { label: "لصق صفوف وأعمدة مباشرة من Excel", keys: "Ctrl+V" },
       { label: "تكرار بيانات السطر الحالي للسطر التالي", keys: "Ctrl+D" },
       { label: "الإنشاء الفوري في الأعمدة المعلَّمة بـ (+)", keys: "Alt+C" },
+      { label: "تعديل السجل المختار في الأعمدة الداعمة للتعديل السريع", keys: "Alt+E" },
       { label: "حفظ جميع الصفوف المدخلة دفعة واحدة", keys: "Ctrl+Enter" },
       { label: "التنقل بين الخلايا كجدول بيانات (فوق/تحت/يمين/يسار)", keys: "ArrowUp", altKeys: ["ArrowLeft"] },
     ],

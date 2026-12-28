@@ -338,7 +338,7 @@ export function createMultiSelect({
     isOpen = true;
     searchInput.value = "";
     syncSearchVisibility();
-    popover.style.zIndex = String(getTopOverlayZIndex() + 10);
+    popover.style.zIndex = String(getTopOverlayZIndex());
     document.body.appendChild(popover);
     syncTriggerUi();
     renderList();
@@ -390,6 +390,7 @@ export function createMultiSelect({
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineCreate("");
       return;
     }
@@ -411,6 +412,7 @@ export function createMultiSelect({
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineCreate(searchInput.value);
       return;
     }
@@ -429,6 +431,7 @@ export function createMultiSelect({
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineCreate(searchInput.value);
       return;
     }

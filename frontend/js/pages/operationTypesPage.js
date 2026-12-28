@@ -14,8 +14,9 @@ import {
 } from "../services/operationTypesService.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { createDuplicateWarningBanner } from "../components/duplicateWarningBanner.js";
+import { createMultiSelect } from "../components/multiSelect.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
-import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
@@ -32,6 +33,30 @@ export function createOperationTypesPage(container) {
     loading: true,
     error: null,
   };
+
+  function upsertStateRecord(list, rec) {
+    if (!rec?.id || !Array.isArray(list)) return;
+    const idx = list.findIndex((x) => x.id === rec.id);
+    if (idx >= 0) list[idx] = rec;
+    else list.push(rec);
+  }
+
+  function handleMasterDataChanged(evt) {
+    const rec = evt?.record;
+    const type = evt?.type || evt?.entity;
+    if (!rec?.id) return;
+    if (type === "accountSet") upsertStateRecord(state.accountSets, rec);
+    if (type === "account") upsertStateRecord(state.accounts, rec);
+    if (type === "operationType") upsertStateRecord(state.operationTypes, rec);
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    handleMasterDataChanged(evt);
+  });
 
   function getAccountSetOptions(selectedIds = []) {
     const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
@@ -410,8 +435,12 @@ export function createOperationTypesPage(container) {
           onMasterDataChanged: ({ type, record }) => {
             if (type === "accountSet") {
               mergeAccountSet(record);
-              fromChecklistRef?.refresh();
-              toChecklistRef?.refresh();
+              fromSetsMulti?.setOptions(getAccountSetOptions([...selectedFromSets]), {
+                values: [...selectedFromSets],
+              });
+              toSetsMulti?.setOptions(getAccountSetOptions([...selectedToSets]), {
+                values: [...selectedToSets],
+              });
             }
           },
         }),
@@ -461,119 +490,93 @@ export function createOperationTypesPage(container) {
       onChange: () => updateOpSummaryUI(),
     });
 
-    function createSetsChecklist(selectedSet, onChange) {
-      const box = el("div", { className: "op-sets-checklist" });
-      const summaryEl = el("span", { className: "op-sets-checklist__summary" });
-      const grid = el("div", { className: "op-sets-checklist__grid" });
+    let fromSetsMulti = null;
+    let toSetsMulti = null;
 
-      function getActiveSets() {
-        return (state.accountSets || []).filter(
-          (s) => s.is_active !== false || selectedSet.has(s.id)
-        );
-      }
-
-      function updateSummary() {
-        const activeSets = getActiveSets();
-        const allSelected =
-          activeSets.length > 0 && activeSets.every((s) => selectedSet.has(s.id));
-        summaryEl.textContent =
-          selectedSet.size === 0
-            ? "لم تُحدَّد فئات — اختر فئة واحدة على الأقل"
-            : allSelected
-              ? `جميع الفئات محددة (${formatNumber(activeSets.length, 0)})`
-              : `محدد: ${formatNumber(selectedSet.size, 0)} فئة`;
-      }
-
-      function renderItems() {
-        const activeSets = getActiveSets();
-        grid.replaceChildren(
-          ...activeSets.map((s) => {
-            const cb = el("input", {
-              type: "checkbox",
-              checked: selectedSet.has(s.id),
-            });
-            cb.addEventListener("change", () => {
-              if (cb.checked) selectedSet.add(s.id);
-              else selectedSet.delete(s.id);
-              updateSummary();
-              onChange();
-            });
-            return el("label", { className: "op-sets-checklist__item" }, [
-              cb,
-              el("span", { text: s.name }),
-            ]);
-          })
-        );
-        updateSummary();
-      }
-
-      const addSetInline = createInlineCreateConfig({
-        entity: "accountSet",
-        label: "+ فئة حساب",
-        getContext: () => ({ accountSets: state.accountSets }),
-        onCreated: ({ record }) => {
-          mergeAccountSet(record);
-          if (record?.id) {
-            selectedSet.add(record.id);
-          }
-          fromChecklistRef?.refresh();
-          toChecklistRef?.refresh();
-          onChange();
-          updateOpSummaryUI();
-        },
-      });
-
-      const headerBar = el("div", { className: "op-sets-checklist__bar" }, [
-        summaryEl,
-        el("div", { className: "op-sets-checklist__actions" }, [
-          el("button", {
-            type: "button",
-            className: "op-sets-checklist__clear modal-skip-enter",
-            text: "+ فئة حساب",
-            title: "إضافة فئة حساب جديدة",
-            onClick: () => addSetInline.onCreate({ query: "" }),
-          }),
-          el("button", {
-            type: "button",
-            className: "op-sets-checklist__clear",
-            text: "تحديد الكل",
-            onClick: () => {
-              for (const s of getActiveSets()) selectedSet.add(s.id);
-              grid.querySelectorAll("input[type='checkbox']").forEach((cb) => {
-                cb.checked = true;
-              });
-              updateSummary();
-              onChange();
-            },
-          }),
-        ]),
-      ]);
-
-      box.append(headerBar, grid);
-      renderItems();
-      return { element: box, refresh: renderItems };
-    }
-
-    fromChecklistRef = createSetsChecklist(selectedFromSets, () => {
+    function syncAccountDropdowns() {
       populateAccountCombo(
         defaultFromCombo,
         [...selectedFromSets],
         undefined,
         "تلقائي (MRU / مخزن المصدر)"
       );
-    });
-
-    toChecklistRef = createSetsChecklist(selectedToSets, () => {
       populateAccountCombo(
         defaultToCombo,
         [...selectedToSets],
         undefined,
         "تلقائي (MRU / بدون افتراضي)"
       );
-    });
+    }
 
-    const fromSetsChecklist = fromChecklistRef.element;
-    const toSetsChecklist = toChecklistRef.element;
+    function createSetsMultiControl(selectedSet, placeholderText, ariaText, onChange) {
+      const getOpts = () => getAccountSetOptions([...selectedSet]);
+      const multi = createMultiSelect({
+        options: getOpts(),
+        values: [...selectedSet],
+        placeholder: placeholderText,
+        searchPlaceholder: "ابحث عن فئة حساب...",
+        allSelectedLabel: "كل الفئات النشطة",
+        ariaLabel: ariaText,
+        inlineCreate: createInlineCreateConfig({
+          entity: "accountSet",
+          label: "إضافة فئة حساب جديدة",
+          getContext: () => ({ accountSets: state.accountSets }),
+          onCreated: ({ record, addValue }) => {
+            mergeAccountSet(record);
+            if (record?.id) {
+              selectedSet.add(record.id);
+              addValue?.(record.id);
+            }
+            fromSetsMulti?.setOptions(getAccountSetOptions([...selectedFromSets]), {
+              values: [...selectedFromSets],
+            });
+            toSetsMulti?.setOptions(getAccountSetOptions([...selectedToSets]), {
+              values: [...selectedToSets],
+            });
+            onChange();
+            updateOpSummaryUI();
+          },
+        }),
+        onChange: (vals) => {
+          selectedSet.clear();
+          for (const v of vals || []) {
+            if (v) selectedSet.add(v);
+          }
+          onChange();
+          updateOpSummaryUI();
+        },
+      });
+      return multi;
+    }
+
+    fromSetsMulti = createSetsMultiControl(
+      selectedFromSets,
+      "اختر فئات المصدر المسموحة...",
+      "الفئات المسموحة في (من حساب)",
+      () =>
+        populateAccountCombo(
+          defaultFromCombo,
+          [...selectedFromSets],
+          undefined,
+          "تلقائي (MRU / مخزن المصدر)"
+        )
+    );
+
+    toSetsMulti = createSetsMultiControl(
+      selectedToSets,
+      "اختر فئات الوجهة المسموحة...",
+      "الفئات المسموحة في (إلى حساب)",
+      () =>
+        populateAccountCombo(
+          defaultToCombo,
+          [...selectedToSets],
+          undefined,
+          "تلقائي (MRU / بدون افتراضي)"
+        )
+    );
+
+    const fromSetsChecklist = fromSetsMulti.element;
+    const toSetsChecklist = toSetsMulti.element;
 
     populateAccountCombo(
       defaultFromCombo,
@@ -824,10 +827,6 @@ export function createOperationTypesPage(container) {
     presetCheckbox.addEventListener("change", updateOpSummaryUI);
     presetLabelInput.addEventListener("input", updateOpSummaryUI);
     toneSwatchButtons.forEach((btn) => btn.addEventListener("click", updateOpSummaryUI));
-    fromSetsChecklist.addEventListener("change", updateOpSummaryUI);
-    fromSetsChecklist.addEventListener("click", updateOpSummaryUI);
-    toSetsChecklist.addEventListener("change", updateOpSummaryUI);
-    toSetsChecklist.addEventListener("click", updateOpSummaryUI);
     updateOpSummaryUI();
 
     const close = openModal({
@@ -844,6 +843,8 @@ export function createOperationTypesPage(container) {
       footerEnd: [saveBtn],
       onClose: () => {
         dupBanner.destroy();
+        fromSetsMulti.destroy();
+        toSetsMulti.destroy();
         defaultFromCombo.destroy();
         defaultToCombo.destroy();
       },
@@ -1298,12 +1299,13 @@ export function createOperationTypesPage(container) {
               accountSets: state.accountSets,
               allowedSetIds: Array.isArray(rowData?.allowed_from_sets) ? rowData.allowed_from_sets : [],
               sideLabel: "من حساب",
+              onMasterDataChanged: handleMasterDataChanged,
             }),
             onCreated: ({ record, select, rowData }) => {
               if (!record?.id) return;
               if (!state.accounts.some((a) => a.id === record.id)) state.accounts.push(record);
               const allowed = Array.isArray(rowData?.allowed_from_sets) ? rowData.allowed_from_sets : [];
-              if (allowed.length === 0 || allowed.includes(record.account_set)) {
+              if (allowed.length > 0 && allowed.includes(record.account_set)) {
                 select?.setValue(record.id, { emit: true });
               }
             },
@@ -1324,12 +1326,13 @@ export function createOperationTypesPage(container) {
               accountSets: state.accountSets,
               allowedSetIds: Array.isArray(rowData?.allowed_to_sets) ? rowData.allowed_to_sets : [],
               sideLabel: "إلى حساب",
+              onMasterDataChanged: handleMasterDataChanged,
             }),
             onCreated: ({ record, select, rowData }) => {
               if (!record?.id) return;
               if (!state.accounts.some((a) => a.id === record.id)) state.accounts.push(record);
               const allowed = Array.isArray(rowData?.allowed_to_sets) ? rowData.allowed_to_sets : [];
-              if (allowed.length === 0 || allowed.includes(record.account_set)) {
+              if (allowed.length > 0 && allowed.includes(record.account_set)) {
                 select?.setValue(record.id, { emit: true });
               }
             },

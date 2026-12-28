@@ -3,6 +3,7 @@ import { formatNumber, normalizeText, toWesternDigits } from "../utils/format.js
 import { normalizeBarcodeValue } from "../utils/fuzzyArabic.js";
 import { createIcon } from "../utils/icons.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { resolveStorage } from "../utils/storage.js";
 import { itemsService, validateItemPayload } from "../services/itemsService.js";
 import { parseSubUnits } from "../services/uomGroupsService.js";
 import { createDuplicateWarningBanner } from "./duplicateWarningBanner.js";
@@ -39,6 +40,32 @@ function priceToInput(val) {
   return Number.isFinite(num) && num > 0 ? String(num) : "";
 }
 
+const MRU_ITEM_SET_KEY = "mes_mru_item_set";
+
+function readMruItemSet(validSets = []) {
+  const store = resolveStorage();
+  if (!store) return "";
+  try {
+    const id = normalizeText(store.getItem(MRU_ITEM_SET_KEY) || "");
+    if (!id) return "";
+    return validSets.some((s) => s.id === id && s.is_active !== false) ? id : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function writeMruItemSet(setId) {
+  const clean = normalizeText(setId);
+  if (!clean) return;
+  const store = resolveStorage();
+  if (!store) return;
+  try {
+    store.setItem(MRU_ITEM_SET_KEY, clean);
+  } catch (_) {
+    // ignore storage quota errors
+  }
+}
+
 export function openItemCardModal({
   existingItem = null,
   duplicateFrom = null,
@@ -53,10 +80,12 @@ export function openItemCardModal({
   units = [],
   uomGroups = [],
   relations = [],
+  usedUnitsMap = null,
   onSaved = null,
   onUseExisting = null,
   onMasterDataChanged = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const isEdit = Boolean(existingItem);
   const isDuplicate = Boolean(!isEdit && duplicateFrom);
@@ -98,6 +127,14 @@ export function openItemCardModal({
   let inheritDuplicateActive = isDuplicate;
 
   const errorBanner = el("div", { className: "form-error", hidden: true });
+  const unitUsageReasons = { ...(usedUnitsMap && typeof usedUnitsMap === "object" ? usedUnitsMap : {}) };
+  let isDisposed = false;
+  const legacyMissingBaseNotice = isEdit && (!sourceBaseRel || !normalizeText(sourceBaseRel.unit))
+    ? el("div", {
+        className: "bulk-info-banner",
+        text: "هذا الصنف لا يملك وحدة أساسية معيّنة بعد. اختر الوحدة الأساسية أدناه ثم اضغط حفظ لتفعيل استخدامه في الفواتير والحركات.",
+      })
+    : null;
   const duplicateBanner = isDuplicate
     ? el("div", {
         className: "bulk-info-banner",
@@ -241,18 +278,25 @@ export function openItemCardModal({
   });
   notesInput.value = sourceItem?.notes || "";
 
+  const defaultItemSetId = sourceItem?.item_set
+    ? sourceItem.item_set
+    : (!isEdit && !isDuplicate && currentMode === "compact")
+      ? readMruItemSet(localSets)
+      : "";
+
   const itemSetCombo = createSearchableSelect({
-    options: toSetOptions(sourceItem?.item_set || ""),
-    value: sourceItem?.item_set || "",
+    options: toSetOptions(defaultItemSetId),
+    value: defaultItemSetId,
     placeholder: "بدون فئة (اختياري)...",
     searchPlaceholder: "ابحث عن فئة...",
     ariaLabel: "فئة الصنف",
     inlineCreate: {
       label: "إضافة فئة جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openItemSetQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingSets: localSets,
           onCreated: (created) => {
             if (!localSets.some((s) => s.id === created.id)) localSets.push(created);
@@ -276,9 +320,10 @@ export function openItemCardModal({
     inlineCreate: {
       label: "إضافة عائلة جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openItemFamilyQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingFamilies: localFamilies,
           onCreated: (created) => {
             if (!localFamilies.some((f) => f.id === created.id)) localFamilies.push(created);
@@ -304,9 +349,10 @@ export function openItemCardModal({
     inlineCreate: {
       label: "إضافة وحدة جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openUnitQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingUnits: localUnits,
           onCreated: (created) => {
             registerUnit(created);
@@ -382,8 +428,24 @@ export function openItemCardModal({
         showPrices: false,
       });
     }
+    clearTemplateBtn.hidden = false;
     renderSubUnits();
     showToast(`تم تطبيق قالب "${grp.name}" (${formatNumber(grpSubs.length, 0)} وحدة فرعية).`, "info", 2400);
+  }
+
+  function clearUomGroupTemplate() {
+    uomGroupCombo.setValue("", { emit: false });
+    applyTemplateBtn.hidden = true;
+    clearTemplateBtn.hidden = true;
+    // Remove only template-copied (unsaved) sub-units and reset base unit if unsaved
+    const keptExisting = subUnitDrafts.filter((r) => Boolean(r.id));
+    subUnitDrafts.length = 0;
+    for (const r of keptExisting) subUnitDrafts.push(r);
+    if (!isEdit) {
+      baseUnitCombo.setValue("", { emit: true });
+    }
+    renderSubUnits();
+    showToast("تم مسح قالب الوحدات والوحدات المنسوخة منه.", "info", 2200);
   }
 
   const uomGroupCombo = createSearchableSelect({
@@ -395,9 +457,10 @@ export function openItemCardModal({
     inlineCreate: {
       label: "إنشاء قالب وحدات جديد",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openUomGroupFormModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingGroups: localGroups,
           units: localUnits,
           onUnitCreated: (u) => registerUnit(u),
@@ -416,6 +479,7 @@ export function openItemCardModal({
     },
     onChange: (val) => {
       applyTemplateBtn.hidden = !val;
+      clearTemplateBtn.hidden = !val;
       if (val && !isEdit) {
         applyUomGroupTemplate(val);
       }
@@ -428,6 +492,14 @@ export function openItemCardModal({
     text: "نسخ وحدات القالب الآن",
     hidden: !sourceItem?.uom_group,
     onClick: () => applyUomGroupTemplate(uomGroupCombo.getValue()),
+  });
+
+  const clearTemplateBtn = el("button", {
+    type: "button",
+    className: "btn btn-ghost btn-sm modal-skip-enter",
+    text: "مسح القالب",
+    hidden: !sourceItem?.uom_group,
+    onClick: () => clearUomGroupTemplate(),
   });
 
   // ---- Sub-Units List ----
@@ -449,6 +521,9 @@ export function openItemCardModal({
     }
 
     subUnitDrafts.forEach((row, idx) => {
+      const origUnitId = normalizeText(row.unit);
+      const usageReason = row.id && origUnitId ? (unitUsageReasons[origUnitId] || "") : "";
+      const isLockedByUsage = Boolean(usageReason);
       const previewEl = el("span", { className: "ic-factor-preview" });
       const updatePreview = () => {
         const subName = getUnitName(row.unit);
@@ -467,13 +542,15 @@ export function openItemCardModal({
         value: row.unit,
         placeholder: "اختر وحدة فرعية...",
         searchPlaceholder: "ابحث عن وحدة...",
+        disabled: isLockedByUsage,
         ariaLabel: `الوحدة الفرعية ${idx + 1}`,
-        inlineCreate: {
+        inlineCreate: isLockedByUsage ? null : {
           label: "إضافة وحدة جديدة",
           shortcut: "Alt+C",
-          onCreate: ({ query, select }) => {
+          onCreate: ({ query, select, trigger }) => {
             openUnitQuickModal({
               initialName: query,
+              initialRestoreFocus: trigger || null,
               existingUnits: localUnits,
               onCreated: (created) => {
                 registerUnit(created);
@@ -557,15 +634,33 @@ export function openItemCardModal({
       const removeBtn = el("button", {
         type: "button",
         className: "btn btn-ghost btn-icon modal-skip-enter",
+        disabled: isLockedByUsage,
         "aria-label": `حذف الوحدة الفرعية ${idx + 1}`,
         onClick: () => {
+          if (isLockedByUsage) return;
           subUnitDrafts.splice(idx, 1);
           renderSubUnits();
         },
       }, [createIcon("trash", { size: 15 })]);
-      setTooltip(removeBtn, row.id ? "حذف الوحدة (يُمنع إن كانت مستخدمة في حركات أو وصفات)" : "إزالة السطر");
+      setTooltip(
+        removeBtn,
+        isLockedByUsage
+          ? `لا يمكن حذف أو تغيير هذه الوحدة لأنها مرتبطة بـ: ${usageReason}`
+          : row.id
+            ? "حذف الوحدة (يُمنع إن كانت مستخدمة في حركات أو وصفات)"
+            : "إزالة السطر"
+      );
 
       updatePreview();
+
+      const usageBadge = isLockedByUsage
+        ? el("span", { className: "badge badge-warning", text: "مرتبطة بحركات" })
+        : row.id
+          ? el("span", { className: "badge badge-neutral", text: "مربوطة مسبقاً" })
+          : null;
+      if (usageBadge && isLockedByUsage) {
+        setTooltip(usageBadge, `لا يمكن تغيير الوحدة أو حذفها لأنها مرتبطة بـ: ${usageReason}`);
+      }
 
       subUnitsContainer.appendChild(
         el("div", { className: "ic-subunit-row" }, [
@@ -582,9 +677,7 @@ export function openItemCardModal({
           ]),
           el("div", { className: "ic-subunit-meta-bar" }, [
             previewEl,
-            row.id
-              ? el("span", { className: "badge badge-neutral", text: "مربوطة مسبقاً" })
-              : null,
+            usageBadge,
           ]),
           subPricesWrap,
         ])
@@ -632,6 +725,7 @@ export function openItemCardModal({
 
   function renderFormLayout() {
     clearChildren(formContentHost);
+    if (legacyMissingBaseNotice) formContentHost.appendChild(legacyMissingBaseNotice);
     if (duplicateBanner) formContentHost.appendChild(duplicateBanner);
     formContentHost.appendChild(errorBanner);
 
@@ -657,21 +751,28 @@ export function openItemCardModal({
           ]),
           el("div", { className: "form-row-2" }, [
             el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: "قالب وحدات (اختياري)" }),
+              uomGroupCombo.element,
+            ]),
+            el("div", { className: "form-field" }, [
               el("label", { className: "form-label", text: `${preferredPriceMeta.label} الاسترشادي (اختياري)` }),
               basePriceInputs[preferredPriceMeta.key],
             ]),
+          ]),
+          el("div", { className: "form-row-2" }, [
             el("div", { className: "form-field" }, [
               el("label", { className: "form-label", text: "فئة الصنف (اختياري)" }),
               itemSetCombo.element,
             ]),
+            el("div", { className: "form-field" }, [
+              el("label", { className: "form-label", text: "كود الصنف / باركود (اختياري)" }),
+              initialBarcode ? itemBarcodeInput : itemCodeInput,
+            ]),
           ]),
-          initialBarcode
-            ? el("div", { className: "form-field" }, [
-                el("label", { className: "form-label", text: "الباركود" }),
-                itemBarcodeInput,
-              ])
-            : null,
-          el("div", { className: "ic-compact-footer-link" }, [expandToFullBtn]),
+          el("div", { className: "ic-compact-footer-link" }, [
+            clearTemplateBtn,
+            expandToFullBtn,
+          ]),
         ])
       );
       return;
@@ -728,7 +829,10 @@ export function openItemCardModal({
             el("span", { className: "form-section-num", text: "2" }),
             el("span", { text: "الوحدة الأساسية وقالب الوحدات" }),
           ]),
-          applyTemplateBtn,
+          el("div", { style: "display:flex;gap:0.4rem;flex-wrap:wrap;" }, [
+            clearTemplateBtn,
+            applyTemplateBtn,
+          ]),
         ]),
         el("div", { className: "form-row-2" }, [
           el("div", { className: "form-field" }, [
@@ -909,6 +1013,7 @@ export function openItemCardModal({
 
       try {
         const result = await itemsService.saveWithUnits(payload);
+        if (payload.item.item_set) writeMruItemSet(payload.item.item_set);
         showToast(
           isEdit
             ? `تم تحديث الصنف "${result.item.name}" ووحداته بنجاح.`
@@ -984,9 +1089,11 @@ export function openItemCardModal({
     stackKey: "quick-create:item",
     eyebrow: "الأصناف ووحدات القياس",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     onClose: () => {
+      isDisposed = true;
       dupBanner.destroy();
       itemSetCombo.destroy();
       itemFamilyCombo.destroy();
@@ -999,6 +1106,26 @@ export function openItemCardModal({
   });
 
   if (initialName) dupBanner.checkNow();
+  if (isEdit && existingItem?.id && !usedUnitsMap && typeof itemsService.getUnitUsage === "function") {
+    itemsService
+      .getUnitUsage(existingItem.id)
+      .then((res) => {
+        if (isDisposed || !res?.reasons) return;
+        let changed = false;
+        for (const [uid, reason] of Object.entries(res.reasons)) {
+          if (unitUsageReasons[uid] !== reason) {
+            unitUsageReasons[uid] = reason;
+            changed = true;
+          }
+        }
+        if (changed && currentMode === "full") {
+          renderSubUnits();
+        }
+      })
+      .catch(() => {
+        // non-fatal; server-side guards remain authoritative
+      });
+  }
   if (focusTarget === "base_unit") {
     baseUnitCombo.focus({ preventScroll: true });
   } else if (focusTarget === "barcode") {

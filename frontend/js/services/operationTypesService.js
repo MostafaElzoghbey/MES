@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة أنواع العمليات وقواعد التوجيه والحسابات الافتراضية (Operation Types).
@@ -82,6 +82,14 @@ export function validateOperationTypePayload(
   );
   if (duplicate) {
     return `يوجد نوع عملية مسجل بالفعل بنفس الاسم (${name}).`;
+  }
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = (allOperationTypes || []).find(
+    (item) => item.id !== editingId && normalizeSearchText(item.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد نوع عملية مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
   }
 
   if (defaultPriceList && !DEFAULT_PRICE_LIST_CHOICES.includes(defaultPriceList)) {

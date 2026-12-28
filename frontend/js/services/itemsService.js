@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeSearchText, normalizeText, toWesternDigits } from "../utils/format.js";
 import { normalizeBarcodeValue } from "../utils/fuzzyArabic.js";
 
 /**
@@ -38,6 +38,14 @@ export function validateItemPayload(payload, allItems = [], editingId = null) {
 
   const duplicateName = allItems.find((item) => item.id !== editingId && normalizeText(item.name) === name);
   if (duplicateName) return `يوجد صنف مسجل بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allItems.find(
+    (item) => item.id !== editingId && normalizeSearchText(item.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد صنف مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   if (itemCode) {
     const dupCode = allItems.find(
@@ -141,6 +149,10 @@ export const itemsService = {
       baseUnit: cleanBase,
       subUnits: cleanSubs,
     });
+  },
+
+  async getUnitUsage(itemId) {
+    return pbClient.getItemUnitUsage(itemId);
   },
 
   async toggleActive(item) {

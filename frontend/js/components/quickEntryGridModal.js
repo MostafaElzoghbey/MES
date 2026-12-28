@@ -18,7 +18,7 @@ import {
   validateQuickEntryBatch,
 } from "../utils/quickEntryEngine.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
-import { openModal } from "./modal.js";
+import { getTopOverlayZIndex, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
 import { createSearchableSelect } from "./searchableSelect.js";
 import { setTooltip } from "./tooltip.js";
@@ -489,6 +489,7 @@ export function openQuickEntryGridModal({
       el("div", { className: "qe-lines-popover__head" }, [headerTitle, doneBtn]),
       contentEl,
     ]);
+    popoverEl.style.zIndex = String(getTopOverlayZIndex());
     const popoverHost = triggerEl.closest?.(".modal-dialog") || document.body;
     popoverHost.appendChild(popoverEl);
 
@@ -916,6 +917,21 @@ export function openQuickEntryGridModal({
                     },
                   });
                 },
+                ...(field.inlineCreate.allowEditSelected && typeof field.inlineCreate.onEditSelected === "function"
+                  ? {
+                      onEditSelected: ({ value, option, trigger }) =>
+                        field.inlineCreate.onEditSelected({
+                          value,
+                          option,
+                          trigger,
+                          rowData,
+                          select: {
+                            setValue: (nextId, opts = {}) =>
+                              applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
+                          },
+                        }),
+                    }
+                  : {}),
               }
             : null;
           const combo = createSearchableSelect({
@@ -1023,26 +1039,6 @@ export function openQuickEntryGridModal({
         });
 
         inputEl.addEventListener("keydown", (e) => {
-          if (
-            field.type === "enum"
-            && field.inlineCreate
-            && typeof field.inlineCreate.onCreate === "function"
-            && !isQuickEntryFieldReadOnly(field, rowData)
-            && matchesShortcutEvent(e, field.inlineCreate.shortcut || "Alt+C")
-          ) {
-            e.preventDefault();
-            e.stopPropagation();
-            field.inlineCreate.onCreate({
-              query: "",
-              rowData,
-              trigger: inputEl,
-              select: {
-                setValue: (nextId, opts = {}) =>
-                  applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
-              },
-            });
-            return;
-          }
           if (e.key === "Escape" && hasMultiSelection()) {
             e.preventDefault();
             e.stopPropagation();

@@ -453,7 +453,7 @@ export function createSearchableSelect({
     isOpen = true;
     searchInput.value = initialQuery;
     activeIndex = -1;
-    popover.style.zIndex = String(getTopOverlayZIndex() + 10);
+    popover.style.zIndex = String(getTopOverlayZIndex());
     document.body.appendChild(popover);
     syncTriggerUi();
     renderOptionsList();
@@ -517,12 +517,14 @@ export function createSearchableSelect({
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineCreate("");
       return;
     }
     if (inlineCreateConfig?.allowEditSelected && matchesShortcutEvent(e, "Alt+E") && currentValue) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineEdit();
       return;
     }
@@ -559,18 +561,21 @@ export function createSearchableSelect({
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineCreate(searchInput.value);
       return;
     }
     if (inlineCreateConfig?.allowEditSelected && matchesShortcutEvent(e, "Alt+E") && currentValue) {
       e.preventDefault();
       e.stopPropagation();
+      e.stopImmediatePropagation();
       invokeInlineEdit();
       return;
     }
     const totalCount = filteredOptions.length + (hasCreateAction() ? 1 : 0);
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      e.stopPropagation();
       if (totalCount > 0) {
         activeIndex = (activeIndex + 1) % totalCount;
         updateHighlight();
@@ -578,6 +583,7 @@ export function createSearchableSelect({
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      e.stopPropagation();
       if (totalCount > 0) {
         activeIndex = (activeIndex - 1 + totalCount) % totalCount;
         updateHighlight();

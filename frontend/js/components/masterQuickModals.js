@@ -36,6 +36,7 @@ export function openUnitQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
@@ -130,6 +131,7 @@ export function openUnitQuickModal({
     stackKey: "quick-create:unit",
     eyebrow: "إنشاء فوري",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => dupBanner.destroy(),
@@ -146,6 +148,7 @@ export function openItemSetQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
@@ -239,6 +242,7 @@ export function openItemSetQuickModal({
     stackKey: "quick-create:itemSet",
     eyebrow: "إنشاء فوري",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => dupBanner.destroy(),
@@ -255,6 +259,7 @@ export function openItemFamilyQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
@@ -348,6 +353,7 @@ export function openItemFamilyQuickModal({
     stackKey: "quick-create:itemFamily",
     eyebrow: "إنشاء فوري",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => dupBanner.destroy(),
@@ -369,6 +375,7 @@ export function openUomGroupFormModal({
   onUpdated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const isEdit = Boolean(existingGroup);
   const isDuplicate = Boolean(!isEdit && duplicateFrom);
@@ -459,9 +466,10 @@ export function openUomGroupFormModal({
     inlineCreate: {
       label: "إضافة وحدة جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openUnitQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingUnits: localUnits,
           onCreated: (created) => {
             registerNewUnit(created);
@@ -518,9 +526,10 @@ export function openUomGroupFormModal({
         inlineCreate: {
           label: "إضافة وحدة جديدة",
           shortcut: "Alt+C",
-          onCreate: ({ query, select }) => {
+          onCreate: ({ query, select, trigger }) => {
             openUnitQuickModal({
               initialName: query,
+              initialRestoreFocus: trigger || null,
               existingUnits: localUnits,
               onCreated: (created) => {
                 registerNewUnit(created);
@@ -752,6 +761,7 @@ export function openUomGroupFormModal({
     stackKey: "quick-create:uomGroup",
     eyebrow: "قوالب وحدات القياس (UoM Groups)",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
     onClose: () => {
@@ -776,6 +786,7 @@ export function openAccountSetQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
@@ -882,6 +893,7 @@ export function openAccountSetQuickModal({
     stackKey: "quick-create:accountSet",
     eyebrow: "إنشاء فوري",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => dupBanner.destroy(),
@@ -896,16 +908,20 @@ export function openAccountQuickModal({
   initialName = "",
   existingAccounts = [],
   accountSets = [],
-  allowedSetIds = null,
+  allowedSetIds = undefined,
   onlyStockHolding = false,
   sideLabel = "",
   onAccountSetCreated = null,
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const localSets = Array.isArray(accountSets) ? [...accountSets] : [];
-  const restrictedIds = Array.isArray(allowedSetIds) && allowedSetIds.length > 0
+  // Distinguish "no restriction intended" (undefined/null => open)
+  // from "explicitly empty restriction" ([] => fail-closed, nothing permitted).
+  const isSetRestricted = Array.isArray(allowedSetIds);
+  const restrictedIds = isSetRestricted
     ? new Set(allowedSetIds.filter(Boolean))
     : null;
 
@@ -919,19 +935,29 @@ export function openAccountQuickModal({
   }
 
   let eligibleSets = getEligibleSets();
+  const hasNoEligibleSets = eligibleSets.length === 0;
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
-  const constraintNote = onlyStockHolding
+  const constraintNote = hasNoEligibleSets && (isSetRestricted || onlyStockHolding)
     ? el("div", {
-        className: "bulk-info-banner",
-        text: "تقييد تلقائي: تُعرض الفئات التي تحمل مخزوناً فقط (مخزن / منفذ بيع / سيارة) لتوافق حدود الطلب.",
+        className: "form-error",
+        text: isSetRestricted && restrictedIds.size === 0
+          ? `لا يمكن إنشاء حساب${sideLabel ? ` لحقل "${sideLabel}"` : ""} لأن قائمة فئات الحسابات المسموحة فارغة. حدّد فئة مسموحة أولاً.`
+          : onlyStockHolding
+            ? "لا توجد فئات حسابات نشطة تحمل مخزوناً متاحة حالياً."
+            : `لا توجد فئات حسابات نشطة مؤهلة${sideLabel ? ` لحقل "${sideLabel}"` : ""} ضمن القيد المحدد.`,
       })
-    : restrictedIds
+    : onlyStockHolding
       ? el("div", {
           className: "bulk-info-banner",
-          text: `تقييد تلقائي${sideLabel ? ` لحقل "${sideLabel}"` : ""}: تُعرض الفئات المسموحة فقط لضمان ظهور الحساب الجديد فوراً داخل القائمة.`,
+          text: "تقييد تلقائي: تُعرض الفئات التي تحمل مخزوناً فقط (مخزن / منفذ بيع / سيارة) لتوافق حدود الطلب.",
         })
-      : null;
+      : restrictedIds
+        ? el("div", {
+            className: "bulk-info-banner",
+            text: `تقييد تلقائي${sideLabel ? ` لحقل "${sideLabel}"` : ""}: تُعرض الفئات المسموحة فقط لضمان ظهور الحساب الجديد فوراً داخل القائمة.`,
+          })
+        : null;
 
   const nameInput = el("input", {
     className: "input",
@@ -981,15 +1007,17 @@ export function openAccountQuickModal({
     placeholder: eligibleSets.length > 0 ? "اختر فئة الحساب..." : "لا توجد فئات متاحة",
     searchPlaceholder: "ابحث عن فئة حساب...",
     required: true,
+    disabled: isSetRestricted && eligibleSets.length === 0,
     ariaLabel: "فئة الحساب",
-    inlineCreate: restrictedIds
+    inlineCreate: isSetRestricted
       ? null
       : {
           label: "إضافة فئة حساب جديدة",
           shortcut: "Alt+C",
-          onCreate: ({ query, select }) => {
+          onCreate: ({ query, select, trigger }) => {
             openAccountSetQuickModal({
               initialName: query,
+              initialRestoreFocus: trigger || null,
               existingSets: localSets,
               defaultStockHolding: onlyStockHolding,
               lockStockHolding: onlyStockHolding,
@@ -1071,6 +1099,7 @@ export function openAccountQuickModal({
     type: "button",
     className: "btn btn-primary",
     text: "إضافة الحساب",
+    disabled: isSetRestricted && hasNoEligibleSets,
   });
 
   const form = el("form", {
@@ -1078,6 +1107,11 @@ export function openAccountQuickModal({
     onSubmit: async (e) => {
       e.preventDefault();
       if (submitting) return;
+      if (isSetRestricted && hasNoEligibleSets) {
+        errorBanner.textContent = "لا توجد فئات حسابات مسموحة لإنشاء هذا الحساب.";
+        errorBanner.hidden = false;
+        return;
+      }
       const payload = {
         name: nameInput.value,
         account_set: accountSetCombo.getValue(),
@@ -1159,6 +1193,7 @@ export function openAccountQuickModal({
     stackKey: "quick-create:account",
     eyebrow: "إنشاء فوري • دليل الحسابات",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => {
@@ -1178,6 +1213,7 @@ export function openProductionLineQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   let submitting = false;
   const errorBanner = el("div", { className: "form-error", hidden: true });
@@ -1271,6 +1307,7 @@ export function openProductionLineQuickModal({
     stackKey: "quick-create:productionLine",
     eyebrow: "إنشاء فوري",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => dupBanner.destroy(),
@@ -1296,6 +1333,7 @@ export function openItemUnitQuickModal({
   onUnitCreated = null,
   onSaved = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const targetItemId = normalizeText(item?.id || itemId);
   const targetItemName = normalizeText(item?.name || itemName || "الصنف");
@@ -1344,9 +1382,10 @@ export function openItemUnitQuickModal({
     inlineCreate: {
       label: "إضافة وحدة جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openUnitQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingUnits: localUnits,
           onCreated: (created) => {
             if (!localUnits.some((u) => u.id === created.id)) localUnits.push(created);
@@ -1515,6 +1554,7 @@ export function openItemUnitQuickModal({
     eyebrow: "وحدات الأصناف",
     skipAutoFocus: Boolean(initialUnitName),
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => unitCombo.destroy(),
@@ -1539,6 +1579,7 @@ export function openOperationTypeQuickModal({
   onCreated = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const localSets = Array.isArray(accountSets) ? [...accountSets] : [];
   const localAccounts = Array.isArray(accounts) ? [...accounts] : [];
@@ -1610,9 +1651,10 @@ export function openOperationTypeQuickModal({
     inlineCreate: {
       label: "إضافة فئة حساب جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, addValue }) => {
+      onCreate: ({ query, addValue, trigger }) => {
         openAccountSetQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingSets: localSets,
           onCreated: (created) => {
             registerNewSet(created);
@@ -1638,9 +1680,10 @@ export function openOperationTypeQuickModal({
     inlineCreate: {
       label: "إضافة فئة حساب جديدة",
       shortcut: "Alt+C",
-      onCreate: ({ query, addValue }) => {
+      onCreate: ({ query, addValue, trigger }) => {
         openAccountSetQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingSets: localSets,
           onCreated: (created) => {
             registerNewSet(created);
@@ -1666,7 +1709,7 @@ export function openOperationTypeQuickModal({
     inlineCreate: {
       label: "إضافة حساب مصدر",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         const allowed = fromSetsMulti.getValue();
         if (allowed.length === 0) {
           showToast("اختر فئة مصدر واحدة على الأقل أولاً قبل إنشاء حساب افتراضي.", "warning", 3000);
@@ -1674,6 +1717,7 @@ export function openOperationTypeQuickModal({
         }
         openAccountQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingAccounts: localAccounts,
           accountSets: localSets,
           allowedSetIds: allowed,
@@ -1699,7 +1743,7 @@ export function openOperationTypeQuickModal({
     inlineCreate: {
       label: "إضافة حساب وجهة",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         const allowed = toSetsMulti.getValue();
         if (allowed.length === 0) {
           showToast("اختر فئة وجهة واحدة على الأقل أولاً قبل إنشاء حساب افتراضي.", "warning", 3000);
@@ -1707,6 +1751,7 @@ export function openOperationTypeQuickModal({
         }
         openAccountQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingAccounts: localAccounts,
           accountSets: localSets,
           allowedSetIds: allowed,
@@ -1854,6 +1899,7 @@ export function openOperationTypeQuickModal({
     stackKey: "quick-create:operationType",
     eyebrow: "إنشاء فوري • قواعد العمليات",
     restoreFocus,
+    initialRestoreFocus,
     body: [form],
     footerEnd: [saveBtn],
     onClose: () => {

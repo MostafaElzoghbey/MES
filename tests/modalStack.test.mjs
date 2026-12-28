@@ -42,7 +42,7 @@ test("modal stack z-index progression and guard helpers enforce layer safety", (
 
   assert.equal(getModalStackDepth(), 0);
   assert.equal(hasModalStackKey("quick-create:item"), false);
-  assert.ok(getTopOverlayZIndex() > MODAL_BASE_Z_INDEX + DEFAULT_MAX_MODAL_DEPTH * MODAL_Z_STEP);
+  assert.equal(getTopOverlayZIndex(), 1100);
 });
 
 test("modal stack, combobox inlineCreate, and overlay layering contracts stay intact", () => {
@@ -52,6 +52,7 @@ test("modal stack, combobox inlineCreate, and overlay layering contracts stay in
   const amSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/actionMenu.js"), "utf8");
   const sysSrc = fs.readFileSync(path.join(ROOT, "frontend/js/pages/systemSettingsPage.js"), "utf8");
   const cssSrc = fs.readFileSync(path.join(ROOT, "frontend/css/modals.css"), "utf8");
+  const compCssSrc = fs.readFileSync(path.join(ROOT, "frontend/css/components.css"), "utf8");
 
   assert.match(modalSrc, /const modalStack = \[\];/);
   assert.match(modalSrc, /layer\.backdrop\.inert = true;/);
@@ -69,6 +70,7 @@ test("modal stack, combobox inlineCreate, and overlay layering contracts stay in
 
   assert.match(amSrc, /getTopOverlayZIndex\(\)/);
   assert.match(sysSrc, /replace:\s*true/);
-  assert.match(cssSrc, /\.toast-container\s*\{\s*z-index:\s*3200;/);
+  assert.match(cssSrc, /\.toast-container\s*\{\s*z-index:\s*3000;/);
+  assert.match(compCssSrc, /\.mes-tooltip\s*\{[^}]*z-index:\s*2900;/);
   assert.match(cssSrc, /\.modal-dialog--nested/);
 });

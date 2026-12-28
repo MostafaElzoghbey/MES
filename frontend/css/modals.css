@@ -2370,7 +2370,7 @@ html:not([data-modal-style="split-receipt"]) .modal-dialog--stylable.modal-dialo
    ========================================================================== */
 
 .toast-container {
-  z-index: 3200;
+  z-index: 3000;
 }
 
 .modal-backdrop.is-covered {
@@ -2810,4 +2810,54 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
   gap: var(--space-3);
   padding-top: 0.25rem;
   border-top: 1px dashed var(--color-border);
+}
+
+.pd-unit-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.pd-assign-unit-btn,
+.tx-missing-unit-btn {
+  align-self: flex-start;
+  font-size: 0.76rem;
+  padding: 0.25rem 0.6rem;
+}
+
+.tx-missing-unit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.3rem;
+  padding: 0.42rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-soft);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 35%, transparent);
+  color: var(--color-warning);
+  font-size: 0.78rem;
+}
+
+.tx-missing-unit-banner[hidden] {
+  display: none;
+}
+
+.item-unit-missing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.16rem 0.52rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 40%, transparent);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.item-unit-missing-badge:hover {
+  background: color-mix(in srgb, var(--color-warning) 18%, var(--color-surface));
 }

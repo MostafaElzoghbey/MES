@@ -4,7 +4,7 @@ import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js"
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
 import { accountsService, validateAccountPayload } from "../services/accountsService.js";
-import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { createDuplicateWarningBanner } from "../components/duplicateWarningBanner.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
 import { confirmDialog, openModal } from "../components/modal.js";
@@ -27,6 +27,21 @@ export function createAccountsPage(container) {
 
   const accountSetFilterOptions = [];
   const accountSetSelectOptions = [];
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    if (type === "accountSet" && rec?.id) {
+      if (!state.accountSets.some((s) => s.id === rec.id)) {
+        state.accountSets.push(rec);
+        syncAccountSetOptions();
+      }
+    }
+  });
 
   function getAccountSetName(account) {
     if (!account) return "—";
@@ -785,9 +800,11 @@ export function createAccountsPage(container) {
           inlineCreate: createInlineCreateConfig({
             entity: "accountSet",
             getContext: () => ({ accountSets: state.accountSets }),
-            onCreated: ({ record }) => {
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
               if (!state.accountSets.some((s) => s.id === record.id)) state.accountSets.push(record);
               syncAccountSetOptions();
+              select?.setValue(record.id, { emit: true });
             },
           }),
         },

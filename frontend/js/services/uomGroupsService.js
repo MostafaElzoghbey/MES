@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeSearchText, normalizeText, toWesternDigits } from "../utils/format.js";
 
 /**
  * خدمة إدارة قوالب/مجموعات وحدات القياس (UoM Groups).
@@ -58,6 +58,14 @@ export function validateUomGroupPayload(payload, allGroups = [], editingId = nul
   );
   if (duplicate) {
     return `يوجد قالب وحدات مسجل بالفعل بنفس الاسم (${name}).`;
+  }
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = (allGroups || []).find(
+    (g) => g.id !== editingId && normalizeSearchText(g.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد قالب وحدات مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
   }
 
   const subUnits = parseSubUnits(payload?.sub_units);

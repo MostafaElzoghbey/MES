@@ -33,6 +33,7 @@ import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 
 const TONE_LABELS = OPERATION_TONE_LABELS;
 const TONE_OPTIONS = OPERATION_TONES.map((t) => ({ value: t.value, label: t.label }));
@@ -54,23 +55,42 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
   };
 
   function syncMasterRecord(evt) {
-    if (!evt?.record?.id) return;
-    const { type, record: rec } = evt;
-    const upsert = (arr) => {
-      const idx = arr.findIndex((x) => x.id === rec.id);
-      if (idx >= 0) arr[idx] = rec;
-      else arr.push(rec);
+    const upsert = (arr, item) => {
+      if (!item?.id) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
     };
-    if (type === "unit") upsert(state.units);
-    if (type === "itemSet") upsert(state.itemSets);
-    if (type === "itemFamily") upsert(state.itemFamilies);
-    if (type === "uomGroup") upsert(state.uomGroups);
-    if (type === "item") upsert(state.items);
-    if (type === "itemUnitRelation") upsert(state.itemUnitsRelations);
-    if (type === "accountSet") upsert(state.accountSets);
-    if (type === "account") upsert(state.accounts);
-    if (type === "operationType") upsert(state.operationTypes);
+    if (evt?.record?.id) {
+      const type = evt.type || evt.entity;
+      const rec = evt.record;
+      if (type === "unit") upsert(state.units, rec);
+      if (type === "itemSet") upsert(state.itemSets, rec);
+      if (type === "itemFamily") upsert(state.itemFamilies, rec);
+      if (type === "uomGroup") upsert(state.uomGroups, rec);
+      if (type === "item") upsert(state.items, rec);
+      if (type === "itemUnitRelation") upsert(state.itemUnitsRelations, rec);
+      if (type === "accountSet") upsert(state.accountSets, rec);
+      if (type === "account") upsert(state.accounts, rec);
+      if (type === "operationType") upsert(state.operationTypes, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) {
+      upsert(state.itemUnitsRelations, rel);
+    }
   }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    syncMasterRecord(evt);
+  });
 
   function getItemMap() {
     return new Map((state.items || []).map((it) => [it.id, it]));
@@ -784,6 +804,22 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           getOptions: () => getOperationTypeOptionsForRole("input"),
           defaultValue: () => resolveProductionOperationRoles(state.operationTypes).input.id || "",
           carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "operationType",
+            label: "إضافة نوع عملية",
+            getContext: () => ({
+              operationTypes: state.operationTypes,
+              accountSets: state.accountSets,
+              accounts: state.accounts,
+              defaultTone: "issue",
+              onMasterDataChanged: syncMasterRecord,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              syncMasterRecord({ type: "operationType", record });
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "output_operation_type",
@@ -792,6 +828,22 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           getOptions: () => getOperationTypeOptionsForRole("output"),
           defaultValue: () => resolveProductionOperationRoles(state.operationTypes).output.id || "",
           carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "operationType",
+            label: "إضافة نوع عملية",
+            getContext: () => ({
+              operationTypes: state.operationTypes,
+              accountSets: state.accountSets,
+              accounts: state.accounts,
+              defaultTone: "production",
+              onMasterDataChanged: syncMasterRecord,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              syncMasterRecord({ type: "operationType", record });
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "packaging_operation_type",
@@ -800,6 +852,22 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
           getOptions: () => getOperationTypeOptionsForRole("packaging"),
           defaultValue: () => resolveProductionOperationRoles(state.operationTypes).packaging.id || "",
           carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "operationType",
+            label: "إضافة نوع عملية",
+            getContext: () => ({
+              operationTypes: state.operationTypes,
+              accountSets: state.accountSets,
+              accounts: state.accounts,
+              defaultTone: "issue",
+              onMasterDataChanged: syncMasterRecord,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              syncMasterRecord({ type: "operationType", record });
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
         },
         {
           key: "tone",

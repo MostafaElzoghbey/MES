@@ -225,6 +225,18 @@ export class PocketBaseClient {
     });
   }
 
+  /**
+   * Returns `{ usedUnitIds: string[], reasons: Record<string, string> }`
+   * for units referenced by `dailyTransactions` or `productionDetails`.
+   */
+  async getItemUnitUsage(itemId) {
+    const cleanId = String(itemId || "").trim();
+    if (!cleanId) return { usedUnitIds: [], reasons: {} };
+    return this.request(`/api/item-unit-usage/${encodeURIComponent(cleanId)}`, {
+      method: "GET",
+    });
+  }
+
   async update(collection, id, body, options = {}) {
     return this.request(`/api/collections/${encodeURIComponent(collection)}/records/${encodeURIComponent(id)}`, {
       method: "PATCH",

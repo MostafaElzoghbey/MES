@@ -21,6 +21,13 @@ onRecordValidate((e) => {
     throw new BadRequestError("اسم الصنف مطلوب ولا يمكن أن يكون فارغاً.");
   }
 
+  const origForName = record.isNew() ? null : record.original();
+  const nameChanged = record.isNew() || !origForName || normalizeText(origForName.getString("name")) !== name;
+  if (nameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "items", name, record.id || "", "صنف");
+  }
+
   let netWeight = 0;
   if (!(rawWeight === null || rawWeight === undefined || rawWeight === "")) {
     netWeight = Number(rawWeight);

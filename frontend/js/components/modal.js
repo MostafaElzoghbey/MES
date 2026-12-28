@@ -49,9 +49,9 @@ export function hasModalStackKey(stackKey) {
  * لضمان ظهورها دائماً فوق أعلى نافذة متداخلة دون أن تنزل خلفها.
  */
 export function getTopOverlayZIndex() {
-  if (modalStack.length === 0) return 2100;
+  if (modalStack.length === 0) return 1100;
   const topZ = modalStack[modalStack.length - 1].zIndex;
-  return Math.max(2100, topZ + 10);
+  return topZ + 10;
 }
 
 function getTopLayer() {
@@ -109,6 +109,9 @@ export function closeModal() {
   if (!top) {
     syncBodyOverlayLock();
     return;
+  }
+  if (typeof top.handleClose === "function") {
+    return top.handleClose();
   }
   removeLayerFromStack(top);
 }
@@ -349,7 +352,7 @@ function createOverflowMenuControl(actions = [], onActionInvoke = null) {
       dir: "rtl",
       onClick: (e) => e.stopPropagation(),
     }, nodes);
-    menuEl.style.zIndex = String(getTopOverlayZIndex() + 20);
+    menuEl.style.zIndex = String(getTopOverlayZIndex());
 
     document.body.appendChild(menuEl);
     positionMenu();
@@ -420,11 +423,55 @@ export function openModal({
         : null;
 
   if (replace) {
-    while (modalStack.length > 0) {
-      const old = modalStack.pop();
-      if (typeof old.teardown === "function") old.teardown();
-      if (old.backdrop && old.backdrop.parentNode) {
-        old.backdrop.parentNode.removeChild(old.backdrop);
+    const currentTop = getTopLayer();
+    if (currentTop) {
+      if (typeof currentTop.handleClose === "function") {
+        // Close only the current top layer through its guard (onBeforeClose / onClose).
+        // If onBeforeClose returns a Promise, wait before pushing the replacement.
+        const guardResult = currentTop.handleClose({ shouldRestoreFocus: false });
+        if (guardResult && typeof guardResult.then === "function") {
+          let cancelled = false;
+          guardResult.then((didClose) => {
+            if (cancelled || didClose === false) return;
+            openModal({
+              title,
+              body,
+              footer,
+              footerStart,
+              footerEnd,
+              small,
+              wide,
+              variant,
+              eyebrow,
+              badges,
+              banner,
+              bannerTone,
+              headerActions,
+              overflowActions,
+              overflowActionHandler,
+              tabs,
+              toolbarActions,
+              summary,
+              accentTone,
+              rowNav,
+              restoreFocus,
+              initialRestoreFocus,
+              skipAutoFocus,
+              replace: false,
+              stackKey,
+              maxDepth,
+              onClose,
+              onBeforeClose,
+              onSubmitShortcut,
+            });
+          });
+          return () => {
+            cancelled = true;
+          };
+        }
+        if (guardResult === false) return () => {};
+      } else {
+        removeLayerFromStack(currentTop);
       }
     }
   } else {
@@ -454,26 +501,42 @@ export function openModal({
 
   const isTopLayer = () => getTopLayer() === layerRecord;
 
-  const handleClose = async ({ invokeOnClose = true, shouldRestoreFocus = restoreFocus } = {}) => {
-    if (closed || closeGuardInFlight || !layerRecord) return;
+  const handleClose = ({ invokeOnClose = true, shouldRestoreFocus = restoreFocus } = {}) => {
+    if (closed || closeGuardInFlight || !layerRecord) return false;
     overflowCtrl?.close?.();
-    if (typeof onBeforeClose === "function") {
-      closeGuardInFlight = true;
-      let allowed = false;
-      try {
-        allowed = await onBeforeClose();
-      } catch (_) {
-        allowed = false;
+    const finalize = () => {
+      if (closed) return false;
+      closed = true;
+      removeLayerFromStack(layerRecord);
+      if (shouldRestoreFocus && previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus({ preventScroll: true });
       }
-      closeGuardInFlight = false;
-      if (!allowed || closed) return;
+      if (invokeOnClose && typeof onClose === "function") onClose();
+      return true;
+    };
+    if (typeof onBeforeClose === "function") {
+      let guardRes;
+      try {
+        guardRes = onBeforeClose();
+      } catch (_) {
+        return false;
+      }
+      if (guardRes && typeof guardRes.then === "function") {
+        closeGuardInFlight = true;
+        return guardRes
+          .then((allowed) => {
+            closeGuardInFlight = false;
+            if (!allowed || closed) return false;
+            return finalize();
+          })
+          .catch(() => {
+            closeGuardInFlight = false;
+            return false;
+          });
+      }
+      if (!guardRes) return false;
     }
-    closed = true;
-    removeLayerFromStack(layerRecord);
-    if (shouldRestoreFocus && previouslyFocused && document.contains(previouslyFocused)) {
-      previouslyFocused.focus({ preventScroll: true });
-    }
-    if (invokeOnClose && typeof onClose === "function") onClose();
+    return finalize();
   };
 
   const teardownInstance = () => {
@@ -690,7 +753,7 @@ export function openModal({
       }
     }
 
-    if (rowNav && e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (rowNav && e.altKey && !e.ctrlKey && !e.metaKey && !e.defaultPrevented) {
       // حدّث الحالة الحية أولًا حتى لا تعتمد الحركة على لقطة فتح النافذة.
       if (refreshRowNavState() === false) return;
       if (e.key === "ArrowUp" && rowNavState?.canPrev && typeof rowNav.onPrev === "function") {
@@ -774,6 +837,7 @@ export function openModal({
     dialog,
     teardown: teardownInstance,
     onClose,
+    handleClose,
   };
   modalStack.push(layerRecord);
   root.appendChild(backdrop);

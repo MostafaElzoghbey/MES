@@ -49,7 +49,7 @@ import {
 import { createDateInput } from "../components/dateInput.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
-import { createInlineCreateConfig, openInlineCreate } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated, openInlineCreate } from "../services/inlineCreateRegistry.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -86,6 +86,43 @@ export function createDailyTransactionsPage(container) {
   const itemSelectOptions = [];
   const unitFilterOptions = [];
   const warehouseFilterOptions = [];
+
+  function pageUpsertById(list, rec) {
+    if (!rec?.id || !Array.isArray(list)) return;
+    const idx = list.findIndex((x) => x.id === rec.id);
+    if (idx >= 0) list[idx] = rec;
+    else list.push(rec);
+  }
+
+  function pageHandleMasterDataChanged(evt) {
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    if (rec?.id) {
+      if (type === "unit") pageUpsertById(state.units, rec);
+      if (type === "itemSet") pageUpsertById(state.itemSets, rec);
+      if (type === "itemFamily") pageUpsertById(state.itemFamilies, rec);
+      if (type === "uomGroup") pageUpsertById(state.uomGroups, rec);
+      if (type === "item") pageUpsertById(state.items, rec);
+      if (type === "itemUnitRelation") pageUpsertById(state.itemUnitsRelations, rec);
+      if (type === "accountSet") pageUpsertById(state.accountSets, rec);
+      if (type === "account") pageUpsertById(state.accounts, rec);
+      if (type === "operationType") pageUpsertById(state.operationTypes, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) pageUpsertById(state.itemUnitsRelations, rel);
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    pageHandleMasterDataChanged(evt);
+  });
 
   function getAccountName(accountId, expanded = null) {
     if (!accountId) return "—";
@@ -689,13 +726,7 @@ export function createDailyTransactionsPage(container) {
     };
 
     const handleMasterDataChanged = (evt) => {
-      if (!evt?.record?.id) return;
-      if (evt.type === "unit") mergeMasterById(state.units, evt.record);
-      if (evt.type === "itemSet") mergeMasterById(state.itemSets, evt.record);
-      if (evt.type === "itemFamily") mergeMasterById(state.itemFamilies, evt.record);
-      if (evt.type === "uomGroup") mergeMasterById(state.uomGroups, evt.record);
-      if (evt.type === "accountSet") mergeMasterById(state.accountSets, evt.record);
-      if (evt.type === "account") mergeMasterById(state.accounts, evt.record);
+      pageHandleMasterDataChanged(evt);
       syncOptions();
     };
 
@@ -1224,7 +1255,7 @@ export function createDailyTransactionsPage(container) {
       inlineCreate: {
         label: "إضافة / تعيين وحدة للصنف",
         shortcut: "Alt+C",
-        onCreate: ({ query = "", select }) => {
+        onCreate: ({ query = "", select, trigger }) => {
           const curItemId = itemCombo.getValue();
           if (!curItemId) {
             showToast("اختر الصنف أولاً لإضافة وحدة له.", "info", 2600);
@@ -1233,6 +1264,7 @@ export function createDailyTransactionsPage(container) {
           }
           openInlineCreate("itemUnitRelation", {
             query,
+            initialRestoreFocus: trigger || null,
             context: {
               itemId: curItemId,
               item: state.items.find((i) => i.id === curItemId) || null,
@@ -1257,6 +1289,41 @@ export function createDailyTransactionsPage(container) {
         populatePriceListOptions({ clearManualIfSwitched: true });
       },
     });
+
+    const assignUnitNowBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm modal-skip-enter tx-missing-unit-btn",
+      text: "تعيين وحدة لهذا الصنف الآن",
+      onClick: () => {
+        const curItemId = itemCombo.getValue();
+        if (!curItemId) return;
+        openInlineCreate("itemUnitRelation", {
+          initialRestoreFocus: assignUnitNowBtn,
+          context: {
+            itemId: curItemId,
+            item: state.items.find((i) => i.id === curItemId) || null,
+            units: state.units,
+            relations: state.itemUnitsRelations,
+            onMasterDataChanged: handleMasterDataChanged,
+          },
+          onResult: ({ record }) => {
+            if (!record?.id) return;
+            mergeMasterById(state.itemUnitsRelations, record);
+            syncOptions();
+            populateUnitOptions(curItemId, record.unit || "", { initialInit: false });
+            if (record.unit) {
+              unitCombo.setValue(record.unit, { emit: true });
+            }
+            quantityInput.focus({ preventScroll: true });
+          },
+        });
+      },
+    });
+
+    const assignUnitNowBanner = el("div", { className: "tx-missing-unit-banner", hidden: true }, [
+      el("span", { text: "هذا الصنف ليس له وحدة قياس مرتبطة بعد." }),
+      assignUnitNowBtn,
+    ]);
 
     // 6. Conversion factor & Quantity & Total quantity
     const conversionFactorInput = el("input", {
@@ -1699,6 +1766,7 @@ export function createDailyTransactionsPage(container) {
       if (!selectedItemId) {
         unitCombo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
         unitCombo.setDisabled(true);
+        assignUnitNowBanner.hidden = true;
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: initialInit ? initialData?.price_list || "" : "" });
         return;
@@ -1707,10 +1775,13 @@ export function createDailyTransactionsPage(container) {
       if (linkedRelations.length === 0) {
         unitCombo.setOptions([], { value: "", placeholder: "لا توجد وحدات مرتبطة" });
         unitCombo.setDisabled(false);
+        assignUnitNowBanner.hidden = false;
         conversionFactorInput.value = "";
         populatePriceListOptions({ preferredPriceList: "يدوي" });
         return;
       }
+
+      assignUnitNowBanner.hidden = true;
 
       const opts = linkedRelations.map((rel) => {
         const unitName = getUnitNameById(rel.unit, rel.expand?.unit);
@@ -2040,6 +2111,7 @@ export function createDailyTransactionsPage(container) {
                 el("span", { className: "form-required", text: "*" }),
               ]),
               unitCombo.element,
+              assignUnitNowBanner,
             ]),
           ]),
           el("div", { className: "form-row-3" }, [
@@ -2591,6 +2663,7 @@ export function createDailyTransactionsPage(container) {
           operationTypes: state.operationTypes,
           accountSets: state.accountSets,
           accounts: state.accounts,
+          onMasterDataChanged: pageHandleMasterDataChanged,
         }),
         onCreated: ({ record, select }) => {
           if (!record?.id) return;
@@ -2635,6 +2708,7 @@ export function createDailyTransactionsPage(container) {
             operationTypes: state.operationTypes,
           }),
           sideLabel: "من حساب",
+          onMasterDataChanged: pageHandleMasterDataChanged,
         }),
         onCreated: ({ record, select, rowData }) => {
           if (!record?.id) return;
@@ -2684,6 +2758,7 @@ export function createDailyTransactionsPage(container) {
             operationTypes: state.operationTypes,
           }),
           sideLabel: "إلى حساب",
+          onMasterDataChanged: pageHandleMasterDataChanged,
         }),
         onCreated: ({ record, select, rowData }) => {
           if (!record?.id) return;
@@ -2717,6 +2792,7 @@ export function createDailyTransactionsPage(container) {
           units: state.units,
           uomGroups: state.uomGroups,
           relations: state.itemUnitsRelations,
+          onMasterDataChanged: pageHandleMasterDataChanged,
         }),
         onCreated: ({ record, meta, select }) => {
           if (!record?.id) return;
@@ -2758,6 +2834,7 @@ export function createDailyTransactionsPage(container) {
           item: state.items.find((i) => i.id === rowData?.item) || null,
           units: state.units,
           relations: state.itemUnitsRelations,
+          onMasterDataChanged: pageHandleMasterDataChanged,
         }),
         onCreated: ({ record, select }) => {
           if (!record?.id) return;

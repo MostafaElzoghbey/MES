@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildMatchKey,
+  compactMatchKey,
   computeNameSimilarity,
+  computeSimilarity,
   extractNumericTokens,
   findSimilarRecords,
   normalizeBarcodeValue,
@@ -50,4 +53,22 @@ test("findSimilarRecords ranks closest matches and respects excludeId and thresh
 
   const diffCount = findSimilarRecords("كرتونة 36", units, { useUnitSynonyms: true });
   assert.equal(diffCount.length, 0, "Different numeric carton size should not warn");
+});
+
+test("buildMatchKey/computeSimilarity aliases, low threshold filtering, and token-level unit synonyms work", () => {
+  assert.equal(buildMatchKey, compactMatchKey);
+  assert.equal(computeSimilarity, computeNameSimilarity);
+  assert.equal(buildMatchKey("شيكارة ٥٠"), buildMatchKey("شيكاره 50"));
+
+  // Token-level unit synonym inside multi-word names
+  const tokenSyn = computeSimilarity("جبن كجم", "جبن كيلوجرام", { useUnitSynonyms: true });
+  assert.equal(tokenSyn.matchType, "synonym");
+  assert.ok(tokenSyn.score >= 0.85, `Expected high synonym score, got ${tokenSyn.score}`);
+
+  // Threshold below 0.72 actually returns matches when score >= threshold
+  const records = [{ id: "1", name: "مخزن التغليف" }, { id: "2", name: "خامات أخرى" }];
+  const looseMatches = findSimilarRecords("مخزن التبريد", records, { threshold: 0.4 });
+  assert.ok(looseMatches.some((m) => m.id === "1"), "Lower threshold should include partial Arabic matches");
+  const strictMatches = findSimilarRecords("مخزن التبريد", records, { threshold: 0.85 });
+  assert.equal(strictMatches.length, 0, "High threshold should exclude distant matches");
 });

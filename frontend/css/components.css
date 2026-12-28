@@ -3104,7 +3104,7 @@ html[dir="ltr"] .switch-input:checked + .switch-track .switch-thumb {
 
 .mes-tooltip {
   position: fixed;
-  z-index: 9999;
+  z-index: 2900;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -4618,7 +4618,7 @@ select.qe-cell-input.qe-cell-input--readonly {
 
 .searchable-select__popover {
   position: fixed;
-  z-index: 2200;
+  z-index: 1100;
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
@@ -4817,7 +4817,7 @@ select.qe-cell-input.qe-cell-input--readonly {
 
 .multi-select__popover {
   position: fixed;
-  z-index: 2200;
+  z-index: 1100;
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
@@ -5289,7 +5289,7 @@ select.qe-cell-input.qe-cell-input--readonly {
 
 .qe-lines-popover {
   position: fixed;
-  z-index: 2150;
+  z-index: 1100;
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);

@@ -9,7 +9,7 @@ import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService
 import { itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
-import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
@@ -35,6 +35,54 @@ export function createItemsPage(container) {
   const itemFamilyFilterOptions = [];
   const itemFamilySelectOptions = [];
   const unitSelectOptions = [];
+  const uomGroupSelectOptions = [];
+
+  function syncUomGroupOptions() {
+    uomGroupSelectOptions.length = 0;
+    for (const g of state.uomGroups) {
+      if (g.is_active !== false) {
+        uomGroupSelectOptions.push({ value: g.id, label: g.name });
+      }
+    }
+  }
+
+  function handleMasterDataChanged(evt) {
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    const upsert = (arr, item) => {
+      if (!item?.id) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
+    };
+    if (type === "unit" && rec?.id) {
+      upsert(state.units, rec);
+      syncUnitOptions();
+    }
+    if (type === "itemSet" && rec?.id) {
+      upsert(state.itemSets, rec);
+      syncItemSetOptions();
+    }
+    if (type === "itemFamily" && rec?.id) {
+      upsert(state.itemFamilies, rec);
+      syncItemFamilyOptions();
+    }
+    if (type === "uomGroup" && rec?.id) {
+      upsert(state.uomGroups, rec);
+      syncUomGroupOptions();
+    }
+    if (Array.isArray(evt?.relations)) {
+      for (const rel of evt.relations) upsert(state.relations, rel);
+    }
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    handleMasterDataChanged(evt);
+  });
 
   function getItemSetName(item) {
     if (!item) return "—";
@@ -138,6 +186,7 @@ export function createItemsPage(container) {
       syncItemSetOptions();
       syncItemFamilyOptions();
       syncUnitOptions();
+      syncUomGroupOptions();
     } catch (err) {
       state.error = err.message || "تعذر تحميل بيانات الأصناف.";
     } finally {
@@ -219,7 +268,15 @@ export function createItemsPage(container) {
       renderCell: (item) => {
         const s = getItemUnitsSummary(item.id);
         if (!s.hasBase) {
-          return el("span", { className: "item-set-notes-empty", text: "—" });
+          return el("button", {
+            type: "button",
+            className: "item-unit-missing-badge",
+            title: "اضغط لفتح بطاقة الصنف وتعيين الوحدة الأساسية",
+            onClick: (e) => {
+              e.stopPropagation();
+              openItemFormModal(item, { focusTarget: "base_unit" });
+            },
+          }, [el("span", { text: "بلا وحدة أساسية" })]);
         }
         return el("span", { className: "item-units-summary-chip" }, [
           el("span", { text: s.baseName }),
@@ -886,6 +943,30 @@ export function createItemsPage(container) {
             },
           }),
         },
+        {
+          key: "uom_group",
+          label: "قالب الوحدات",
+          type: "enum",
+          required: false,
+          options: uomGroupSelectOptions,
+          placeholder: "بدون قالب (اختياري)...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "uomGroup",
+            label: "إنشاء قالب وحدات",
+            getContext: () => ({
+              uomGroups: state.uomGroups,
+              units: state.units,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.uomGroups.some((g) => g.id === record.id)) state.uomGroups.push(record);
+              syncUomGroupOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
         { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
@@ -925,6 +1006,7 @@ export function createItemsPage(container) {
             name: record.name,
             item_set: record.item_set || "",
             item_family: record.item_family || "",
+            uom_group: record.uom_group || "",
             net_weight: record.net_weight || 0,
             notes: record.notes || "",
             is_active: true,

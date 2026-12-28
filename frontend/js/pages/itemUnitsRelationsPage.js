@@ -15,7 +15,7 @@ import {
 } from "../services/itemUnitsRelationsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
 import { openUnitQuickModal } from "../components/masterQuickModals.js";
-import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
@@ -43,6 +43,40 @@ export function createItemUnitsRelationsPage(container) {
   const itemSelectOptions = [];
   const unitFilterOptions = [];
   const unitSelectOptions = [];
+
+  function handleMasterDataChanged(evt) {
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    const upsert = (arr, item) => {
+      if (!item?.id) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
+    };
+    if (rec?.id) {
+      if (type === "unit") upsert(state.units, rec);
+      if (type === "item") upsert(state.items, rec);
+      if (type === "itemSet") upsert(state.itemSets, rec);
+      if (type === "itemFamily") upsert(state.itemFamilies, rec);
+      if (type === "uomGroup") upsert(state.uomGroups, rec);
+      if (type === "itemUnitRelation") upsert(state.relations, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) upsert(state.relations, rel);
+    syncSelectOptions();
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    handleMasterDataChanged(evt);
+  });
 
   function getItemName(rel) {
     if (!rel) return "—";
@@ -340,10 +374,31 @@ export function createItemUnitsRelationsPage(container) {
       inlineCreate: isBaseEditing ? null : {
         label: "إنشاء صنف جديد",
         shortcut: "Alt+C",
-        onCreate: ({ query, select }) => {
+        allowEditSelected: true,
+        onEditSelected: ({ value }) => {
+          const target = state.items.find((i) => i.id === value);
+          if (!target) return;
+          openItemCardModal({
+            existingItem: target,
+            mode: "full",
+            items: state.items,
+            itemSets: state.itemSets,
+            itemFamilies: state.itemFamilies,
+            units: state.units,
+            uomGroups: state.uomGroups,
+            relations: state.relations,
+            onMasterDataChanged: handleMasterDataChanged,
+            onSaved: ({ item: updatedItem, relations: updatedRels }) => {
+              handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
+              itemCombo.setOptions(toItemOptions(), { value: updatedItem.id });
+            },
+          });
+        },
+        onCreate: ({ query, select, trigger }) => {
           openItemCardModal({
             mode: "compact",
             initialName: query,
+            initialRestoreFocus: trigger || null,
             items: state.items,
             itemSets: state.itemSets,
             itemFamilies: state.itemFamilies,
@@ -394,9 +449,16 @@ export function createItemUnitsRelationsPage(container) {
       inlineCreate: {
         label: "إضافة وحدة جديدة",
         shortcut: "Alt+C",
-        onCreate: ({ query, select }) => {
+        allowEditSelected: true,
+        onEditSelected: ({ value }) => {
+          const target = state.units.find((u) => u.id === value);
+          if (!target) return;
+          showToast(`الوحدة المختارة: "${target.name}" (التعديل من شاشة الوحدات).`, "info", 2400);
+        },
+        onCreate: ({ query, select, trigger }) => {
           openUnitQuickModal({
             initialName: query,
+            initialRestoreFocus: trigger || null,
             existingUnits: state.units,
             onCreated: (created) => {
               if (!state.units.some((u) => u.id === created.id)) state.units.push(created);
@@ -1074,6 +1136,7 @@ export function createItemUnitsRelationsPage(container) {
           inlineCreate: createInlineCreateConfig({
             entity: "item",
             label: "إنشاء صنف",
+            allowEditSelected: true,
             getContext: () => ({
               mode: "compact",
               items: state.items,
@@ -1082,7 +1145,27 @@ export function createItemUnitsRelationsPage(container) {
               units: state.units,
               uomGroups: state.uomGroups,
               relations: state.relations,
+              onMasterDataChanged: handleMasterDataChanged,
             }),
+            onEditSelected: ({ value, select }) => {
+              const target = state.items.find((i) => i.id === value);
+              if (!target) return;
+              openItemCardModal({
+                existingItem: target,
+                mode: "full",
+                items: state.items,
+                itemSets: state.itemSets,
+                itemFamilies: state.itemFamilies,
+                units: state.units,
+                uomGroups: state.uomGroups,
+                relations: state.relations,
+                onMasterDataChanged: handleMasterDataChanged,
+                onSaved: ({ item: updatedItem, relations: updatedRels }) => {
+                  handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
+                  select?.setValue(updatedItem.id, { emit: true });
+                },
+              });
+            },
             onCreated: ({ record, meta, select }) => {
               if (!record?.id) return;
               if (!state.items.some((i) => i.id === record.id)) state.items.push(record);
@@ -1106,7 +1189,12 @@ export function createItemUnitsRelationsPage(container) {
           inlineCreate: createInlineCreateConfig({
             entity: "unit",
             label: "إضافة وحدة",
+            allowEditSelected: true,
             getContext: () => ({ units: state.units }),
+            onEditSelected: ({ value }) => {
+              const target = state.units.find((u) => u.id === value);
+              if (target) showToast(`الوحدة المختارة: "${target.name}" (التعديل من شاشة الوحدات).`, "info", 2400);
+            },
             onCreated: ({ record, select }) => {
               if (!record?.id) return;
               if (!state.units.some((u) => u.id === record.id)) state.units.push(record);

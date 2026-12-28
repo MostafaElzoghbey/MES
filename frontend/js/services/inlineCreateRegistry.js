@@ -61,11 +61,12 @@ export const INLINE_CREATE_ENTITIES = {
   unit: {
     label: "إضافة وحدة جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const units = await ensureList(context.units, () => unitsService.list());
       return openUnitQuickModal({
         initialName: query,
         existingUnits: units,
+        initialRestoreFocus,
         onCreated: (record) => {
           emitEntityCreated({ entity: "unit", record });
           onResult?.({ entity: "unit", record, reused: false });
@@ -80,11 +81,12 @@ export const INLINE_CREATE_ENTITIES = {
   itemSet: {
     label: "إضافة فئة صنف جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const itemSets = await ensureList(context.itemSets, () => itemsSetsService.list());
       return openItemSetQuickModal({
         initialName: query,
         existingSets: itemSets,
+        initialRestoreFocus,
         onCreated: (record) => {
           emitEntityCreated({ entity: "itemSet", record });
           onResult?.({ entity: "itemSet", record, reused: false });
@@ -99,11 +101,12 @@ export const INLINE_CREATE_ENTITIES = {
   itemFamily: {
     label: "إضافة عائلة صنف جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const itemFamilies = await ensureList(context.itemFamilies, () => itemFamiliesService.list());
       return openItemFamilyQuickModal({
         initialName: query,
         existingFamilies: itemFamilies,
+        initialRestoreFocus,
         onCreated: (record) => {
           emitEntityCreated({ entity: "itemFamily", record });
           onResult?.({ entity: "itemFamily", record, reused: false });
@@ -118,7 +121,7 @@ export const INLINE_CREATE_ENTITIES = {
   uomGroup: {
     label: "إنشاء قالب وحدات جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [uomGroups, units] = await Promise.all([
         ensureList(context.uomGroups, () => uomGroupsService.list()),
         ensureList(context.units, () => unitsService.list()),
@@ -127,6 +130,7 @@ export const INLINE_CREATE_ENTITIES = {
         initialName: query,
         existingGroups: uomGroups,
         units,
+        initialRestoreFocus,
         onUnitCreated: (u) => {
           emitEntityCreated({ entity: "unit", record: u });
           context.onMasterDataChanged?.({ type: "unit", record: u });
@@ -145,7 +149,7 @@ export const INLINE_CREATE_ENTITIES = {
   item: {
     label: "إنشاء صنف جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [items, itemSets, itemFamilies, units, uomGroups, relations] = await Promise.all([
         ensureList(context.items, () => itemsService.list()),
         ensureList(context.itemSets, () => itemsSetsService.list()),
@@ -167,12 +171,13 @@ export const INLINE_CREATE_ENTITIES = {
         units,
         uomGroups,
         relations,
+        initialRestoreFocus,
         onMasterDataChanged: (evt) => {
-          emitEntityCreated({ entity: evt.type, record: evt.record });
+          emitEntityCreated({ entity: evt.type, record: evt.record, relations: evt.relations });
           context.onMasterDataChanged?.(evt);
         },
         onSaved: (bundle) => {
-          emitEntityCreated({ entity: "item", record: bundle.item, meta: bundle });
+          emitEntityCreated({ entity: "item", record: bundle.item, meta: bundle, relations: bundle.relations });
           onResult?.({
             entity: "item",
             record: bundle.item,
@@ -190,7 +195,7 @@ export const INLINE_CREATE_ENTITIES = {
   itemUnitRelation: {
     label: "إضافة / تعيين وحدة للصنف",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [units, relations] = await Promise.all([
         ensureList(context.units, () => unitsService.list()),
         ensureList(context.relations, () => itemUnitsRelationsService.list()),
@@ -202,6 +207,7 @@ export const INLINE_CREATE_ENTITIES = {
         initialUnitName: query,
         existingRelations: relations,
         units,
+        initialRestoreFocus,
         onUnitCreated: (u) => {
           emitEntityCreated({ entity: "unit", record: u });
           context.onMasterDataChanged?.({ type: "unit", record: u });
@@ -217,13 +223,14 @@ export const INLINE_CREATE_ENTITIES = {
   accountSet: {
     label: "إضافة فئة حساب جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const accountSets = await ensureList(context.accountSets, () => accountsSetsService.list());
       return openAccountSetQuickModal({
         initialName: query,
         existingSets: accountSets,
         defaultStockHolding: Boolean(context.defaultStockHolding),
         lockStockHolding: Boolean(context.lockStockHolding),
+        initialRestoreFocus,
         onCreated: (record) => {
           emitEntityCreated({ entity: "accountSet", record });
           onResult?.({ entity: "accountSet", record, reused: false });
@@ -238,7 +245,7 @@ export const INLINE_CREATE_ENTITIES = {
   account: {
     label: "إضافة حساب جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [accounts, accountSets] = await Promise.all([
         ensureList(context.accounts, () => accountsService.list()),
         ensureList(context.accountSets, () => accountsSetsService.list()),
@@ -247,9 +254,10 @@ export const INLINE_CREATE_ENTITIES = {
         initialName: query,
         existingAccounts: accounts,
         accountSets,
-        allowedSetIds: context.allowedSetIds || null,
+        allowedSetIds: Array.isArray(context.allowedSetIds) ? context.allowedSetIds : undefined,
         onlyStockHolding: Boolean(context.onlyStockHolding),
         sideLabel: context.sideLabel || "",
+        initialRestoreFocus,
         onAccountSetCreated: (s) => {
           emitEntityCreated({ entity: "accountSet", record: s });
           context.onMasterDataChanged?.({ type: "accountSet", record: s });
@@ -268,11 +276,12 @@ export const INLINE_CREATE_ENTITIES = {
   productionLine: {
     label: "إضافة خط إنتاج جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const lines = await ensureList(context.productionLines, () => productionLinesService.list());
       return openProductionLineQuickModal({
         initialName: query,
         existingLines: lines,
+        initialRestoreFocus,
         onCreated: (record) => {
           emitEntityCreated({ entity: "productionLine", record });
           onResult?.({ entity: "productionLine", record, reused: false });
@@ -287,7 +296,7 @@ export const INLINE_CREATE_ENTITIES = {
   operationType: {
     label: "إضافة نوع عملية جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [operationTypes, accountSets, accounts] = await Promise.all([
         ensureList(context.operationTypes, () => operationTypesService.list()),
         ensureList(context.accountSets, () => accountsSetsService.list()),
@@ -299,6 +308,7 @@ export const INLINE_CREATE_ENTITIES = {
         accountSets,
         accounts,
         defaultTone: context.defaultTone || "adjustment",
+        initialRestoreFocus,
         onAccountSetCreated: (s) => {
           emitEntityCreated({ entity: "accountSet", record: s });
           context.onMasterDataChanged?.({ type: "accountSet", record: s });
@@ -321,7 +331,7 @@ export const INLINE_CREATE_ENTITIES = {
   productionRecipe: {
     label: "إنشاء وصفة تصنيع جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
       const [
         existingRecords,
         items,
@@ -357,8 +367,9 @@ export const INLINE_CREATE_ENTITIES = {
         itemSets,
         itemFamilies,
         uomGroups,
+        initialRestoreFocus,
         onMasterDataChanged: (evt) => {
-          emitEntityCreated({ entity: evt.type, record: evt.record });
+          emitEntityCreated({ entity: evt.type, record: evt.record, relations: evt.relations });
           context.onMasterDataChanged?.(evt);
         },
         onSaved: (record) => {
@@ -419,6 +430,7 @@ export function createInlineCreateConfig({
       def.open({
         query,
         context,
+        initialRestoreFocus: trigger || null,
         onResult: (result) => {
           if (typeof onCreated === "function") {
             onCreated({ ...result, select, addValue, trigger, rowData });

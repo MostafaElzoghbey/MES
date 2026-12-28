@@ -2418,6 +2418,21 @@ export function createDataTable(config) {
                   },
                 });
               },
+              ...(field.inlineCreate.allowEditSelected && typeof field.inlineCreate.onEditSelected === "function"
+                ? {
+                    onEditSelected: ({ value, option, trigger }) =>
+                      field.inlineCreate.onEditSelected({
+                        value,
+                        option,
+                        trigger,
+                        rowData: draft,
+                        select: {
+                          setValue: (nextId, opts = {}) =>
+                            applyInlineCreatedEnum(nextId, { emit: opts.emit !== false }),
+                        },
+                      }),
+                  }
+                : {}),
             }
           : null;
         const combo = createSearchableSelect({

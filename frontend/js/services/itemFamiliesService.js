@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة عائلات الأصناف (Item Families).
@@ -15,6 +15,14 @@ export function validateItemFamilyPayload(payload, allFamilies = [], editingId =
 
   const duplicateName = allFamilies.find((f) => f.id !== editingId && normalizeText(f.name) === name);
   if (duplicateName) return `توجد عائلة صنف مسجلة بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allFamilies.find(
+    (f) => f.id !== editingId && normalizeSearchText(f.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `توجد عائلة صنف مسجلة بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }

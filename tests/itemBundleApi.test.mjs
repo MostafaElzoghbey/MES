@@ -278,7 +278,88 @@ test("Atomic /api/items-with-units endpoint, barcode guards, rollback, and ledge
     }),
   });
   assert.equal(assignBaseRes.status, 200);
+  const assignBaseJson = await assignBaseRes.json();
+  assert.equal(assignBaseJson.preferredUnitId, u1.id, "PUT must return preferredUnitId");
   const legacyAfter = await (await fetch(`${REL_URL}?filter=item='${legacyItem.id}'`)).json();
   assert.equal(legacyAfter.totalItems, 1);
   assert.equal(legacyAfter.items[0].unit, u1.id);
+
+  // 8. Normalized Arabic duplicate rejection on backend hooks (units & items)
+  const normUnitRes = await fetch(UNITS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "كرتونـه" }),
+  });
+  // Existing u2 is "كرتونة" — after stripping tatweel & normalizing ة->ه it collides
+  assert.equal(normUnitRes.status, 400, "Normalized Arabic unit duplicate must be rejected");
+
+  const dupItemBase = await fetch(ITEMS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "شيكارة دقيق", is_active: true }),
+  });
+  assert.equal(dupItemBase.status, 200);
+  const normItemRes = await fetch(ITEMS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "شيكاره   دقيق", is_active: true }),
+  });
+  assert.equal(normItemRes.status, 400, "Normalized Arabic item duplicate must be rejected");
+
+  // 9. PUT omitting subUnits preserves existing sub-units; freeing sub-unit barcode allows reuse on item
+  const u4Res = await fetch(UNITS_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "وحدة قياس اختبار 99", is_active: true }),
+  });
+  assert.equal(u4Res.status, 200);
+  const u4 = await u4Res.json();
+  const createWithSubRes = await fetch(BUNDLE_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار التحديث", barcode: "" },
+      baseUnit: { unit: u1.id, purchase_price: 10 },
+      subUnits: [{ unit: u4.id, conversion_factor: 100, barcode: "BC-FREE-999" }],
+    }),
+  });
+  assert.equal(createWithSubRes.status, 200);
+  const createdWithSub = await createWithSubRes.json();
+  assert.equal(createdWithSub.preferredUnitId, u1.id, "POST must return preferredUnitId");
+  assert.equal(createdWithSub.relations.length, 2);
+
+  // Omitting subUnits keeps the existing sub-unit untouched
+  const omitSubRes = await fetch(`${BUNDLE_URL}/${createdWithSub.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار التحديث", notes: "تعديل ملاحظة فقط" },
+      baseUnit: { unit: u1.id, purchase_price: 12 },
+    }),
+  });
+  assert.equal(omitSubRes.status, 200);
+  const relsAfterOmit = await (await fetch(`${REL_URL}?filter=item='${createdWithSub.item.id}'`)).json();
+  assert.equal(relsAfterOmit.totalItems, 2, "Omitting subUnits on PUT must preserve existing sub-units");
+
+  // Explicit subUnits: [] removes sub-unit BEFORE saving itemRec so its barcode can move to item in the same PUT
+  const reuseBarcodeRes = await fetch(`${BUNDLE_URL}/${createdWithSub.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { name: "صنف اختبار التحديث", barcode: "BC-FREE-999" },
+      baseUnit: { unit: u1.id, purchase_price: 12 },
+      subUnits: [],
+    }),
+  });
+  assert.equal(reuseBarcodeRes.status, 200, "Freed sub-unit barcode must be reusable on item in same PUT");
+  const reuseJson = await reuseBarcodeRes.json();
+  assert.equal(reuseJson.item.barcode, "BC-FREE-999");
+  assert.equal(reuseJson.relations.length, 1);
+
+  // 10. GET /api/item-unit-usage/{id} reports units referenced in dailyTransactions
+  const usageRes = await fetch(`${BASE_URL}/api/item-unit-usage/${created.item.id}`);
+  assert.equal(usageRes.status, 200);
+  const usageJson = await usageRes.json();
+  assert.ok(Array.isArray(usageJson.usedUnitIds));
+  assert.ok(usageJson.usedUnitIds.includes(u2.id), "Expected u2 to be reported as used in dailyTransactions");
 });

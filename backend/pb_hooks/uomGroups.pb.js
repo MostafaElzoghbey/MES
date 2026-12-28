@@ -70,6 +70,13 @@ onRecordValidate((e) => {
     }
   }
 
+  const origForName = record.isNew() ? null : record.original();
+  const nameChanged = record.isNew() || !origForName || normalizeText(origForName.getString("name")) !== name;
+  if (nameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "uomGroups", name, record.id || "", "قالب وحدات");
+  }
+
   let parsedSubUnits = [];
   const rawStr = String(record.getString("sub_units") || "").trim();
   if (rawStr) {

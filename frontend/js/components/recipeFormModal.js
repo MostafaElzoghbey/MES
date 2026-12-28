@@ -244,9 +244,10 @@ export function createRecipeLinesSectionEditor({
     inlineCreate: {
       label: "إضافة نوع عملية جديد",
       shortcut: "Alt+C",
-      onCreate: ({ query, select }) => {
+      onCreate: ({ query, select, trigger }) => {
         openOperationTypeQuickModal({
           initialName: query,
+          initialRestoreFocus: trigger || null,
           existingOperationTypes: dataCtx.operationTypes,
           accountSets: dataCtx.accountSets,
           accounts: dataCtx.accounts,
@@ -438,6 +439,7 @@ export function createRecipeLinesSectionEditor({
         if (!itemId) {
           combo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
           combo.setDisabled(true);
+          assignUnitBtn.hidden = true;
           return;
         }
         combo.setDisabled(false);
@@ -450,7 +452,42 @@ export function createRecipeLinesSectionEditor({
           placeholder: unitOpts.length === 0 ? "بلا وحدات مرتبطة" : "اختر الوحدة...",
           searchPlaceholder: "ابحث عن وحدة...",
         });
+        assignUnitBtn.hidden = unitOpts.length > 0;
       };
+
+      const assignUnitBtn = el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm modal-skip-enter pd-assign-unit-btn",
+        text: "تعيين وحدة لهذا الصنف الآن",
+        hidden: !line.item || getLinkedUnitOptionsForItem(line.item, line.unit).length > 0,
+        onClick: () => {
+          if (!line.item) return;
+          const itemObj = getItemMap().get(line.item);
+          openItemUnitQuickModal({
+            item: itemObj,
+            itemId: line.item,
+            existingRelations: dataCtx.itemUnitsRelations,
+            units: dataCtx.units,
+            onUnitCreated: (u) => {
+              if (!dataCtx.units.some((x) => x.id === u.id)) dataCtx.units.push(u);
+              onMasterDataChanged?.({ type: "unit", record: u });
+            },
+            onSaved: (rel) => {
+              if (!dataCtx.itemUnitsRelations.some((r) => r.id === rel.id)) {
+                dataCtx.itemUnitsRelations.push(rel);
+              } else {
+                const idxRel = dataCtx.itemUnitsRelations.findIndex((r) => r.id === rel.id);
+                if (idxRel >= 0) dataCtx.itemUnitsRelations[idxRel] = rel;
+              }
+              onMasterDataChanged?.({ type: "itemUnitRelation", record: rel });
+              syncUnitComboForItem(unitCombo, line.item, rel.unit);
+              line.unit = rel.unit;
+              notifyChange();
+              qtyInput.focus({ preventScroll: true });
+            },
+          });
+        },
+      });
 
       const unitCombo = createSearchableSelect({
         options: getLinkedUnitOptionsForItem(line.item, line.unit),
@@ -463,7 +500,7 @@ export function createRecipeLinesSectionEditor({
         inlineCreate: {
           label: "إضافة / تعيين وحدة للصنف",
           shortcut: "Alt+C",
-          onCreate: ({ query, select }) => {
+          onCreate: ({ query, select, trigger }) => {
             if (!line.item) {
               showToast("اختر الصنف أولاً قبل إضافة وحدة له.", "warning", 2500);
               return;
@@ -473,6 +510,7 @@ export function createRecipeLinesSectionEditor({
               item: itemObj,
               itemId: line.item,
               initialUnitName: query,
+              initialRestoreFocus: trigger || null,
               existingRelations: dataCtx.itemUnitsRelations,
               units: dataCtx.units,
               onUnitCreated: (u) => {
@@ -513,10 +551,11 @@ export function createRecipeLinesSectionEditor({
           label: "إنشاء صنف جديد مع وحدته",
           shortcut: "Alt+C",
           allowEditSelected: true,
-          onCreate: ({ query, select }) => {
+          onCreate: ({ query, select, trigger }) => {
             openItemCardModal({
               mode: "compact",
               initialName: query,
+              initialRestoreFocus: trigger || null,
               items: dataCtx.items,
               itemSets: dataCtx.itemSets,
               itemFamilies: dataCtx.itemFamilies,
@@ -661,9 +700,10 @@ export function createRecipeLinesSectionEditor({
           inlineCreate: {
             label: side === "from" ? "إضافة حساب مصدر" : "إضافة حساب وجهة",
             shortcut: "Alt+C",
-            onCreate: ({ query, select }) => {
+            onCreate: ({ query, select, trigger }) => {
               openAccountQuickModal({
                 initialName: query,
+                initialRestoreFocus: trigger || null,
                 existingAccounts: dataCtx.accounts,
                 accountSets: dataCtx.accountSets,
                 allowedSetIds: getAllowedSetIdsForSide(side),
@@ -727,7 +767,11 @@ export function createRecipeLinesSectionEditor({
       const topCells = [
         el("div", { className: "pd-line-index ltr-num", text: `#${idx + 1}` }),
         fieldCell("الصنف *", itemCombo.element, "pd-line-cell--item"),
-        fieldCell("الوحدة *", unitCombo.element, "pd-line-cell--unit"),
+        fieldCell(
+          "الوحدة *",
+          el("div", { className: "pd-unit-cell-stack" }, [unitCombo.element, assignUnitBtn]),
+          "pd-line-cell--unit"
+        ),
       ];
 
       if (outputTypeSelect) {
@@ -994,6 +1038,7 @@ export function openRecipeFormModal({
   onSaved = null,
   onUseExisting = null,
   restoreFocus = true,
+  initialRestoreFocus = null,
 } = {}) {
   const dataCtx = {
     items: Array.isArray(items) ? [...items] : [],
@@ -1008,22 +1053,32 @@ export function openRecipeFormModal({
   };
 
   const handleMasterChange = (evt) => {
-    if (!evt?.record?.id) return;
-    const { type, record: rec } = evt;
-    const syncInto = (arr) => {
+    const syncInto = (arr, rec) => {
+      if (!rec?.id) return;
       const idx = arr.findIndex((x) => x.id === rec.id);
       if (idx >= 0) arr[idx] = rec;
       else arr.push(rec);
     };
-    if (type === "unit") syncInto(dataCtx.units);
-    if (type === "itemSet") syncInto(dataCtx.itemSets);
-    if (type === "itemFamily") syncInto(dataCtx.itemFamilies);
-    if (type === "uomGroup") syncInto(dataCtx.uomGroups);
-    if (type === "item") syncInto(dataCtx.items);
-    if (type === "accountSet") syncInto(dataCtx.accountSets);
-    if (type === "account") syncInto(dataCtx.accounts);
-    if (type === "operationType") syncInto(dataCtx.operationTypes);
-    if (type === "itemUnitRelation") syncInto(dataCtx.itemUnitsRelations);
+    if (evt?.record?.id) {
+      const { type, record: rec } = evt;
+      if (type === "unit") syncInto(dataCtx.units, rec);
+      if (type === "itemSet") syncInto(dataCtx.itemSets, rec);
+      if (type === "itemFamily") syncInto(dataCtx.itemFamilies, rec);
+      if (type === "uomGroup") syncInto(dataCtx.uomGroups, rec);
+      if (type === "item") syncInto(dataCtx.items, rec);
+      if (type === "accountSet") syncInto(dataCtx.accountSets, rec);
+      if (type === "account") syncInto(dataCtx.accounts, rec);
+      if (type === "operationType") syncInto(dataCtx.operationTypes, rec);
+      if (type === "itemUnitRelation") syncInto(dataCtx.itemUnitsRelations, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) {
+      syncInto(dataCtx.itemUnitsRelations, rel);
+    }
     inputEditor?.refreshExternalOptions?.();
     outputEditor?.refreshExternalOptions?.();
     packagingEditor?.refreshExternalOptions?.();
@@ -1350,6 +1405,7 @@ export function openRecipeFormModal({
     stackKey: "quick-create:productionRecipe",
     eyebrow: isEdit ? "وصفات التصنيع • تعديل" : "وصفات التصنيع",
     restoreFocus,
+    initialRestoreFocus,
     onBeforeClose: () => {
       if (!isFormDirty()) return true;
       const now = Date.now();

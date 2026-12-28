@@ -92,18 +92,24 @@ function validateBundleIntraDuplicates({ itemData, baseUnitData, subUnitsData })
 function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payload = {} }) {
   const itemInput = (payload && typeof payload.item === "object" && payload.item) || {};
   const baseInput = (payload && typeof payload.baseUnit === "object" && payload.baseUnit) || null;
-  const rawSubUnits = Array.isArray(payload && payload.subUnits) ? payload.subUnits : [];
+  const hasSubUnitsField = Boolean(
+    payload && Object.prototype.hasOwnProperty.call(payload, "subUnits")
+  );
+  const shouldSyncSubUnits = !existingItemId || hasSubUnitsField;
+  const rawSubUnits = hasSubUnitsField && Array.isArray(payload.subUnits) ? payload.subUnits : [];
 
-  const subUnitsData = rawSubUnits.filter((row) => {
-    if (!row || typeof row !== "object") return false;
-    const hasUnit = Boolean(normalizeText(row.unit));
-    const hasFactor = row.conversion_factor !== null && row.conversion_factor !== undefined && String(row.conversion_factor).trim() !== "";
-    const hasAnyPrice = ["purchase_price", "retail_price", "wholesale_price", "special_price"].some(
-      (k) => row[k] !== null && row[k] !== undefined && String(row[k]).trim() !== "" && Number(row[k]) > 0
-    );
-    const hasBc = Boolean(normalizeBarcode(row.barcode));
-    return hasUnit || hasFactor || hasAnyPrice || hasBc;
-  });
+  const subUnitsData = shouldSyncSubUnits
+    ? rawSubUnits.filter((row) => {
+        if (!row || typeof row !== "object") return false;
+        const hasUnit = Boolean(normalizeText(row.unit));
+        const hasFactor = row.conversion_factor !== null && row.conversion_factor !== undefined && String(row.conversion_factor).trim() !== "";
+        const hasAnyPrice = ["purchase_price", "retail_price", "wholesale_price", "special_price"].some(
+          (k) => row[k] !== null && row[k] !== undefined && String(row[k]).trim() !== "" && Number(row[k]) > 0
+        );
+        const hasBc = Boolean(normalizeBarcode(row.barcode));
+        return hasUnit || hasFactor || hasAnyPrice || hasBc;
+      })
+    : [];
 
   const itemData = {
     name: normalizeText(itemInput.name),
@@ -143,11 +149,44 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
     }
 
     let itemRec = null;
+    let existingAllRels = [];
+    let baseRel = null;
+    let existingSubRels = [];
+    let existingSubById = new Map();
+
     if (existingItemId) {
       try {
         itemRec = txApp.findRecordById("items", existingItemId);
       } catch (_) {
         throw new BadRequestError("الصنف المطلوب تعديله غير موجود.");
+      }
+      existingAllRels = txApp.findRecordsByFilter(
+        "itemUnitsRelations",
+        "item = {:item}",
+        "",
+        500,
+        0,
+        { item: itemRec.id }
+      );
+      baseRel = existingAllRels.find((r) => Boolean(r.getBool("is_base"))) || null;
+      existingSubRels = existingAllRels.filter((r) => !r.getBool("is_base"));
+      existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
+
+      // Delete removed sub-units BEFORE saving itemRec so any barcode freed
+      // by a removed sub-unit can be reused on the item (or base unit) in the same PUT.
+      if (shouldSyncSubUnits) {
+        const keptIds = new Set();
+        for (const sub of subUnitsData) {
+          const sid = normalizeText(sub.id);
+          if (sid && existingSubById.has(sid)) {
+            keptIds.add(sid);
+          }
+        }
+        for (const oldSub of existingSubRels) {
+          if (!keptIds.has(oldSub.id)) {
+            txApp.delete(oldSub);
+          }
+        }
       }
     } else {
       itemRec = new Record(itemsCol);
@@ -179,33 +218,18 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
 
     // On create, items.pb.js auto-creates an empty base relation (unit: "").
     // Reuse and update it in-place rather than duplicating base rows.
-    const existingAllRels = txApp.findRecordsByFilter(
-      "itemUnitsRelations",
-      "item = {:item}",
-      "",
-      500,
-      0,
-      { item: itemRec.id }
-    );
-    let baseRel = existingAllRels.find((r) => Boolean(r.getBool("is_base"))) || null;
-    const existingSubRels = existingAllRels.filter((r) => !r.getBool("is_base"));
-    const existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
-
-    // Delete removed sub-units first so freed units/barcodes are available
-    // for replacement rows inside the same transaction.
-    const keptIds = new Set();
-    for (const sub of subUnitsData) {
-      const sid = normalizeText(sub.id);
-      if (sid && existingSubById.has(sid)) {
-        keptIds.add(sid);
-      }
-    }
-    if (existingItemId) {
-      for (const oldSub of existingSubRels) {
-        if (!keptIds.has(oldSub.id)) {
-          txApp.delete(oldSub);
-        }
-      }
+    if (!existingItemId) {
+      existingAllRels = txApp.findRecordsByFilter(
+        "itemUnitsRelations",
+        "item = {:item}",
+        "",
+        500,
+        0,
+        { item: itemRec.id }
+      );
+      baseRel = existingAllRels.find((r) => Boolean(r.getBool("is_base"))) || null;
+      existingSubRels = existingAllRels.filter((r) => !r.getBool("is_base"));
+      existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
     }
 
     // Save or update base unit relation
@@ -230,38 +254,40 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
     savedBaseRel = baseRel;
     savedRelations.push(baseRel);
 
-    // Save or update sub-unit relations
-    for (let i = 0; i < subUnitsData.length; i++) {
-      const sub = subUnitsData[i];
-      const sid = normalizeText(sub.id);
-      const isUpdatingExisting = Boolean(sid && existingSubById.has(sid));
-      const subRel = isUpdatingExisting ? existingSubById.get(sid) : new Record(relCol);
+    // Save or update sub-unit relations (or preserve untouched sub-units when omitted on PUT)
+    if (shouldSyncSubUnits) {
+      for (let i = 0; i < subUnitsData.length; i++) {
+        const sub = subUnitsData[i];
+        const sid = normalizeText(sub.id);
+        const isUpdatingExisting = Boolean(sid && existingSubById.has(sid));
+        const subRel = isUpdatingExisting ? existingSubById.get(sid) : new Record(relCol);
 
-      const unitId = normalizeText(sub.unit);
-      const factor = parsePositiveNumber(
-        sub.conversion_factor,
-        `معامل التحويل للوحدة الفرعية رقم ${i + 1}`
-      );
-      if (factor === 1) {
-        // Fractional or >1 is typical; 1 is mathematically allowed if two distinct unit names are aliases,
-        // keep allowed because itemUnitsRelations.pb.js allows any conversion_factor > 0.
-      }
+        const unitId = normalizeText(sub.unit);
+        const factor = parsePositiveNumber(
+          sub.conversion_factor,
+          `معامل التحويل للوحدة الفرعية رقم ${i + 1}`
+        );
 
-      subRel.set("item", itemRec.id);
-      subRel.set("unit", unitId);
-      subRel.set("is_base", false);
-      subRel.set("conversion_factor", factor);
-      applyRelationPrices(subRel, sub);
-      if (relCol.fields.getByName("barcode")) {
-        subRel.set("barcode", normalizeBarcode(sub.barcode));
+        subRel.set("item", itemRec.id);
+        subRel.set("unit", unitId);
+        subRel.set("is_base", false);
+        subRel.set("conversion_factor", factor);
+        applyRelationPrices(subRel, sub);
+        if (relCol.fields.getByName("barcode")) {
+          subRel.set("barcode", normalizeBarcode(sub.barcode));
+        }
+        if (Object.prototype.hasOwnProperty.call(sub, "notes")) {
+          subRel.set("notes", normalizeText(sub.notes));
+        } else if (subRel.isNew()) {
+          subRel.set("notes", "");
+        }
+        txApp.save(subRel);
+        savedRelations.push(subRel);
       }
-      if (Object.prototype.hasOwnProperty.call(sub, "notes")) {
-        subRel.set("notes", normalizeText(sub.notes));
-      } else if (subRel.isNew()) {
-        subRel.set("notes", "");
+    } else {
+      for (const oldSub of existingSubRels) {
+        savedRelations.push(oldSub);
       }
-      txApp.save(subRel);
-      savedRelations.push(subRel);
     }
   });
 
@@ -269,6 +295,7 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
     item: savedItem.publicExport(),
     baseRelation: savedBaseRel ? savedBaseRel.publicExport() : null,
     relations: savedRelations.map((r) => r.publicExport()),
+    preferredUnitId: savedBaseRel ? savedBaseRel.getString("unit") : "",
   };
 }
 

@@ -29,7 +29,7 @@ import {
 } from "../services/productionService.js";
 import { createDateInput } from "../components/dateInput.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
-import { createInlineCreateConfig } from "../services/inlineCreateRegistry.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { createDataTable } from "../components/dataTable.js";
 import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
@@ -60,6 +60,42 @@ export function createProductionPage(container) {
     submitting: false,
     partialPost: null,
   };
+
+  function syncMasterRecord(evt) {
+    const upsert = (arr, item) => {
+      if (!item?.id || !Array.isArray(arr)) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
+    };
+    if (evt?.record?.id) {
+      const type = evt.type || evt.entity;
+      const rec = evt.record;
+      if (type === "unit") upsert(state.units, rec);
+      if (type === "item") upsert(state.items, rec);
+      if (type === "itemUnitRelation") upsert(state.itemUnitsRelations, rec);
+      if (type === "accountSet") upsert(state.accountSets, rec);
+      if (type === "account") upsert(state.accounts, rec);
+      if (type === "operationType") upsert(state.operationTypes, rec);
+      if (type === "productionRecipe") upsert(state.recipes, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : [];
+    for (const rel of rels) {
+      upsert(state.itemUnitsRelations, rel);
+    }
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    syncMasterRecord(evt);
+  });
 
   const batch = {
     recipeId: "",
@@ -407,6 +443,7 @@ export function createProductionPage(container) {
                     accounts: state.accounts,
                     accountSets: state.accountSets,
                     operationTypes: state.operationTypes,
+                    onMasterDataChanged: syncMasterRecord,
                   }),
                   onCreated: async ({ record }) => {
                     if (!record?.id) return;
@@ -457,6 +494,7 @@ export function createProductionPage(container) {
           accounts: state.accounts,
           accountSets: state.accountSets,
           operationTypes: state.operationTypes,
+          onMasterDataChanged: syncMasterRecord,
         }),
         onCreated: async ({ record }) => {
           if (!record?.id) return;

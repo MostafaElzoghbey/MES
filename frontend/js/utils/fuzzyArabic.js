@@ -44,6 +44,9 @@ export function compactMatchKey(value) {
   return normalizeSearchText(value).replace(/\s+/g, "");
 }
 
+// Official plan alias
+export const buildMatchKey = compactMatchKey;
+
 function stripLeadingAl(token) {
   if (token.length > 3 && token.startsWith("ال")) {
     return token.slice(2);
@@ -152,6 +155,37 @@ export function computeNameSimilarity(
 
   const tokensA = tokenizeNormalized(cleanA);
   const tokensB = tokenizeNormalized(cleanB);
+
+  // Token-level unit synonym matching (e.g. "جبن كجم" vs "جبن كيلوجرام").
+  let tokenSynonymMatched = false;
+  if (useUnitSynonyms && numsMatch && tokensA.length > 0 && tokensB.length > 0) {
+    const canonicalizeToken = (tok) => {
+      const grp = SYNONYM_KEY_TO_GROUP.get(tok);
+      return grp !== undefined ? `__syn_${grp}` : tok;
+    };
+    const canonA = tokensA.map(canonicalizeToken);
+    const canonB = tokensB.map(canonicalizeToken);
+    const sameExact =
+      canonA.length === canonB.length
+      && canonA.every((tok) => canonB.includes(tok));
+    if (sameExact && (canonA.some((t) => t.startsWith("__syn_")) || canonB.some((t) => t.startsWith("__syn_")))) {
+      tokenSynonymMatched = true;
+    } else {
+      const synJaccard = tokenJaccardSimilarity(canonA, canonB);
+      const rawJaccard = tokenJaccardSimilarity(tokensA, tokensB);
+      if (synJaccard > rawJaccard && synJaccard >= 0.72) {
+        return {
+          score: Math.round(Math.min(0.92, synJaccard * 0.94) * 100) / 100,
+          matchType: "synonym",
+          reason: "مرادف شائع لنفس وحدة القياس",
+        };
+      }
+    }
+    if (tokenSynonymMatched) {
+      return { score: 0.93, matchType: "synonym", reason: "مرادف شائع لنفس وحدة القياس" };
+    }
+  }
+
   const jaccard = tokenJaccardSimilarity(tokensA, tokensB);
 
   let score = Math.max(editScore, jaccard * 0.96, (editScore * 0.65) + (jaccard * 0.35));
@@ -161,16 +195,21 @@ export function computeNameSimilarity(
     score *= 0.45;
   }
 
+  const roundedScore = Math.round(score * 100) / 100;
+
   // Short labels (< 3 chars) need stricter match to avoid noisy warnings.
-  if (Math.min(compactA.length, compactB.length) < 3 && score < 0.9) {
-    return { score: 0, matchType: "none", reason: "" };
+  if (Math.min(compactA.length, compactB.length) < 3 && roundedScore < 0.9) {
+    return { score: roundedScore, matchType: "none", reason: "" };
   }
 
-  if (score >= 0.72) {
-    return { score: Math.round(score * 100) / 100, matchType: "similar", reason: "اسم متقارب جداً" };
+  if (roundedScore >= 0.72) {
+    return { score: roundedScore, matchType: "similar", reason: "اسم متقارب جداً" };
   }
-  return { score: Math.round(score * 100) / 100, matchType: "none", reason: "" };
+  return { score: roundedScore, matchType: "none", reason: "" };
 }
+
+// Official plan alias
+export const computeSimilarity = computeNameSimilarity;
 
 /**
  * البحث عن سجلات مشابهة لاسم قيد الإنشاء داخل قائمة موجودة.
@@ -199,14 +238,14 @@ export function findSimilarRecords(
     if (!label) continue;
 
     const sim = computeNameSimilarity(target, label, { useUnitSynonyms });
-    if (sim.matchType !== "none" && sim.score >= threshold) {
+    if (sim.score >= threshold) {
       matches.push({
         record,
         id: recId,
         label,
         score: sim.score,
-        matchType: sim.matchType,
-        reason: sim.reason,
+        matchType: sim.matchType !== "none" ? sim.matchType : "similar",
+        reason: sim.reason || "اسم متقارب",
       });
     }
   }

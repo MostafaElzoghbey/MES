@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة فئات الأصناف (Items Sets).
@@ -15,6 +15,14 @@ export function validateItemSetPayload(payload, allItemSets = [], editingId = nu
 
   const duplicateName = allItemSets.find((s) => s.id !== editingId && normalizeText(s.name) === name);
   if (duplicateName) return `يوجد صنف مسجل بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allItemSets.find(
+    (s) => s.id !== editingId && normalizeSearchText(s.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `توجد فئة صنف مسجلة بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }
