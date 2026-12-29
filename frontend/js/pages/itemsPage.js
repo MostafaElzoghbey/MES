@@ -965,7 +965,13 @@ export function createItemsPage(container) {
       onFieldChange: (draft, key) => {
         if (key !== "uom_group" && key !== null) return;
         const group = state.uomGroups.find((g) => g.id === draft.uom_group);
-        if (!group) return;
+        if (!group) {
+          if (key === "uom_group") {
+            draft.base_unit = "";
+            draft.sub_units = [];
+          }
+          return;
+        }
         draft.base_unit = group.base_unit;
         draft.sub_units = parseSubUnits(group.sub_units).map((row) => ({ ...row }));
       },

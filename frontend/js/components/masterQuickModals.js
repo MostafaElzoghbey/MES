@@ -1464,10 +1464,14 @@ export function openItemUnitQuickModal({
   const barcodeInput = el("input", { className: "input ltr-num", type: "text", maxLength: 80, placeholder: "باركود خاص بهذه الوحدة (اختياري)" });
 
   if (isAssigningBase) {
-    purchasePriceInput.value = emptyBaseRel.purchase_price ?? "";
-    wholesalePriceInput.value = emptyBaseRel.wholesale_price ?? "";
-    retailPriceInput.value = emptyBaseRel.retail_price ?? "";
-    specialPriceInput.value = emptyBaseRel.special_price ?? "";
+    const toOptionalPriceInput = (val) => {
+      const num = Number(val);
+      return Number.isFinite(num) && num > 0 ? String(num) : "";
+    };
+    purchasePriceInput.value = toOptionalPriceInput(emptyBaseRel.purchase_price);
+    wholesalePriceInput.value = toOptionalPriceInput(emptyBaseRel.wholesale_price);
+    retailPriceInput.value = toOptionalPriceInput(emptyBaseRel.retail_price);
+    specialPriceInput.value = toOptionalPriceInput(emptyBaseRel.special_price);
     barcodeInput.value = emptyBaseRel.barcode || "";
   }
 

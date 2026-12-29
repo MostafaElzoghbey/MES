@@ -70,6 +70,8 @@ function installDomShim() {
     setAttribute(k, v) {
       this.attributes[k] = String(v);
       if (k === "class") this.classList._sync(v);
+      if (k === "type") this.type = String(v);
+      if (k === "value") this.value = String(v);
       if (k === "disabled") this.disabled = true;
       if (k === "hidden") this.hidden = true;
       if (k === "readonly") this.readOnly = true;
@@ -497,6 +499,42 @@ test("openAccountQuickModal enforces fail-closed allowedSetIds: [] vs restricted
   assert.equal(setTrigger.disabled, false, "undefined allowedSetIds must stay unrestricted");
   closeAllModals();
   assert.ok(hiddenVal);
+});
+
+test("openItemUnitQuickModal renders non-positive optional base prices as blank instead of 0", async () => {
+  const { modalRoot } = installDomShim();
+  const { closeAllModals } = await import("../frontend/js/components/modal.js");
+  const { openItemUnitQuickModal } = await import("../frontend/js/components/masterQuickModals.js");
+
+  openItemUnitQuickModal({
+    item: { id: "item_1", name: "صنف قديم" },
+    units: [{ id: "u_kg", name: "كيلو", is_active: true }],
+    existingRelations: [
+      {
+        id: "rel_base",
+        item: "item_1",
+        unit: "",
+        is_base: true,
+        conversion_factor: 1,
+        purchase_price: 0,
+        wholesale_price: 45,
+        retail_price: 0,
+        special_price: null,
+        barcode: "BC-BASE",
+      },
+    ],
+  });
+
+  const dialog = modalRoot.querySelector(".modal-dialog");
+  const numberInputs = [...dialog.querySelectorAll("input")].filter((el) => el.type === "number");
+  // Order: conversion_factor (1), purchase_price, wholesale_price, retail_price, special_price
+  assert.equal(numberInputs[0].value, "1");
+  assert.equal(numberInputs[1].value, "", "0 purchase_price must render blank");
+  assert.equal(numberInputs[2].value, "45", "positive wholesale_price must be preserved");
+  assert.equal(numberInputs[3].value, "", "0 retail_price must render blank");
+  assert.equal(numberInputs[4].value, "", "null special_price must render blank");
+
+  closeAllModals();
 });
 
 test("Arabic similarity respects numeric boundaries, precision and repeated synonyms", async () => {

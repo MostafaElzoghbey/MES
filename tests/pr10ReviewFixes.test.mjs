@@ -290,3 +290,73 @@ test("productionDetailsPage exposes getDefaultAccountsForRecipeRole and getOpera
   const recipeModalSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/recipeFormModal.js"), "utf8");
   assert.match(recipeModalSrc, /if \(!opId\) return undefined;\s*\n\s*const op = [\s\S]*?if \(!op\) return \[\];\s*\n\s*const raw = side === "from" \? op\.allowed_from_sets : op\.allowed_to_sets;\s*\n\s*return Array\.isArray\(raw\) \? raw\.filter\(Boolean\) : \[\];/);
 });
+
+test("itemsService.saveWithUnits forwards expectedSubUnitIds through pbClient.saveItemWithUnits into the HTTP body", async () => {
+  const origRequest = pbClient.request;
+  let capturedPath = "";
+  let capturedOpts = null;
+  pbClient.request = async (reqPath, opts) => {
+    capturedPath = reqPath;
+    capturedOpts = opts;
+    return { item: { id: "it_1" }, relations: [] };
+  };
+  try {
+    await itemsService.saveWithUnits({
+      existingItemId: "it_1",
+      item: { name: "صنف محدث" },
+      baseUnit: { unit: "u_1" },
+      subUnits: [{ id: "rel_1" }],
+      expectedSubUnitIds: ["rel_1", "rel_2"],
+    });
+    assert.equal(capturedPath, "/api/items-with-units/it_1");
+    assert.equal(capturedOpts.method, "PUT");
+    const body = JSON.parse(capturedOpts.body);
+    assert.deepEqual(body.expectedSubUnitIds, ["rel_1", "rel_2"]);
+    assert.deepEqual(body.subUnits, [{ id: "rel_1" }]);
+
+    // Omit expectedSubUnitIds when not supplied
+    await itemsService.saveWithUnits({
+      existingItemId: "it_1",
+      item: { name: "صنف محدث" },
+      baseUnit: { unit: "u_1" },
+    });
+    const bodyWithoutToken = JSON.parse(capturedOpts.body);
+    assert.equal(Object.prototype.hasOwnProperty.call(bodyWithoutToken, "expectedSubUnitIds"), false);
+  } finally {
+    pbClient.request = origRequest;
+  }
+});
+
+test("itemsPage quickEntry clears copied base_unit and sub_units when uom_group is cleared", () => {
+  const src = fs.readFileSync(path.join(ROOT, "frontend/js/pages/itemsPage.js"), "utf8");
+  const match = src.match(/onFieldChange:\s*(\(draft,\s*key\)\s*=>\s*\{[\s\S]*?\n\s*\}),\s*\n\s*validate:/);
+  assert.ok(match, "Expected onFieldChange handler on itemsPage quickEntry");
+
+  const handler = vm.runInNewContext(`(${match[1]})`, {
+    state: {
+      uomGroups: [
+        { id: "grp_1", base_unit: "u_kg", sub_units: [{ unit: "u_box", conversion_factor: 12 }] },
+      ],
+    },
+    parseSubUnits: (arr) => (Array.isArray(arr) ? arr : []),
+  });
+
+  const draft = { uom_group: "grp_1", base_unit: "", sub_units: [] };
+  handler(draft, "uom_group");
+  assert.equal(draft.base_unit, "u_kg");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(draft.sub_units)),
+    [{ unit: "u_box", conversion_factor: 12 }]
+  );
+
+  // Clearing uom_group clears the copied base and sub-unit data
+  draft.uom_group = "";
+  handler(draft, "uom_group");
+  assert.equal(draft.base_unit, "");
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.sub_units)), []);
+
+  // Initial carry-over pass (key === null) with no group preserves manually carried-over base_unit
+  const manualDraft = { uom_group: "", base_unit: "u_piece", sub_units: [] };
+  handler(manualDraft, null);
+  assert.equal(manualDraft.base_unit, "u_piece");
+});
