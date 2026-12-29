@@ -241,6 +241,19 @@ test("Atomic /api/items-with-units endpoint, barcode guards, rollback, and ledge
   const directDelRelRes = await fetch(`${REL_URL}/${subU2.id}`, { method: "DELETE" });
   assert.equal(directDelRelRes.status, 400, "Deleting relation used in dailyTransactions must fail");
 
+  const changeUsed = await fetch(`${BUNDLE_URL}/${created.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      item: { barcode: subU2.barcode },
+      subUnits: [{ id: subU2.id, unit: u3.id, barcode: "" }],
+    }),
+  });
+  assert.equal(changeUsed.status, 400, "Staging must not bypass references to the original unit");
+  const retained = await (await fetch(`${REL_URL}/${subU2.id}`)).json();
+  assert.equal(retained.unit, u2.id);
+  assert.equal(retained.barcode, subU2.barcode);
+
   const putRemoveUsedSub = await fetch(`${BUNDLE_URL}/${created.item.id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -443,6 +456,32 @@ test("Atomic /api/items-with-units endpoint, barcode guards, rollback, and ledge
   assert.equal(afterPartialSub.special_price, 600);
   assert.equal(afterPartialSub.barcode, "BC-PART-SUB");
   assert.equal(afterPartialSub.notes, "ملاحظة الفرعية");
+
+  const updatePartial = (body) => fetch(`${BUNDLE_URL}/${partialItem.item.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const added = await updatePartial({
+    subUnits: [{ id: partialSub.id }, { unit: u2.id, conversion_factor: 2 }],
+  });
+  assert.equal(added.status, 200);
+  const second = (await added.json()).relations.find((r) => r.unit === u2.id);
+  const stale = await updatePartial({ expectedSubUnitIds: [partialSub.id], subUnits: [] });
+  assert.equal(stale.status, 400);
+  const swapped = await updatePartial({
+    expectedSubUnitIds: [partialSub.id, second.id],
+    item: { barcode: "BC-PART-SUB" },
+    subUnits: [
+      { id: partialSub.id, unit: u2.id, barcode: "" },
+      { id: second.id, unit: u4.id },
+    ],
+  });
+  const result = await swapped.json();
+  assert.equal(swapped.status, 200, result.message);
+  assert.equal(result.item.barcode, "BC-PART-SUB");
+  assert.equal(result.relations.find((r) => r.id === partialSub.id).unit, u2.id);
+  assert.equal(result.relations.find((r) => r.id === second.id).unit, u4.id);
 
   // Explicit subUnits: [] deletes ONLY unused sub-units
   const explicitClearRes = await fetch(`${BUNDLE_URL}/${partialItem.item.id}`, {

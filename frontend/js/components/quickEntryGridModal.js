@@ -640,11 +640,11 @@ export function openQuickEntryGridModal({
     });
   }
 
-  function applyInlineCreateValue(rowIdx, colIdx, nextVal, { emit = true, append = false } = {}) {
+  function applyInlineCreateValue(rowData, colIdx, nextVal, { emit = true, append = false } = {}) {
     if (!table?.isConnected) return;
     const f = fields[colIdx];
-    const rowData = rows[rowIdx];
-    if (!f || !rowData) return;
+    const rowIdx = rows.indexOf(rowData);
+    if (!f || rowIdx < 0) return;
     if (append) {
       const cur = Array.isArray(rowData[f.key]) ? rowData[f.key] : [];
       if (!cur.includes(nextVal)) rowData[f.key] = [...cur, nextVal];
@@ -825,10 +825,10 @@ export function openQuickEntryGridModal({
                     query,
                     rowData,
                     trigger,
-                    addValue: (nextId) => applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: true, append: true }),
+                    addValue: (nextId) => applyInlineCreateValue(rowData, colIdx, nextId, { emit: true, append: true }),
                     select: {
                       setValue: (nextId, opts = {}) =>
-                        applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false, append: true }),
+                        applyInlineCreateValue(rowData, colIdx, nextId, { emit: opts.emit !== false, append: true }),
                     },
                   });
                 },
@@ -906,10 +906,10 @@ export function openQuickEntryGridModal({
                     trigger,
                     select: {
                       setValue: (nextId, opts = {}) =>
-                        applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
+                        applyInlineCreateValue(rowData, colIdx, nextId, { emit: opts.emit !== false }),
                       setOptions: (nextOpts, opts = {}) => {
                         if (opts?.value !== undefined) {
-                          applyInlineCreateValue(rowIdx, colIdx, opts.value, { emit: true });
+                          applyInlineCreateValue(rowData, colIdx, opts.value, { emit: true });
                         } else {
                           combo.setOptions(nextOpts, opts);
                         }
@@ -927,7 +927,7 @@ export function openQuickEntryGridModal({
                           rowData,
                           select: {
                             setValue: (nextId, opts = {}) =>
-                              applyInlineCreateValue(rowIdx, colIdx, nextId, { emit: opts.emit !== false }),
+                              applyInlineCreateValue(rowData, colIdx, nextId, { emit: opts.emit !== false }),
                           },
                         }),
                     }

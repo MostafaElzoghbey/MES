@@ -182,7 +182,7 @@ onRecordValidate((e) => {
   }
 
   // Prevent duplicate (item, unit) relation or duplicate base unit for the same item
-  const existingForItem = $app.findRecordsByFilter(
+  const existingForItem = e.app.findRecordsByFilter(
     "itemUnitsRelations",
     "item = {:item}",
     "",
@@ -204,7 +204,7 @@ onRecordValidate((e) => {
   const relCol = record.collection();
   if (relCol && relCol.fields.getByName("barcode")) {
     const { assertUniqueBarcode } = require(`${__hooks}/barcodeGuard.js`);
-    const cleanBarcode = assertUniqueBarcode($app, record.getString("barcode"), {
+    const cleanBarcode = assertUniqueBarcode(e.app, record.getString("barcode"), {
       excludeRelationId: record.id || "",
     });
     record.set("barcode", cleanBarcode);

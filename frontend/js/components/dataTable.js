@@ -1242,7 +1242,7 @@ export function createDataTable(config) {
     return { footerSafeActions, overflowActions };
   }
 
-  function openRowDetailsModal(row, { restoreFocusEl = null } = {}) {
+  function openRowDetailsModal(row, { replace = false, restoreFocusEl = null } = {}) {
     closeActiveActionMenu();
     closeFilterPopover();
 
@@ -1281,7 +1281,7 @@ export function createDataTable(config) {
               const prevRow = items[navState.currentIndex - 1];
               if (prevRow) {
                 isSteppingRow = true;
-                openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
+                openRowDetailsModal(prevRow, { replace: true, restoreFocusEl: originFocusEl });
               }
             },
             onNext: () => {
@@ -1291,7 +1291,7 @@ export function createDataTable(config) {
               const nextRow = items[navState.currentIndex + 1];
               if (nextRow) {
                 isSteppingRow = true;
-                openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
+                openRowDetailsModal(nextRow, { replace: true, restoreFocusEl: originFocusEl });
               }
             },
           }
@@ -1466,6 +1466,7 @@ export function createDataTable(config) {
 
     const close = openModal({
       title: resolvedTitle,
+      replace,
       variant: "details",
       eyebrow: eyebrowNode,
       badges: badgesList.length > 0 ? badgesList : null,
@@ -4027,7 +4028,11 @@ export function createDataTable(config) {
 
     const prefix = `table.${id}`;
     const reg = (subId, cfg) => {
-      shortcutCleanups.push(shortcutManager.register(`${prefix}.${subId}`, { scope: "table", ...cfg }));
+      shortcutCleanups.push(shortcutManager.register(`${prefix}.${subId}`, {
+        scope: "table",
+        ...cfg,
+        when: (e) => rootEl?.isConnected && (!cfg.when || cfg.when(e)),
+      }));
     };
 
     reg("search", {

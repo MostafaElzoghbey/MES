@@ -115,7 +115,7 @@ export function mergeUomTemplateSubUnits({
     const isLocked = Boolean(hasSavedId && unitId && lockedSet.has(unitId));
     const hasCustomData = Boolean(
       !d.fromTemplate
-      && (PRICE_FIELD_META.some((p) => String(d[p.key] || "").trim() !== "") || normalizeBarcodeValue(d.barcode || ""))
+      && (unitId || PRICE_FIELD_META.some((p) => String(d[p.key] || "").trim() !== "") || normalizeBarcodeValue(d.barcode || ""))
     );
     if (isLocked || hasSavedId || hasCustomData) {
       next.push(d);
@@ -1185,6 +1185,7 @@ export function openItemCardModal({
             : { is_active: inheritDuplicateActive ? duplicateFrom.is_active !== false : true }),
         },
         baseUnit: baseUnitPayload,
+        ...(isEdit && subUnitsPayload !== undefined ? { expectedSubUnitIds: sourceSubRels.map((r) => r.id) } : {}),
         ...(subUnitsPayload !== undefined ? { subUnits: subUnitsPayload } : {}),
       };
 
@@ -1201,9 +1202,7 @@ export function openItemCardModal({
         if (!isEdit && keepOpenAfterSave) {
           keepOpenAfterSave = false;
           inheritDuplicateActive = false;
-          setBusy(false);
           localItems.push(result.item);
-          if (typeof onSaved === "function") await onSaved(result, { keepOpen: true });
           nameInput.value = "";
           dupBanner.checkNow();
           itemCodeInput.value = "";
@@ -1218,6 +1217,8 @@ export function openItemCardModal({
             s.barcode = "";
           });
           renderFormLayout();
+          setBusy(false);
+          if (typeof onSaved === "function") await onSaved(result, { keepOpen: true });
           nameInput.focus({ preventScroll: true });
           return;
         }

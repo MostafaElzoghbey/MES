@@ -4,7 +4,7 @@ import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js"
 import { itemsSetsService } from "../services/itemsSetsService.js";
 import { itemFamiliesService } from "../services/itemFamiliesService.js";
 import { unitsService } from "../services/unitsService.js";
-import { uomGroupsService } from "../services/uomGroupsService.js";
+import { parseSubUnits, uomGroupsService } from "../services/uomGroupsService.js";
 import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
 import { itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
@@ -35,11 +35,14 @@ export function createItemsPage(container) {
   const itemFamilyFilterOptions = [];
   const itemFamilySelectOptions = [];
   const unitSelectOptions = [];
+  const uomGroupFilterOptions = [];
   const uomGroupSelectOptions = [];
 
   function syncUomGroupOptions() {
+    uomGroupFilterOptions.length = 0;
     uomGroupSelectOptions.length = 0;
     for (const g of state.uomGroups) {
+      uomGroupFilterOptions.push({ value: g.id, label: g.name });
       if (g.is_active !== false) {
         uomGroupSelectOptions.push({ value: g.id, label: g.name });
       }
@@ -321,7 +324,9 @@ export function createItemsPage(container) {
     {
       key: "uom_group",
       label: "قالب الوحدات",
-      type: "text",
+      type: "enum",
+      filterOptions: uomGroupFilterOptions,
+      filterValue: (item) => item.uom_group || "",
       required: false,
       hideByDefault: true,
       exportValue: (item) => (item.uom_group ? getUomGroupName(item) : ""),
@@ -399,20 +404,7 @@ export function createItemsPage(container) {
       units: state.units,
       uomGroups: state.uomGroups,
       relations: state.relations,
-      onMasterDataChanged: ({ type, record }) => {
-        if (type === "unit" && !state.units.some((u) => u.id === record.id)) state.units.push(record);
-        if (type === "itemSet" && !state.itemSets.some((s) => s.id === record.id)) {
-          state.itemSets.push(record);
-          syncItemSetOptions();
-        }
-        if (type === "itemFamily" && !state.itemFamilies.some((f) => f.id === record.id)) {
-          state.itemFamilies.push(record);
-          syncItemFamilyOptions();
-        }
-        if (type === "uomGroup" && !state.uomGroups.some((g) => g.id === record.id)) {
-          state.uomGroups.push(record);
-        }
-      },
+      onMasterDataChanged: handleMasterDataChanged,
       onSaved: async () => {
         await loadItems();
       },
@@ -970,6 +962,13 @@ export function createItemsPage(container) {
         { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
+      onFieldChange: (draft, key) => {
+        if (key !== "uom_group" && key !== null) return;
+        const group = state.uomGroups.find((g) => g.id === draft.uom_group);
+        if (!group) return;
+        draft.base_unit = group.base_unit;
+        draft.sub_units = parseSubUnits(group.sub_units).map((row) => ({ ...row }));
+      },
       validate: (record, allRows) => {
         const baseErr = validateItemPayload(record, allRows, null);
         if (baseErr) return baseErr;
@@ -1018,7 +1017,7 @@ export function createItemsPage(container) {
             retail_price: record.retail_price || 0,
           },
           subUnits: subs,
-        });
+        }).then((bundle) => bundle.item);
       },
       onComplete: () => loadItems(),
     },

@@ -1226,7 +1226,7 @@ export function createDailyTransactionsPage(container) {
               itemCombo.setOptions(getItemComboOptions(record?.id || value), {
                 value: record?.id || value,
               });
-              populateUnitOptions(itemCombo.getValue(), unitCombo.getValue(), { initialInit: false });
+              populateUnitOptions(itemCombo.getValue(), unitCombo.getValue(), { preservePrice: record?.id === value });
             },
           });
         },
@@ -1758,7 +1758,7 @@ export function createDailyTransactionsPage(container) {
       syncAllSegPills();
     }
 
-    function populateUnitOptions(selectedItemId, preferredUnitId = "", { initialInit = false } = {}) {
+    function populateUnitOptions(selectedItemId, preferredUnitId = "", { initialInit = false, preservePrice = false } = {}) {
       const linkedRelations = getItemLinkedUnitRelations(state.itemUnitsRelations, selectedItemId, {
         includeUnitId: initialData?.unit || "",
       });
@@ -1801,6 +1801,10 @@ export function createDailyTransactionsPage(container) {
       unitCombo.setOptions(opts, { value: chosenUnit, placeholder: "اختر الوحدة..." });
       unitCombo.setDisabled(false);
 
+      if (preservePrice && validPreferred) {
+        populatePriceListOptions({ preferredPriceList: priceListSelect.value });
+        return;
+      }
       const initialPriceList = initialInit ? initialData?.price_list || "" : "";
       populatePriceListOptions({
         preferredPriceList: initialPriceList,
@@ -1821,7 +1825,10 @@ export function createDailyTransactionsPage(container) {
       const group = recentGroups.find((g) => g.transaction_number === val);
       if (!group) return;
       if (group.transaction_date) dateControl.setIsoValue(group.transaction_date);
-      if (group.transaction_type) transactionTypeSelect.value = group.transaction_type;
+      if (group.transaction_type) {
+        transactionTypeSelect.value = group.transaction_type;
+        opTypeCombo.setValue(transactionTypeSelect.value);
+      }
       populateAccountSelects(transactionTypeSelect.value, {
         preferredFrom: group.from_account || "",
         preferredTo: group.to_account || "",

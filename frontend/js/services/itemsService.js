@@ -43,7 +43,8 @@ export function validateItemPayload(payload, allItems = [], editingId = null) {
   const normalizedDup = allItems.find(
     (item) => item.id !== editingId && normalizeSearchText(item.name) === nameNormKey
   );
-  if (normalizedDup) {
+  const original = editingId && allItems.find((item) => item.id === editingId);
+  if (normalizedDup && (!original || normalizeText(original.name) !== name)) {
     return `يوجد صنف مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
   }
 
@@ -106,7 +107,7 @@ export const itemsService = {
     });
   },
 
-  async saveWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = undefined } = {}) {
+  async saveWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = undefined, expectedSubUnitIds } = {}) {
     const hasOwn = (obj, key) =>
       Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
     const isEdit = Boolean(existingItemId);
@@ -156,6 +157,7 @@ export const itemsService = {
     }
 
     const req = { existingItemId, item: cleanItem, baseUnit: cleanBase };
+    if (expectedSubUnitIds !== undefined) req.expectedSubUnitIds = expectedSubUnitIds;
     if (cleanSubs !== undefined) req.subUnits = cleanSubs;
     return pbClient.saveItemWithUnits(req);
   },

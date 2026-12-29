@@ -98,6 +98,7 @@ test("mergeUomTemplateSubUnits omits the destination base from saved and templat
 
 test("mergeUomTemplateSubUnits preserves saved IDs, prices, barcodes, locked rows, and manual drafts", () => {
   const existingDrafts = [
+    { unit: "u_plain", conversion_factor: "24" },
     {
       id: "rel_carton",
       unit: "u_carton",
@@ -174,6 +175,7 @@ test("mergeUomTemplateSubUnits preserves saved IDs, prices, barcodes, locked row
   assert.equal(locked.conversion_factor, "6", "Locked unit factor must not be overwritten by template");
   assert.equal(locked.barcode, "BC-USED");
 
+  assert.equal(merged.find((r) => r.unit === "u_plain")?.conversion_factor, "24");
   const manual = merged.find((r) => r.unit === "u_manual");
   assert.ok(manual, "Manual unsaved draft with custom prices must be preserved");
   assert.equal(manual.purchase_price, "33");

@@ -607,7 +607,7 @@ export function createSearchableSelect({
       e.stopPropagation();
       close({ restoreFocus: true });
     } else if (e.key === "Tab") {
-      close({ restoreFocus: false });
+      close({ restoreFocus: gridMode });
     }
   });
 

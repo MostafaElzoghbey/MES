@@ -351,7 +351,7 @@ export function createOperationTypesPage(container) {
 
     const dupBanner = createDuplicateWarningBanner({
       input: nameInput,
-      getItems: () => state.operationTypes,
+      getExistingRecords: () => state.operationTypes,
       excludeId: isEdit ? existingRecord.id : null,
       entityLabel: "نوع عملية",
       onUseExisting: (match) => {

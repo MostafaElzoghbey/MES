@@ -62,7 +62,11 @@ export function openUnitQuickModal({
     getExistingRecords: () => existingUnits,
     useUnitSynonyms: true,
     onUseExisting: (rec) => {
-      close();
+      if (rec.is_active === false) {
+        showToast("هذه الوحدة معطلة.", "warning");
+        return;
+      }
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -96,6 +100,7 @@ export function openUnitQuickModal({
       try {
         const created = await unitsService.create(payload);
         showToast(`تمت إضافة وحدة "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -125,6 +130,7 @@ export function openUnitQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة وحدة قياس سريعة",
     small: true,
     variant: "form",
@@ -173,7 +179,7 @@ export function openItemSetQuickModal({
     input: nameInput,
     getExistingRecords: () => existingSets,
     onUseExisting: (rec) => {
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -207,6 +213,7 @@ export function openItemSetQuickModal({
       try {
         const created = await itemsSetsService.create(payload);
         showToast(`تمت إضافة فئة "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -236,6 +243,7 @@ export function openItemSetQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة فئة صنف سريعة",
     small: true,
     variant: "form",
@@ -284,7 +292,7 @@ export function openItemFamilyQuickModal({
     input: nameInput,
     getExistingRecords: () => existingFamilies,
     onUseExisting: (rec) => {
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -318,6 +326,7 @@ export function openItemFamilyQuickModal({
       try {
         const created = await itemFamiliesService.create(payload);
         showToast(`تمت إضافة عائلة "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -347,6 +356,7 @@ export function openItemFamilyQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة عائلة صنف سريعة",
     small: true,
     variant: "form",
@@ -419,7 +429,7 @@ export function openUomGroupFormModal({
     excludeId: existingGroup?.id || null,
     onUseExisting: !isEdit && typeof onUseExisting === "function"
       ? (rec) => {
-          close();
+          if (!close()) return;
           onUseExisting(rec);
         }
       : null,
@@ -656,6 +666,7 @@ export function openUomGroupFormModal({
         if (isEdit) {
           const updated = await uomGroupsService.update(existingGroup.id, payload);
           showToast(`تم تحديث قالب "${updated.name}" بنجاح.`, "success");
+          submitting = false;
           close();
           if (typeof onUpdated === "function") onUpdated(updated);
         } else {
@@ -675,6 +686,7 @@ export function openUomGroupFormModal({
             nameInput.focus({ preventScroll: true });
             return;
           }
+          submitting = false;
           close();
           if (typeof onCreated === "function") onCreated(created, { keepOpen: false });
         }
@@ -752,6 +764,7 @@ export function openUomGroupFormModal({
   });
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: isEdit
       ? `تعديل قالب الوحدات: ${existingGroup.name}`
       : isDuplicate
@@ -817,7 +830,7 @@ export function openAccountSetQuickModal({
     input: nameInput,
     getExistingRecords: () => existingSets,
     onUseExisting: (rec) => {
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -852,6 +865,7 @@ export function openAccountSetQuickModal({
       try {
         const created = await accountsSetsService.create(payload);
         showToast(`تمت إضافة فئة الحساب "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -887,6 +901,7 @@ export function openAccountSetQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة فئة حساب سريعة",
     small: true,
     variant: "form",
@@ -976,6 +991,10 @@ export function openAccountQuickModal({
       return setObj ? setObj.name : "";
     },
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("هذا الحساب معطل.", "warning");
+        return;
+      }
       // Allow reusing only if compliant with current field constraints
       if (onlyStockHolding) {
         const setObj = localSets.find((s) => s.id === rec.account_set);
@@ -988,7 +1007,7 @@ export function openAccountQuickModal({
         showToast("هذا الحساب موجود لكنه لا ينتمي إلى الفئات المسموحة لهذا الحقل.", "warning", 3500);
         return;
       }
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -1151,6 +1170,7 @@ export function openAccountQuickModal({
           ? { ...created, expand: { ...(created.expand || {}), account_set: setObj } }
           : created;
         showToast(`تمت إضافة حساب "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(enriched);
       } catch (err) {
@@ -1188,6 +1208,7 @@ export function openAccountQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: onlyStockHolding ? "إضافة مخزن / موقع مخزني جديد" : "إضافة حساب سريع",
     variant: "form",
     stackKey: "quick-create:account",
@@ -1238,7 +1259,7 @@ export function openProductionLineQuickModal({
     input: nameInput,
     getExistingRecords: () => existingLines,
     onUseExisting: (rec) => {
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -1272,6 +1293,7 @@ export function openProductionLineQuickModal({
       try {
         const created = await productionLinesService.create(payload);
         showToast(`تمت إضافة خط الإنتاج "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -1301,6 +1323,7 @@ export function openProductionLineQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة خط إنتاج سريع",
     small: true,
     variant: "form",
@@ -1440,6 +1463,14 @@ export function openItemUnitQuickModal({
   const specialPriceInput = el("input", { className: "input ltr-num", type: "number", step: "any", min: "0", placeholder: "اختياري" });
   const barcodeInput = el("input", { className: "input ltr-num", type: "text", maxLength: 80, placeholder: "باركود خاص بهذه الوحدة (اختياري)" });
 
+  if (isAssigningBase) {
+    purchasePriceInput.value = emptyBaseRel.purchase_price ?? "";
+    wholesalePriceInput.value = emptyBaseRel.wholesale_price ?? "";
+    retailPriceInput.value = emptyBaseRel.retail_price ?? "";
+    specialPriceInput.value = emptyBaseRel.special_price ?? "";
+    barcodeInput.value = emptyBaseRel.barcode || "";
+  }
+
   const saveBtn = el("button", {
     type: "button",
     className: "btn btn-primary",
@@ -1491,6 +1522,7 @@ export function openItemUnitQuickModal({
             : `تم ربط الوحدة "${unitObj?.name || ""}" بالصنف بنجاح.`,
           "success"
         );
+        submitting = false;
         close();
         if (typeof onSaved === "function") onSaved(enriched, { isBase: isAssigningBase });
       } catch (err) {
@@ -1548,6 +1580,7 @@ export function openItemUnitQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: isAssigningBase ? `تعيين وحدة أساسية: ${targetItemName}` : `إضافة وحدة فرعية: ${targetItemName}`,
     variant: "form",
     stackKey: "quick-create:itemUnitRelation",
@@ -1600,7 +1633,7 @@ export function openOperationTypeQuickModal({
     input: nameInput,
     getExistingRecords: () => existingOperationTypes,
     onUseExisting: (rec) => {
-      close();
+      if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
   });
@@ -1825,6 +1858,7 @@ export function openOperationTypeQuickModal({
       try {
         const created = await operationTypesService.create(payload);
         showToast(`تمت إضافة نوع العملية "${created.name}" بنجاح.`, "success");
+        submitting = false;
         close();
         if (typeof onCreated === "function") onCreated(created);
       } catch (err) {
@@ -1893,6 +1927,7 @@ export function openOperationTypeQuickModal({
   saveBtn.addEventListener("click", () => form.requestSubmit());
 
   const close = openModal({
+    onBeforeClose: () => !submitting,
     title: "إضافة نوع عملية وقواعد توجيه",
     wide: true,
     variant: "form",

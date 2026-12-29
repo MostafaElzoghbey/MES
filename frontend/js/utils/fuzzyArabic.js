@@ -58,7 +58,11 @@ export function extractNumericTokens(value) {
   const normalized = toWesternDigits(String(value ?? ""));
   const matches = normalized.match(/\d+(?:\.\d+)?/g);
   if (!matches) return [];
-  return matches.map((m) => String(Number(m)));
+  return matches.map((m) => {
+    const [whole, fraction = ""] = m.split(".");
+    const decimal = fraction.replace(/0+$/, "");
+    return whole.replace(/^0+(?=\d)/, "") + (decimal ? "." + decimal : "");
+  });
 }
 
 function tokenizeNormalized(value) {
@@ -134,13 +138,13 @@ export function computeNameSimilarity(
   const compactA = normA.replace(/\s+/g, "");
   const compactB = normB.replace(/\s+/g, "");
 
-  if (normA === normB || compactA === compactB) {
-    return { score: 0.98, matchType: "normalized", reason: "تطابق مع اختلاف همزة أو تاء مربوطة أو مسافات" };
-  }
-
   const numsA = extractNumericTokens(cleanA);
   const numsB = extractNumericTokens(cleanB);
   const numsMatch = sameNumericSignature(numsA, numsB);
+
+  if (numsMatch && (normA === normB || compactA === compactB)) {
+    return { score: 0.98, matchType: "normalized", reason: "تطابق مع اختلاف همزة أو تاء مربوطة أو مسافات" };
+  }
 
   if (useUnitSynonyms && numsMatch) {
     const gA = SYNONYM_KEY_TO_GROUP.get(compactA);
@@ -163,11 +167,11 @@ export function computeNameSimilarity(
       const grp = SYNONYM_KEY_TO_GROUP.get(tok);
       return grp !== undefined ? `__syn_${grp}` : tok;
     };
-    const canonA = tokensA.map(canonicalizeToken);
-    const canonB = tokensB.map(canonicalizeToken);
+    const canonA = tokensA.map(canonicalizeToken).sort();
+    const canonB = tokensB.map(canonicalizeToken).sort();
     const sameExact =
       canonA.length === canonB.length
-      && canonA.every((tok) => canonB.includes(tok));
+      && canonA.every((tok, i) => tok === canonB[i]);
     if (sameExact && (canonA.some((t) => t.startsWith("__syn_")) || canonB.some((t) => t.startsWith("__syn_")))) {
       tokenSynonymMatched = true;
     } else {

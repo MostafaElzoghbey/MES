@@ -190,7 +190,7 @@ export function createMultiSelect({
   // and opens the popover without letting Enter/Arrow keys bubble to the host grid.
   root.tabIndex = -1;
   root.addEventListener("keydown", (e) => {
-    if (isDisabled) return;
+    if (isDisabled || gridMode || e.defaultPrevented) return;
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       e.stopImmediatePropagation();

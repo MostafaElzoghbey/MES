@@ -377,15 +377,23 @@ export function createRecipeLinesSectionEditor({
     if (changed) notifyChange();
   }
 
-  function refreshAllAccountOptions() {
-    const { fromAccounts, toAccounts } = getAllowedAccountsForRecipeRole(
+  function accountsForLine(line) {
+    return getAllowedAccountsForRecipeRole(
       dataCtx.accounts,
       dataCtx.accountSets,
       dataCtx.operationTypes,
       role,
-      { operationTypeId: selectedOperationTypeId }
+      {
+        operationTypeId: selectedOperationTypeId,
+        includeFromIds: line.from_account ? [line.from_account] : [],
+        includeToIds: line.to_account ? [line.to_account] : [],
+      }
     );
+  }
+
+  function refreshAllAccountOptions() {
     accountComboRefs.forEach((entry) => {
+      const { fromAccounts, toAccounts } = accountsForLine(entry.line);
       const list = entry.side === "from" ? fromAccounts : toAccounts;
       entry.combo.setOptions(list.map((acc) => ({
         value: acc.id,
@@ -438,17 +446,7 @@ export function createRecipeLinesSectionEditor({
       : [];
 
     lines.forEach((line, idx) => {
-      const { fromAccounts, toAccounts } = getAllowedAccountsForRecipeRole(
-        dataCtx.accounts,
-        dataCtx.accountSets,
-        dataCtx.operationTypes,
-        role,
-        {
-          operationTypeId: selectedOperationTypeId,
-          includeFromIds: line.from_account ? [line.from_account] : [],
-          includeToIds: line.to_account ? [line.to_account] : [],
-        }
-      );
+      const { fromAccounts, toAccounts } = accountsForLine(line);
 
       const syncUnitComboForItem = (combo, itemId, preferredUnitId = "", { useDefault = true } = {}) => {
         const unitOpts = getLinkedUnitOptionsForItem(itemId, preferredUnitId);
@@ -755,7 +753,7 @@ export function createRecipeLinesSectionEditor({
             notifyChange();
           },
         });
-        accountComboRefs.push({ combo, side });
+        accountComboRefs.push({ combo, side, line });
         rowCleanups.push(() => combo.destroy());
         return combo;
       };
@@ -859,6 +857,12 @@ export function createRecipeLinesSectionEditor({
     getOperationTypeId: () => selectedOperationTypeId,
     syncOutputTargets,
     refreshExternalOptions: (evt) => {
+      if (evt?.type === "operationType") {
+        opTypeCombo.setOptions([
+          { value: "", label: "تلقائي حسب القواعد" },
+          ...getOperationTypeOptionsForRole(selectedOperationTypeId),
+        ], { value: selectedOperationTypeId });
+      }
       refreshAllItemOptions();
       refreshAllAccountOptions();
       if (evt?.type === "item" && Array.isArray(evt.relations ?? evt.meta?.relations)) {
@@ -1215,8 +1219,7 @@ export function openRecipeFormModal({
     excludeId: record?.id || null,
     onUseExisting: !isEdit && typeof onUseExisting === "function"
       ? (rec) => {
-          closeModalFn?.({ shouldRestoreFocus: restoreFocus });
-          onUseExisting(rec);
+          if (closeModalFn?.({ shouldRestoreFocus: restoreFocus })) onUseExisting(rec);
         }
       : null,
   });

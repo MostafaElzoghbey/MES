@@ -210,13 +210,22 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
         "itemUnitsRelations",
         "item = {:item}",
         "",
-        500,
+        0,
         0,
         { item: itemRec.id }
       );
       baseRel = existingAllRels.find((r) => Boolean(r.getBool("is_base"))) || null;
       existingSubRels = existingAllRels.filter((r) => !r.getBool("is_base"));
       existingSubById = new Map(existingSubRels.map((r) => [r.id, r]));
+
+      // Full replacements from the item card must still match its original membership.
+      if (hasSubUnitsField && hasField(payload, "expectedSubUnitIds")) {
+        const expected = payload.expectedSubUnitIds;
+        if (!Array.isArray(expected) || expected.length !== existingSubRels.length
+            || existingSubRels.some((rel) => !expected.includes(rel.id))) {
+          throw new BadRequestError("تغيرت وحدات الصنف. أعد تحميل البيانات قبل الحفظ.");
+        }
+      }
 
       const effectiveBaseUnit = baseUnitIdInput !== undefined
         ? baseUnitIdInput
@@ -260,7 +269,10 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
         const keptIds = new Set();
         for (const sub of subUnitsData) {
           const sid = normalizeText(sub.id);
-          if (sid && existingSubById.has(sid)) {
+          if (sid && (!existingSubById.has(sid) || keptIds.has(sid))) {
+            throw new BadRequestError("معرف الوحدة الفرعية غير صالح أو مكرر.");
+          }
+          if (sid) {
             keptIds.add(sid);
           }
         }
@@ -270,6 +282,23 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
           }
         }
       }
+
+      // Release unique keys inside the transaction. Keep the loaded records intact
+      // so save hooks still check references against the original unit IDs.
+      function stageRelation(rel, next) {
+        if (!rel || !next) return;
+        if (hasField(next, "unit") && normalizeText(next.unit) !== rel.getString("unit")) {
+          txApp.db().newQuery("UPDATE itemUnitsRelations SET unit = '_' || id WHERE id = {:id}")
+            .bind({ id: rel.id }).execute();
+        }
+        if (hasField(next, "barcode") && relCol.fields.getByName("barcode")
+            && rel.getString("barcode") && normalizeBarcode(next.barcode) !== rel.getString("barcode")) {
+          txApp.db().newQuery("UPDATE itemUnitsRelations SET barcode = '' WHERE id = {:id}")
+            .bind({ id: rel.id }).execute();
+        }
+      }
+      stageRelation(baseRel, safeBaseInput);
+      for (const sub of subUnitsData) stageRelation(existingSubById.get(normalizeText(sub.id)), sub);
     } else {
       itemRec = new Record(itemsCol);
       itemRec.set("is_active", safeItemInput.is_active !== undefined ? Boolean(safeItemInput.is_active) : true);
@@ -313,7 +342,7 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
         "itemUnitsRelations",
         "item = {:item}",
         "",
-        500,
+        0,
         0,
         { item: itemRec.id }
       );

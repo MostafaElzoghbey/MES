@@ -55,7 +55,7 @@ onRecordValidate((e) => {
   }
 
   if (col && col.fields.getByName("barcode")) {
-    const cleanBarcode = assertUniqueBarcode($app, record.getString("barcode"), {
+    const cleanBarcode = assertUniqueBarcode(e.app, record.getString("barcode"), {
       excludeItemId: record.id || "",
     });
     record.set("barcode", cleanBarcode);

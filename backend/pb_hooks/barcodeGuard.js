@@ -97,9 +97,7 @@ function assertUniqueBarcode(appInstance, rawBarcode, { excludeItemId = "", excl
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
-    if (!isNotFoundError(err)) {
-      throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول الأصناف بسبب خطأ غير متوقع.");
-    }
+    throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول الأصناف بسبب خطأ غير متوقع.");
   }
 
   try {
@@ -134,9 +132,7 @@ function assertUniqueBarcode(appInstance, rawBarcode, { excludeItemId = "", excl
     }
   } catch (err) {
     if (err instanceof BadRequestError) throw err;
-    if (!isNotFoundError(err)) {
-      throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول وحدات الأصناف بسبب خطأ غير متوقع.");
-    }
+    throw new BadRequestError("تعذر التحقق من تفرد الباركود في جدول وحدات الأصناف بسبب خطأ غير متوقع.");
   }
 
   return barcode;

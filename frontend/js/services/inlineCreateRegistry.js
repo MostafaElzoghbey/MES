@@ -1,3 +1,4 @@
+import { showToast } from "../components/toast.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
 import {
   openAccountQuickModal,
@@ -439,12 +440,13 @@ export function createInlineCreateConfig({
             if (addValue) addValue(result.record.id);
           }
         },
+      }).catch((err) => {
+        showToast(err?.message || "تعذر تحميل بيانات الإضافة. حاول مرة أخرى.", "error");
       });
     },
     ...(typeof onEditSelected === "function"
       ? {
-          onEditSelected: ({ value, option, trigger }) =>
-            onEditSelected({ value, option, trigger }),
+          onEditSelected,
         }
       : {}),
   };

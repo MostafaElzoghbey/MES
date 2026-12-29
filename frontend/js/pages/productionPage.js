@@ -70,6 +70,7 @@ export function createProductionPage(container) {
     };
     if (evt?.record?.id) {
       const type = evt.type || evt.entity;
+      if (["unit", "item", "account"].includes(type)) cachedNameMaps = null;
       const rec = evt.record;
       if (type === "unit") upsert(state.units, rec);
       if (type === "item") upsert(state.items, rec);
@@ -125,8 +126,7 @@ export function createProductionPage(container) {
   let footerRefs = null;
   let workbenchErrorEl = null;
 
-  // Name maps are rebuilt only when the underlying arrays are replaced
-  // (loadData), not on every cell render.
+  // Inline changes invalidate the maps; loadData replaces the arrays.
   let cachedNameMaps = null;
   function getNameMaps() {
     if (

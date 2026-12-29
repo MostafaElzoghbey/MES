@@ -65,8 +65,11 @@ export function createItemUnitsRelationsPage(container) {
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) upsert(state.relations, rel);
+        : null;
+    if (type === "item" && rec?.id && rels) {
+      state.relations = state.relations.filter((rel) => rel.item !== rec.id);
+    }
+    for (const rel of rels || []) upsert(state.relations, rel);
     syncSelectOptions();
   }
 
@@ -353,11 +356,11 @@ export function createItemUnitsRelationsPage(container) {
         })
       : null;
 
-    const availableItems = state.items.filter(
+    const availableItems = () => state.items.filter(
       (i) => i.is_active !== false || i.id === initialData?.item
     );
     const toItemOptions = () =>
-      availableItems.map((i) => ({
+      availableItems().map((i) => ({
         value: i.id,
         label: i.is_active === false ? `${i.name} (معطل)` : i.name,
         searchText: `${i.item_code || ""} ${i.barcode || ""}`,
@@ -387,7 +390,10 @@ export function createItemUnitsRelationsPage(container) {
             units: state.units,
             uomGroups: state.uomGroups,
             relations: state.relations,
-            onMasterDataChanged: handleMasterDataChanged,
+            onMasterDataChanged: (evt) => {
+              handleMasterDataChanged(evt);
+              if (evt.type === "unit") unitCombo.setOptions(toUnitOptions());
+            },
             onSaved: ({ item: updatedItem, relations: updatedRels }) => {
               handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
               itemCombo.setOptions(toItemOptions(), { value: updatedItem.id });
@@ -405,15 +411,12 @@ export function createItemUnitsRelationsPage(container) {
             units: state.units,
             uomGroups: state.uomGroups,
             relations: state.relations,
-            onMasterDataChanged: ({ type, record }) => {
-              if (type === "unit" && !state.units.some((u) => u.id === record.id)) {
-                state.units.push(record);
-                unitCombo.setOptions(toUnitOptions());
-              }
+            onMasterDataChanged: (evt) => {
+              handleMasterDataChanged(evt);
+              if (evt.type === "unit") unitCombo.setOptions(toUnitOptions());
             },
             onSaved: ({ item: createdItem, relations: createdRels }) => {
               if (!state.items.some((i) => i.id === createdItem.id)) state.items.push(createdItem);
-              if (!availableItems.some((i) => i.id === createdItem.id)) availableItems.push(createdItem);
               if (Array.isArray(createdRels)) {
                 for (const rel of createdRels) {
                   if (!state.relations.some((r) => r.id === rel.id)) state.relations.push(rel);
@@ -430,11 +433,11 @@ export function createItemUnitsRelationsPage(container) {
       },
     });
 
-    const availableUnits = state.units.filter(
+    const availableUnits = () => state.units.filter(
       (u) => u.is_active !== false || u.id === initialData?.unit
     );
     const toUnitOptions = () =>
-      availableUnits.map((u) => ({
+      availableUnits().map((u) => ({
         value: u.id,
         label: u.is_active === false ? `${u.name} (معطلة)` : u.name,
       }));
@@ -462,7 +465,6 @@ export function createItemUnitsRelationsPage(container) {
             existingUnits: state.units,
             onCreated: (created) => {
               if (!state.units.some((u) => u.id === created.id)) state.units.push(created);
-              if (!availableUnits.some((u) => u.id === created.id)) availableUnits.push(created);
               syncSelectOptions();
               select.setOptions(toUnitOptions(), { value: created.id });
             },

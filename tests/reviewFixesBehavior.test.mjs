@@ -309,6 +309,7 @@ function installDomShim() {
   globalThis.CustomEvent = FakeEvent;
   globalThis.document = doc;
   globalThis.window = {
+    location: new URL("http://localhost:8090/"),
     innerWidth: 1366,
     innerHeight: 768,
     scrollY: 0,
@@ -347,6 +348,9 @@ test("normalized Arabic duplicate validation blocks collisions across frontend s
   const { validateOperationTypePayload } = await import("../frontend/js/services/operationTypesService.js");
 
   assert.match(validateUnitPayload({ name: "شيكاره" }, [{ id: "u1", name: "شيكارة" }]), /التطبيع/);
+  const legacy = [{ id: "a", name: "أرز" }, { id: "b", name: "ارز" }];
+  assert.equal(validateItemPayload({ name: "أرز", notes: "تعديل" }, legacy, "a"), null);
+  assert.match(validateItemPayload({ name: "إرز" }, legacy, "a"), /التطبيع/);
   assert.match(validateItemPayload({ name: "لبن  طازج ٥٠٠" }, [{ id: "i1", name: "لبن طازج 500" }]), /التطبيع/);
   assert.match(validateAccountPayload({ name: "شركه الامل", account_set: "s1" }, [{ id: "a1", name: "شركة الأمل" }]), /التطبيع/);
   assert.match(validateItemSetPayload({ name: "البان" }, [{ id: "s1", name: "ألبان" }]), /التطبيع/);
@@ -469,7 +473,9 @@ test("openAccountQuickModal enforces fail-closed allowedSetIds: [] vs restricted
   let setTrigger = dialog.querySelector(".searchable-select__trigger");
   assert.equal(saveBtn.disabled, true, "Save must be disabled when allowedSetIds is empty []");
   assert.equal(setTrigger.disabled, true, "Account set selector must be disabled when allowedSetIds is empty []");
-  assert.ok(dialog.querySelector(".form-error"), "Error message must be shown when allowedSetIds is empty []");
+  assert.ok([...dialog.querySelectorAll(".form-error")].some((node) =>
+    !node.hidden && node.textContent.includes("قائمة فئات الحسابات المسموحة فارغة")
+  ), "Error message must be shown when allowedSetIds is empty []");
   closeAllModals();
 
   // Case 2: allowedSetIds: ["set_b"] -> restricts & auto-selects single eligible set
@@ -491,4 +497,16 @@ test("openAccountQuickModal enforces fail-closed allowedSetIds: [] vs restricted
   assert.equal(setTrigger.disabled, false, "undefined allowedSetIds must stay unrestricted");
   closeAllModals();
   assert.ok(hiddenVal);
+});
+
+test("Arabic similarity respects numeric boundaries, precision and repeated synonyms", async () => {
+  const { computeNameSimilarity, extractNumericTokens } = await import("../frontend/js/utils/fuzzyArabic.js");
+  assert.deepEqual(extractNumericTokens("٠٠٢.٥٠٠"), ["2.5"]);
+  assert.equal(computeNameSimilarity("جبن 2 50 جم", "جبن 250 جم").matchType, "none");
+  assert.equal(computeNameSimilarity("عبوة 12345678901234560", "عبوة 12345678901234561").matchType, "none");
+  const a = "كرتونة علبة 12";
+  const b = "كرتونة زجاجة 12";
+  for (const [left, right] of [[a, b], [b, a]]) {
+    assert.equal(computeNameSimilarity(left, right, { useUnitSynonyms: true }).matchType, "none");
+  }
 });

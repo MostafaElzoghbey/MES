@@ -71,16 +71,18 @@ routerAdd("GET", "/api/item-unit-usage/{id}", (e) => {
   try {
     const txCol = $app.findCollectionByNameOrId("dailyTransactions");
     if (txCol) {
-      const txRows = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "item = {:itemId}",
-        "",
-        1000,
-        0,
-        { itemId }
-      );
-      for (let i = 0; i < txRows.length; i++) {
-        markUsed(txRows[i].getString("unit"), "حركات يومية");
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const txRows = $app.findRecordsByFilter(
+          "dailyTransactions",
+          "item = {:itemId}",
+          "id",
+          pageSize,
+          offset,
+          { itemId }
+        );
+        for (const row of txRows) markUsed(row.getString("unit"), "حركات يومية");
+        if (txRows.length < pageSize) break;
       }
     }
   } catch (err) {

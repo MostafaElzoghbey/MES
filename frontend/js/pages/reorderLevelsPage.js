@@ -561,7 +561,7 @@ export function createReorderLevelsPage(container) {
           }
           syncOptions();
           if (noWarehousesWarning) noWarehousesWarning.hidden = true;
-          warehouseCombo.setOptions(getWarehouseComboOptions("", record.id), {
+          warehouseCombo.setOptions(getWarehouseComboOptions("", warehouseCombo.getValue()), {
             value: warehouseCombo.getValue(),
           });
           populateSourceWarehouses(warehouseCombo.getValue(), sourceWarehouseCombo.getValue());
