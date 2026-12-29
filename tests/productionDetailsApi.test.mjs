@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   attachLogTail,
   authedFetch,
+  loginAppUser,
   loginSuperuser,
   waitForHealth,
 } from "./pbTestServer.mjs";
@@ -72,14 +73,14 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
 
   // Collection rules now require an authenticated request, so this suite talks
   // to the API exactly the way the app does: signed in.
-  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+  const apiFetch = authedFetch(await loginAppUser(BASE_URL));
 
   // 1. Frontend assets served
   for (const urlPath of [
     "/js/services/productionDetailsService.js",
     "/js/pages/productionDetailsPage.js",
   ]) {
-    const res = await apiFetch(`${BASE_URL}${urlPath}`);
+    const res = await fetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `${urlPath} should be served`);
   }
 

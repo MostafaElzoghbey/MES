@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   attachLogTail,
   authedFetch,
+  loginAppUser,
   loginSuperuser,
   waitForHealth,
 } from "./pbTestServer.mjs";
@@ -71,7 +72,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Collection rules now require an authenticated request, so this suite talks
   // to the API exactly the way the app does: signed in.
-  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+  const apiFetch = authedFetch(await loginAppUser(BASE_URL));
 
   // 1. Frontend static files served cleanly
   for (const rel of [
@@ -80,7 +81,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "frontend/js/components/dateInput.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await apiFetch(`${BASE_URL}${urlPath}`);
+    const res = await fetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 

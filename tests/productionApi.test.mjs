@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   attachLogTail,
   authedFetch,
+  loginAppUser,
   loginSuperuser,
   waitForHealth,
 } from "./pbTestServer.mjs";
@@ -79,17 +80,18 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   // Collection rules now require an authenticated request, so this suite talks
   // to the API exactly the way the app does: signed in.
-  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+  const userHeaders = await loginAppUser(BASE_URL);
+  const apiFetch = authedFetch(userHeaders);
   // The app's own client must carry the session token too, otherwise the
   // batch endpoint (which bypasses collection rules) rejects it as anonymous.
-  pbClient.setAuthToken((await loginSuperuser(BASE_URL)).Authorization);
+  pbClient.setAuthToken(userHeaders.Authorization);
 
   // 1. Frontend assets served
   for (const urlPath of [
     "/js/services/productionService.js",
     "/js/pages/productionPage.js",
   ]) {
-    const res = await apiFetch(`${BASE_URL}${urlPath}`);
+    const res = await fetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `${urlPath} should be served`);
   }
 

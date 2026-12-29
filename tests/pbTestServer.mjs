@@ -115,3 +115,43 @@ export function authedFetch(authHeaders) {
       headers: { ...authHeaders, ...(init.headers || {}) },
     });
 }
+
+export const TEST_APP_USER_EMAIL = "suite-app-user@local.test";
+export const TEST_APP_USER_PASSWORD = "Passw0rd!234";
+
+/**
+ * Sign in as an ordinary `users` record, which is the path the app uses.
+ * Superuser tokens skip API rules, so a suite that wants to prove a collection
+ * still works for the app must use this instead. The record is created with a
+ * superuser token because sign-up is closed by the lock migration.
+ */
+export async function loginAppUser(
+  baseUrl,
+  { email = TEST_APP_USER_EMAIL, password = TEST_APP_USER_PASSWORD } = {}
+) {
+  const admin = await loginSuperuser(baseUrl);
+
+  await fetch(`${baseUrl}/api/collections/users/records`, {
+    method: "POST",
+    headers: { ...admin, "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password, passwordConfirm: password, verified: true }),
+  });
+
+  const login = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identity: email, password }),
+  });
+
+  if (!login.ok) {
+    throw new Error(`App user login failed with status ${login.status}`);
+  }
+
+  const payload = await login.json();
+  const token = String(payload?.token || "");
+  if (!token) {
+    throw new Error("App user login returned no token.");
+  }
+
+  return { Authorization: token };
+}

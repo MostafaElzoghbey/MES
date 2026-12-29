@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   attachLogTail,
   authedFetch,
+  loginAppUser,
   loginSuperuser,
   waitForHealth,
 } from "./pbTestServer.mjs";
@@ -65,7 +66,7 @@ test("PocketBase systemSettings API, migration seed, validation, and delete prot
 
   // Collection rules now require an authenticated request, so this suite talks
   // to the API exactly the way the app does: signed in.
-  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+  const apiFetch = authedFetch(await loginAppUser(BASE_URL));
 
   // 1. Seeded default record exists with executive-dialog as default modal style
   const listRes = await apiFetch(`${BASE_URL}/api/collections/systemSettings/records?filter=${encodeURIComponent('key = "default"')}`);
