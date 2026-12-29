@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -61,18 +66,22 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
   for (const rel of [
     "frontend/js/pages/itemUnitsRelationsPage.js",
     "frontend/js/services/itemUnitsRelationsService.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // 2. Seeded itemUnitsRelations exist (10 seeded + 5 auto-created base relations for remaining seeded items = 15)
-  const listRes = await fetch(`${REL_URL}?perPage=50&expand=item,unit`);
+  const listRes = await apiFetch(`${REL_URL}?perPage=50&expand=item,unit`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 15);
@@ -92,8 +101,8 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal("is_active" in milkBase, false, "is_active should be removed from itemUnitsRelations");
 
   // Fetch items & units for creating new relations
-  const itemsJson = await (await fetch(`${ITEMS_URL}?perPage=50`)).json();
-  const unitsJson = await (await fetch(`${UNITS_URL}?perPage=50`)).json();
+  const itemsJson = await (await apiFetch(`${ITEMS_URL}?perPage=50`)).json();
+  const unitsJson = await (await apiFetch(`${UNITS_URL}?perPage=50`)).json();
 
   const rawMilk = itemsJson.items.find((i) => i.name === "لبن جاموسي خام");
   const gramUnit = unitsJson.items.find((u) => u.name === "جم");
@@ -101,7 +110,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.ok(rawMilk && gramUnit && existingUnit);
 
   // 3. Reject zero/negative conversion factor, negative price, duplicate (item, unit), duplicate base unit
-  const zeroFactorRes = await fetch(REL_URL, {
+  const zeroFactorRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -113,7 +122,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   });
   assert.equal(zeroFactorRes.status, 400);
 
-  const negPriceRes = await fetch(REL_URL, {
+  const negPriceRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -126,7 +135,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   });
   assert.equal(negPriceRes.status, 400);
 
-  const dupPairRes = await fetch(REL_URL, {
+  const dupPairRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -138,7 +147,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   });
   assert.equal(dupPairRes.status, 400);
 
-  const dupBaseRes = await fetch(REL_URL, {
+  const dupBaseRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -151,7 +160,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(dupBaseRes.status, 400);
 
   // 4. Create with fractional conversion factor & optional prices including special_price
-  const createRes = await fetch(REL_URL, {
+  const createRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -177,7 +186,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(created.notes, "علاقة بالجرام");
 
   // 5. Update and delete sub-unit relation
-  const patchRes = await fetch(`${REL_URL}/${created.id}`, {
+  const patchRes = await apiFetch(`${REL_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ retail_price: 0.035, special_price: 0.033 }),
@@ -188,13 +197,13 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(patched.special_price, 0.033);
   assert.equal("is_active" in patched, false);
 
-  const delRes = await fetch(`${REL_URL}/${created.id}`, {
+  const delRes = await apiFetch(`${REL_URL}/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delRes.status, 204);
 
   // 6. Deleting a unit used in itemUnitsRelations should be blocked with an explanatory message
-  const delUsedUnitRes = await fetch(`${UNITS_URL}/${existingUnit.id}`, {
+  const delUsedUnitRes = await apiFetch(`${UNITS_URL}/${existingUnit.id}`, {
     method: "DELETE",
   });
   assert.equal(delUsedUnitRes.status, 400);
@@ -204,8 +213,8 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   // 7. Creating an item automatically creates a base relation (unit empty, factor=1, empty prices),
   //    base relation cannot be deleted or converted to sub-unit, can assign unit & prices,
   //    and deleting the item cascade-deletes all its relations.
-  const setsJson = await (await fetch(`${BASE_URL}/api/collections/itemsSets/records?perPage=10`)).json();
-  const tempItemRes = await fetch(ITEMS_URL, {
+  const setsJson = await (await apiFetch(`${BASE_URL}/api/collections/itemsSets/records?perPage=10`)).json();
+  const tempItemRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -217,7 +226,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(tempItemRes.status, 200);
   const tempItem = await tempItemRes.json();
 
-  const autoRelRes = await fetch(`${REL_URL}?filter=${encodeURIComponent(`item="${tempItem.id}"`)}`);
+  const autoRelRes = await apiFetch(`${REL_URL}?filter=${encodeURIComponent(`item="${tempItem.id}"`)}`);
   assert.equal(autoRelRes.status, 200);
   const autoRelJson = await autoRelRes.json();
   assert.equal(autoRelJson.totalItems, 1, "Creating an item must auto-create 1 base relation");
@@ -231,18 +240,18 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(autoBaseRel.special_price, 0);
 
   // Cannot delete base relation directly
-  const delBaseRes = await fetch(`${REL_URL}/${autoBaseRel.id}`, { method: "DELETE" });
+  const delBaseRes = await apiFetch(`${REL_URL}/${autoBaseRel.id}`, { method: "DELETE" });
   assert.equal(delBaseRes.status, 400);
 
   // Cannot convert base relation to sub-unit or change conversion_factor
-  const demoteBaseRes = await fetch(`${REL_URL}/${autoBaseRel.id}`, {
+  const demoteBaseRes = await apiFetch(`${REL_URL}/${autoBaseRel.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_base: false }),
   });
   assert.equal(demoteBaseRes.status, 400);
 
-  const changeFactorRes = await fetch(`${REL_URL}/${autoBaseRel.id}`, {
+  const changeFactorRes = await apiFetch(`${REL_URL}/${autoBaseRel.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ conversion_factor: 5 }),
@@ -250,7 +259,7 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(changeFactorRes.status, 400);
 
   // Can assign unit and prices (including special_price) to the auto-created base relation
-  const assignBaseRes = await fetch(`${REL_URL}/${autoBaseRel.id}`, {
+  const assignBaseRes = await apiFetch(`${REL_URL}/${autoBaseRel.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ unit: gramUnit.id, special_price: 50 }),
@@ -261,11 +270,11 @@ test("PocketBase itemUnitsRelations API, hooks, migrations, and static frontend"
   assert.equal(assignedBase.special_price, 50);
 
   // Deleting the item cascade-deletes the base relation
-  const delTempItemRes = await fetch(`${ITEMS_URL}/${tempItem.id}`, {
+  const delTempItemRes = await apiFetch(`${ITEMS_URL}/${tempItem.id}`, {
     method: "DELETE",
   });
   assert.equal(delTempItemRes.status, 204);
 
-  const checkTempRelRes = await fetch(`${REL_URL}/${autoBaseRel.id}`);
+  const checkTempRelRes = await apiFetch(`${REL_URL}/${autoBaseRel.id}`);
   assert.equal(checkTempRelRes.status, 404, "Cascade delete should remove itemUnitsRelations when item is deleted");
 });

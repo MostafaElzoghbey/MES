@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -64,6 +69,10 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
   for (const rel of [
     "frontend/js/pages/dailyTransactionsPage.js",
@@ -71,20 +80,20 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "frontend/js/components/dateInput.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // The Excel import must wire a matcher, otherwise update mode can never
   // find existing records and every row is created as a duplicate
-  const pageSource = await (await fetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
+  const pageSource = await (await apiFetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
   assert.ok(
     pageSource.includes("findExisting:") && pageSource.includes("findMatchingTransactionRecord("),
     "Daily transactions Excel config must define findExisting"
   );
 
   // 2. Seeded dailyTransactions migrated cleanly (7 seeded records, status = معتمد, removed fields absent)
-  const listRes = await fetch(
+  const listRes = await apiFetch(
     `${TX_URL}?perPage=50&expand=from_account,to_account,item,unit`
   );
   assert.equal(listRes.status, 200);
@@ -103,9 +112,9 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(milkPurchase.total_quantity, 60);
 
   // Fetch master records
-  const accountsJson = await (await fetch(`${ACCOUNTS_URL}?perPage=50`)).json();
-  const itemsJson = await (await fetch(`${ITEMS_URL}?perPage=50`)).json();
-  const unitsJson = await (await fetch(`${UNITS_URL}?perPage=50`)).json();
+  const accountsJson = await (await apiFetch(`${ACCOUNTS_URL}?perPage=50`)).json();
+  const itemsJson = await (await apiFetch(`${ITEMS_URL}?perPage=50`)).json();
+  const unitsJson = await (await apiFetch(`${UNITS_URL}?perPage=50`)).json();
 
   const supplierAcc = accountsJson.items.find((a) => a.name === "مزارع النيل لتوريد الألبان");
   const mainWarehouse = accountsJson.items.find((a) => a.name === "مخزن الخامات والتعبئة الرئيسي");
@@ -117,7 +126,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.ok(supplierAcc && mainWarehouse && customerAcc && rawMilk && cheeseItem && qistUnit && cartonUnit);
 
   // 3. Reject invalid inputs (same accounts, unlinked unit, unavailable indicative price, zero qty)
-  const sameAccRes = await fetch(TX_URL, {
+  const sameAccRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -137,7 +146,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(sameAccRes.status, 400);
 
   // Reject invalid account category for transaction_type (e.g. customer as from_account in شراء)
-  const badCategoryRes = await fetch(TX_URL, {
+  const badCategoryRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -156,7 +165,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(badCategoryRes.status, 400);
 
-  const unlinkedRes = await fetch(TX_URL, {
+  const unlinkedRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -179,7 +188,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // Reject disabled accounts on new transactions, but allow editing an old
   // transaction that already used the account before it was disabled
   const disabledAccName = "حساب مورد اختبار مؤقت";
-  const tempAccRes = await fetch(ACCOUNTS_URL, {
+  const tempAccRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -198,7 +207,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Transaction created while the account is still enabled (draft on a
   // separate date so it does not consume the 2026-01-15 numbering below)
-  const preDisableTxRes = await fetch(TX_URL, {
+  const preDisableTxRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -219,7 +228,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Approved transaction using the account while still enabled; it is reversed
   // below after the account is disabled (the reversal restores the stock it added)
-  const preDisableApprovedRes = await fetch(TX_URL, {
+  const preDisableApprovedRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -239,14 +248,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const preDisableApprovedTx = await preDisableApprovedRes.json();
 
   // Disable the account, then a new transaction using it must be rejected
-  const disableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+  const disableAccRes = await apiFetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false }),
   });
   assert.equal(disableAccRes.status, 200);
 
-  const disabledAccTxRes = await fetch(TX_URL, {
+  const disabledAccTxRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -270,7 +279,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   );
 
   // The old transaction can still be edited on a non-account field (notes)
-  const editPreDisableRes = await fetch(`${TX_URL}/${preDisableTx.id}`, {
+  const editPreDisableRes = await apiFetch(`${TX_URL}/${preDisableTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ notes: "ملاحظة بعد تعطيل الحساب" }),
@@ -280,7 +289,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // Reversing the approved transaction (accounts swapped, same item, unit,
   // quantity and unit_price as the original) still succeeds even though its
   // original source account has since been disabled
-  const revDisabledOriginalRes = await fetch(TX_URL, {
+  const revDisabledOriginalRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -306,7 +315,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Swapped accounts + target id but a different quantity is not a genuine
   // reversal, so the disabled-account rule applies to the disabled account
-  const fakeExactSwapRes = await fetch(TX_URL, {
+  const fakeExactSwapRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -337,7 +346,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // movement is not a genuine reversal of it
   const jerkanUnit = unitsJson.items.find((u) => u.name === "جركن");
   assert.ok(jerkanUnit, "Seeded base unit جركن for raw milk should exist");
-  const fakeDifferentConversionRes = await fetch(TX_URL, {
+  const fakeDifferentConversionRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -362,7 +371,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   );
 
   // 4. Draft lifecycle: draft does NOT sync reorderLevels, can be edited & deleted
-  const draftRes = await fetch(TX_URL, {
+  const draftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -392,12 +401,12 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Reorder level for mainWarehouse + rawMilk is still untouched at 120 while tx is draft
   const rlBeforeJson = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlBeforeJson.items[0].current_stock, 120);
 
   // Editing a draft is allowed
-  const editDraftRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+  const editDraftRes = await apiFetch(`${TX_URL}/${draftTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ quantity: 5 }),
@@ -408,21 +417,21 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(editedDraft.total_price, 5500);
 
   // 5. Approving draft -> معتمد automatically syncs reorderLevels.current_stock (120 seeded + 20 = 140)
-  const approveRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+  const approveRes = await apiFetch(`${TX_URL}/${draftTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
   });
   assert.equal(approveRes.status, 200);
   const rlAfterApprove = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterApprove.items[0].current_stock, 140);
 
   // 6. Audit Trail protection: direct edit & direct delete of معتمد transaction MUST fail (400)
   assert.equal(
     (
-      await fetch(`${TX_URL}/${draftTx.id}`, {
+      await apiFetch(`${TX_URL}/${draftTx.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ quantity: 99 }),
@@ -430,10 +439,10 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     ).status,
     400
   );
-  assert.equal((await fetch(`${TX_URL}/${draftTx.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${TX_URL}/${draftTx.id}`, { method: "DELETE" })).status, 400);
 
   // 7. Reversal transaction cancels stock effect (140 - 20 = 120) and prevents duplicate reversal
-  const revRes = await fetch(TX_URL, {
+  const revRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -458,12 +467,12 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // its stored price list is normalised to manual at creation time
   assert.equal(revTx.price_list, "يدوي");
   const rlAfterRev = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterRev.items[0].current_stock, 120);
 
   // Duplicate reversal rejected by the duplicate guard (Arabic message)
-  const dupRevRes = await fetch(TX_URL, {
+  const dupRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -487,7 +496,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Database-level protection: `reversed_transaction` is a self-relation
   // with a unique partial index so one original can have at most one reversal
-  const authRes = await fetch(`${BASE_URL}/api/collections/_superusers/auth-with-password`, {
+  const authRes = await apiFetch(`${BASE_URL}/api/collections/_superusers/auth-with-password`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ identity: "test@local.test", password: "1234567890" }),
@@ -499,7 +508,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     `Superuser auth should succeed (got ${authRes.status}): ${JSON.stringify(authJson)}`
   );
   assert.ok(authJson.token, "Superuser auth should return a token");
-  const colRes = await fetch(`${BASE_URL}/api/collections/dailyTransactions`, {
+  const colRes = await apiFetch(`${BASE_URL}/api/collections/dailyTransactions`, {
     headers: { Authorization: authJson.token },
   });
   const colJson = await colRes.json().catch(() => ({}));
@@ -537,7 +546,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // active. The only correction path is a reversal entry.
   assert.equal(
     (
-      await fetch(`${TX_URL}/${revTx.id}`, {
+      await apiFetch(`${TX_URL}/${revTx.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "ملغى", cancel_reason: "" }),
@@ -545,7 +554,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     ).status,
     400
   );
-  const cancelRevRes = await fetch(`${TX_URL}/${revTx.id}`, {
+  const cancelRevRes = await apiFetch(`${TX_URL}/${revTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء حركة معتمدة" }),
@@ -555,20 +564,20 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     (await cancelRevRes.json()).message,
     "لا يمكن إلغاء حركة معتمدة؛ لتصحيحها أو إبطال أثرها أنشئ حركة عكسية موثّقة."
   );
-  const cancelOriginalRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+  const cancelOriginalRes = await apiFetch(`${TX_URL}/${draftTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء الأصل بعد عكسه" }),
   });
   assert.equal(cancelOriginalRes.status, 400);
   const rlAfterCancelAttempts = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterCancelAttempts.items[0].current_stock, 120);
 
   // 8b. Undoing the reversal is done by reversing the reversal (which
   // restores the original effect: 120 + 20 = 140), never by cancelling it
-  const revOfRevRes = await fetch(TX_URL, {
+  const revOfRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -593,13 +602,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(revOfRevTx.reversed_transaction, revTx.id);
   assert.equal(revOfRevTx.status, "معتمد");
   const rlAfterRevOfRev = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterRevOfRev.items[0].current_stock, 140);
 
   // 8c. A transaction linked by an approved reversal cannot be deleted: the
   // database would otherwise clear the reversal's link without validation
-  const linkTargetDraftRes = await fetch(TX_URL, {
+  const linkTargetDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -617,13 +626,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(linkTargetDraftRes.status, 200);
   const linkTargetTx = await linkTargetDraftRes.json();
-  const approveLinkTargetRes = await fetch(`${TX_URL}/${linkTargetTx.id}`, {
+  const approveLinkTargetRes = await apiFetch(`${TX_URL}/${linkTargetTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
   });
   assert.equal(approveLinkTargetRes.status, 200);
-  const linkedRevRes = await fetch(TX_URL, {
+  const linkedRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -643,7 +652,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(linkedRevRes.status, 200);
 
-  const deleteLinkedRes = await fetch(`${TX_URL}/${linkTargetTx.id}`, { method: "DELETE" });
+  const deleteLinkedRes = await apiFetch(`${TX_URL}/${linkTargetTx.id}`, { method: "DELETE" });
   assert.equal(deleteLinkedRes.status, 400);
   const deleteLinkedJson = await deleteLinkedRes.json();
   assert.equal(
@@ -653,7 +662,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 9. Over-issuing beyond the available balance (140 - 160) is rejected
   // and leaves stock untouched at 140
-  const overIssueRes = await fetch(TX_URL, {
+  const overIssueRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -673,14 +682,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(overIssueRes.status, 400);
   assert.match((await overIssueRes.json()).message, /لا يكفي/);
   const rlAfterOverIssue = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterOverIssue.items[0].current_stock, 140);
 
   // Future-dated movements are rejected (derived +30 days so the case
   // stays in the future on any run date)
   const futureDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-  const futureRes = await fetch(TX_URL, {
+  const futureRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -700,7 +709,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal((await futureRes.json()).message, "لا يمكن تسجيل حركة بتاريخ مستقبلي.");
 
   // A record cannot be born cancelled
-  const bornCancelledRes = await fetch(TX_URL, {
+  const bornCancelledRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -724,7 +733,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   );
 
   // 10. Deleting a draft succeeds cleanly
-  const tempDraftRes = await fetch(TX_URL, {
+  const tempDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -747,7 +756,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // Cancelling a draft requires a documented reason...
   assert.equal(
     (
-      await fetch(`${TX_URL}/${tempDraft.id}`, {
+      await apiFetch(`${TX_URL}/${tempDraft.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "ملغى", cancel_reason: "" }),
@@ -756,7 +765,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     400
   );
   // ...and with a reason it succeeds, after which the record is frozen
-  const cancelDraftRes = await fetch(`${TX_URL}/${tempDraft.id}`, {
+  const cancelDraftRes = await apiFetch(`${TX_URL}/${tempDraft.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "اختبار إلغاء مسودة موثّق" }),
@@ -765,7 +774,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal((await cancelDraftRes.json()).status, "ملغى");
   assert.equal(
     (
-      await fetch(`${TX_URL}/${tempDraft.id}`, {
+      await apiFetch(`${TX_URL}/${tempDraft.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ notes: "تعديل بعد الإلغاء" }),
@@ -773,10 +782,10 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     ).status,
     400
   );
-  assert.equal((await fetch(`${TX_URL}/${tempDraft.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${TX_URL}/${tempDraft.id}`, { method: "DELETE" })).status, 400);
 
   // Deleting a (still) draft succeeds cleanly
-  const deletableDraftRes = await fetch(TX_URL, {
+  const deletableDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -795,19 +804,19 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(deletableDraftRes.status, 200);
   const deletableDraft = await deletableDraftRes.json();
-  assert.equal((await fetch(`${TX_URL}/${deletableDraft.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${TX_URL}/${deletableDraft.id}`, { method: "DELETE" })).status, 204);
 
   // 11. A linked "reversal" whose accounts do not exactly swap its target's
   // accounts is not a genuine reversal and must be rejected outright, even
   // while every account involved is enabled.
-  const reenableAccRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+  const reenableAccRes = await apiFetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: true }),
   });
   assert.equal(reenableAccRes.status, 200);
 
-  const legacyTargetRes = await fetch(TX_URL, {
+  const legacyTargetRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -827,7 +836,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const legacyTargetTx = await legacyTargetRes.json();
 
   // Not a genuine swap of the target (to_account is tempAcc, not supplierAcc)
-  const legacyRevRes = await fetch(TX_URL, {
+  const legacyRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -850,7 +859,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "الحركة العكسية يجب أن تعكس الحركة الأصلية بالكامل: نفس نوع العملية والصنف والوحدة والكمية، مع عكس حسابي المصدر والوجهة."
   );
 
-  const disableAccAgainRes = await fetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
+  const disableAccAgainRes = await apiFetch(`${ACCOUNTS_URL}/${tempAcc.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false }),
@@ -860,7 +869,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // Fake reversal: disabled account + link to a transaction with no active
   // reversal, but the accounts are not the swap of the target, so the
   // disabled-account rule applies normally (and fires before mirroring)
-  const fakeRevRes = await fetch(TX_URL, {
+  const fakeRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -886,11 +895,11 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 12. Snapshot freeze: editing the unit relation afterwards must not
   // reprice/re-factor already-entered drafts or approved records
-  const relationsJson = await (await fetch(`${IUR_URL}?perPage=200`)).json();
+  const relationsJson = await (await apiFetch(`${IUR_URL}?perPage=200`)).json();
   const milkQistRelation = relationsJson.items.find((r) => r.item === rawMilk.id && r.unit === qistUnit.id);
   assert.ok(milkQistRelation, "Seeded milk/qist unit relation should exist");
 
-  const patchRelationRes = await fetch(`${IUR_URL}/${milkQistRelation.id}`, {
+  const patchRelationRes = await apiFetch(`${IUR_URL}/${milkQistRelation.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ purchase_price: 9999, conversion_factor: 5 }),
@@ -898,7 +907,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(patchRelationRes.status, 200);
 
   // Approved record: a status-only no-op update keeps its frozen snapshot
-  const approvedFreezeRes = await fetch(`${TX_URL}/${draftTx.id}`, {
+  const approvedFreezeRes = await apiFetch(`${TX_URL}/${draftTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -913,7 +922,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Draft entered at the new relation values keeps them when approved
   // after the relation changes again
-  const freezeDraftRes = await fetch(TX_URL, {
+  const freezeDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -935,14 +944,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(freezeDraftTx.unit_price, 9999);
   assert.equal(freezeDraftTx.conversion_factor, 5);
 
-  const patchRelation2Res = await fetch(`${IUR_URL}/${milkQistRelation.id}`, {
+  const patchRelation2Res = await apiFetch(`${IUR_URL}/${milkQistRelation.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ purchase_price: 1, conversion_factor: 2 }),
   });
   assert.equal(patchRelation2Res.status, 200);
 
-  const freezeApproveRes = await fetch(`${TX_URL}/${freezeDraftTx.id}`, {
+  const freezeApproveRes = await apiFetch(`${TX_URL}/${freezeDraftTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -972,7 +981,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     reversed_transaction: legacyTargetTx.id,
     notes: "سبب كافٍ لاختبار التاريخ",
   };
-  const revEarlyRes = await fetch(TX_URL, {
+  const revEarlyRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(revDateBody),
@@ -983,7 +992,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "لا يمكن أن يسبق تاريخ الحركة العكسية تاريخ الحركة الأصلية."
   );
 
-  const revNoReasonRes = await fetch(TX_URL, {
+  const revNoReasonRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...revDateBody, transaction_date: "2026-01-20", notes: "" }),
@@ -994,7 +1003,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     "سبب إنشاء الحركة العكسية مطلوب ويُدوَّن في ملاحظات الحركة."
   );
 
-  const draftRevRes = await fetch(TX_URL, {
+  const draftRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...revDateBody, transaction_date: "2026-01-20", notes: "عكسية مسودة لاختبار الاعتماد" }),
@@ -1003,13 +1012,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const draftRevTx = await draftRevRes.json();
   assert.equal(draftRevTx.status, "مسودة");
   const rlBeforeDraftRevApprove = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlBeforeDraftRevApprove.items[0].current_stock, 149);
 
   // Approving with a stale version token (the draft changed after review)
   // is rejected; approving with the reviewed version succeeds
-  const staleApproveRes = await fetch(`${TX_URL}/${draftRevTx.id}`, {
+  const staleApproveRes = await apiFetch(`${TX_URL}/${draftRevTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Expected-Updated": "2000-01-01 00:00:00.000Z" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -1017,7 +1026,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(staleApproveRes.status, 400);
   assert.match((await staleApproveRes.json()).message, /تغيرت هذه المسودة/);
 
-  const approveDraftRevRes = await fetch(`${TX_URL}/${draftRevTx.id}`, {
+  const approveDraftRevRes = await apiFetch(`${TX_URL}/${draftRevTx.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", "X-Expected-Updated": draftRevTx.updated },
     body: JSON.stringify({ status: "معتمد" }),
@@ -1028,14 +1037,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(approvedDraftRevTx.unit_price, 1100);
   assert.equal(approvedDraftRevTx.conversion_factor, 4);
   const rlAfterDraftRevApprove = await (
-    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+    await apiFetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
   assert.equal(rlAfterDraftRevApprove.items[0].current_stock, 145);
 
   // 13. Legacy draft reversal with empty notes: clearing notes on a normal
   // edit stays rejected, but the documented draft-to-cancelled transition
   // with the audit link intact is allowed despite the empty notes
-  const legacyCancelTargetRes = await fetch(TX_URL, {
+  const legacyCancelTargetRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1054,7 +1063,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(legacyCancelTargetRes.status, 200);
   const legacyCancelTarget = await legacyCancelTargetRes.json();
 
-  const legacyDraftRevRes = await fetch(TX_URL, {
+  const legacyDraftRevRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1076,7 +1085,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(legacyDraftRevRes.status, 200);
   const legacyDraftRev = await legacyDraftRevRes.json();
 
-  const clearNotesRes = await fetch(`${TX_URL}/${legacyDraftRev.id}`, {
+  const clearNotesRes = await apiFetch(`${TX_URL}/${legacyDraftRev.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ notes: "" }),
@@ -1084,7 +1093,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(clearNotesRes.status, 400);
   assert.match((await clearNotesRes.json()).message, /سبب إنشاء الحركة العكسية مطلوب/);
 
-  const legacyCancelRes = await fetch(`${TX_URL}/${legacyDraftRev.id}`, {
+  const legacyCancelRes = await apiFetch(`${TX_URL}/${legacyDraftRev.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء مسودة عكسية موثّق", notes: "" }),
@@ -1094,13 +1103,13 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 14. Stock classification keys on the is_stock_holding flag, not the
   // display name: renaming the warehouse set keeps the overdraw guard on
-  const setsRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=50`);
+  const setsRes = await apiFetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=50`);
   assert.equal(setsRes.status, 200);
   const warehouseSet = (await setsRes.json()).items.find((s) => s.name === "مخزن");
   assert.ok(warehouseSet, "Seeded warehouse account set should exist");
   assert.equal(warehouseSet.is_stock_holding, true);
 
-  const renameSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
+  const renameSetRes = await apiFetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "مخزن رئيسي" }),
@@ -1108,7 +1117,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(renameSetRes.status, 200);
   assert.equal((await renameSetRes.json()).is_stock_holding, true);
 
-  const renamedOverIssueRes = await fetch(TX_URL, {
+  const renamedOverIssueRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1127,7 +1136,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(renamedOverIssueRes.status, 400);
   assert.match((await renamedOverIssueRes.json()).message, /لا يكفي/);
 
-  const restoreSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
+  const restoreSetRes = await apiFetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "مخزن" }),
@@ -1136,7 +1145,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 15a. Invoice header consistency: lines sharing one transaction number
   // must agree on date/type/accounts with the group's earliest line
-  const hdrLine1Res = await fetch(TX_URL, {
+  const hdrLine1Res = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1154,7 +1163,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(hdrLine1Res.status, 200);
 
-  const hdrMismatchRes = await fetch(TX_URL, {
+  const hdrMismatchRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1173,7 +1182,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(hdrMismatchRes.status, 400);
   assert.match((await hdrMismatchRes.json()).message, /ترويسة/);
 
-  const hdrLine2Res = await fetch(TX_URL, {
+  const hdrLine2Res = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1193,10 +1202,10 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Same-number lines must also match canonical type and both accounts
   const allAccountsForHdr = (
-    await (await fetch(`${ACCOUNTS_URL}?perPage=200`)).json()
+    await (await apiFetch(`${ACCOUNTS_URL}?perPage=200`)).json()
   ).items;
   const hdrSetsJson = await (
-    await fetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=100`)
+    await apiFetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=100`)
   ).json();
   const hdrSetNameById = new Map(hdrSetsJson.items.map((s) => [s.id, s.name]));
   const altSupplierAcc = allAccountsForHdr.find(
@@ -1210,7 +1219,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   );
   assert.ok(altWarehouseAcc, "Second warehouse account should exist for header tests");
 
-  const hdrTypeMismatchRes = await fetch(TX_URL, {
+  const hdrTypeMismatchRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1229,7 +1238,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(hdrTypeMismatchRes.status, 400);
   assert.match((await hdrTypeMismatchRes.json()).message, /ترويسة/);
 
-  const hdrFromMismatchRes = await fetch(TX_URL, {
+  const hdrFromMismatchRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1248,7 +1257,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(hdrFromMismatchRes.status, 400);
   assert.match((await hdrFromMismatchRes.json()).message, /ترويسة/);
 
-  const hdrToMismatchRes = await fetch(TX_URL, {
+  const hdrToMismatchRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1269,7 +1278,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 15b. Approval revalidation: deactivating the operation type after a
   // draft was entered blocks its approval until reactivated
-  const draftForApprovalRes = await fetch(TX_URL, {
+  const draftForApprovalRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1289,19 +1298,19 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const draftForApproval = await draftForApprovalRes.json();
 
   const opTypesJson = await (
-    await fetch(`${BASE_URL}/api/collections/operationTypes/records?perPage=100`)
+    await apiFetch(`${BASE_URL}/api/collections/operationTypes/records?perPage=100`)
   ).json();
   const purchaseOp = opTypesJson.items.find((o) => o.name === "شراء");
   assert.ok(purchaseOp, "Seeded purchase operation type should exist");
 
-  const deactivateOpRes = await fetch(`${BASE_URL}/api/collections/operationTypes/records/${purchaseOp.id}`, {
+  const deactivateOpRes = await apiFetch(`${BASE_URL}/api/collections/operationTypes/records/${purchaseOp.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false }),
   });
   assert.equal(deactivateOpRes.status, 200);
 
-  const approveDisabledOpRes = await fetch(`${TX_URL}/${draftForApproval.id}`, {
+  const approveDisabledOpRes = await apiFetch(`${TX_URL}/${draftForApproval.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -1310,7 +1319,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.match((await approveDisabledOpRes.json()).message, /معطّل/);
 
   // A brand-new approved posting is likewise rejected while disabled
-  const newWhileOpDisabledRes = await fetch(TX_URL, {
+  const newWhileOpDisabledRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1329,14 +1338,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(newWhileOpDisabledRes.status, 400);
   assert.match((await newWhileOpDisabledRes.json()).message, /معطّل/);
 
-  const reactivateOpRes = await fetch(`${BASE_URL}/api/collections/operationTypes/records/${purchaseOp.id}`, {
+  const reactivateOpRes = await apiFetch(`${BASE_URL}/api/collections/operationTypes/records/${purchaseOp.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: true }),
   });
   assert.equal(reactivateOpRes.status, 200);
 
-  const approveRestoredRes = await fetch(`${TX_URL}/${draftForApproval.id}`, {
+  const approveRestoredRes = await apiFetch(`${TX_URL}/${draftForApproval.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -1344,7 +1353,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(approveRestoredRes.status, 200);
 
   // 15c. A disabled item blocks approval of a draft referencing it
-  const draftItemTargetRes = await fetch(TX_URL, {
+  const draftItemTargetRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1363,14 +1372,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(draftItemTargetRes.status, 200);
   const draftItemTarget = await draftItemTargetRes.json();
 
-  const disableItemRes = await fetch(`${ITEMS_URL}/${rawMilk.id}`, {
+  const disableItemRes = await apiFetch(`${ITEMS_URL}/${rawMilk.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false }),
   });
   assert.equal(disableItemRes.status, 200);
 
-  const approveDisabledItemRes = await fetch(`${TX_URL}/${draftItemTarget.id}`, {
+  const approveDisabledItemRes = await apiFetch(`${TX_URL}/${draftItemTarget.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "معتمد" }),
@@ -1379,7 +1388,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.match((await approveDisabledItemRes.json()).message, /معطّل/);
 
   // A brand-new approved posting is likewise rejected while disabled
-  const newWhileItemDisabledRes = await fetch(TX_URL, {
+  const newWhileItemDisabledRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1398,7 +1407,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(newWhileItemDisabledRes.status, 400);
   assert.match((await newWhileItemDisabledRes.json()).message, /معطّل/);
 
-  const enableItemRes = await fetch(`${ITEMS_URL}/${rawMilk.id}`, {
+  const enableItemRes = await apiFetch(`${ITEMS_URL}/${rawMilk.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: true }),
@@ -1406,7 +1415,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(enableItemRes.status, 200);
 
   // 15d. An operation type with empty allowed sets cannot be created
-  const emptyTypeRes = await fetch(`${BASE_URL}/api/collections/operationTypes/records`, {
+  const emptyTypeRes = await apiFetch(`${BASE_URL}/api/collections/operationTypes/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1423,7 +1432,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // 15e. Reorder levels accept any stock-holding location (sales outlet),
   // not only accounts in the set named "مخزن", and reject other accounts
   const allSetsJson = await (
-    await fetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=100`)
+    await apiFetch(`${BASE_URL}/api/collections/accountsSets/records?perPage=100`)
   ).json();
   const outletSet = allSetsJson.items.find((s) => s.name === "منفذ بيع");
   assert.ok(outletSet, "Seeded sales-outlet account set should exist");
@@ -1431,7 +1440,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // Rename the set (flag stays true) so eligibility provably keys on
   // is_stock_holding, not on the legacy display name
-  const renameOutletSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
+  const renameOutletSetRes = await apiFetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "نقطة توزيع اختبارية" }),
@@ -1440,7 +1449,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   const renamedOutletSet = await renameOutletSetRes.json();
   assert.equal(renamedOutletSet.name, "نقطة توزيع اختبارية");
   assert.equal(renamedOutletSet.is_stock_holding, true);
-  const outletAccRes = await fetch(ACCOUNTS_URL, {
+  const outletAccRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1452,7 +1461,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(outletAccRes.status, 200);
   const outletAcc = await outletAccRes.json();
 
-  const outletReorderRes = await fetch(REORDER_URL, {
+  const outletReorderRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1468,14 +1477,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(outletReorderRes.status, 200);
 
-  const restoreOutletSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
+  const restoreOutletSetRes = await apiFetch(`${BASE_URL}/api/collections/accountsSets/records/${outletSet.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "منفذ بيع" }),
   });
   assert.equal(restoreOutletSetRes.status, 200);
 
-  const customerReorderRes = await fetch(REORDER_URL, {
+  const customerReorderRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1494,7 +1503,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // 15f. A fully-cancelled invoice number is closed for new lines, while a
   // mixed group (some live lines) stays open with a matching header
-  const closedDraftRes = await fetch(TX_URL, {
+  const closedDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1512,14 +1521,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(closedDraftRes.status, 200);
   const closedDraft = await closedDraftRes.json();
-  const cancelClosedRes = await fetch(`${TX_URL}/${closedDraft.id}`, {
+  const cancelClosedRes = await apiFetch(`${TX_URL}/${closedDraft.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء موثق لاختبار إغلاق الفاتورة" }),
   });
   assert.equal(cancelClosedRes.status, 200);
 
-  const reuseClosedRes = await fetch(TX_URL, {
+  const reuseClosedRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1538,7 +1547,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(reuseClosedRes.status, 400);
   assert.match((await reuseClosedRes.json()).message, /ملغاة/);
 
-  const mixDraftARes = await fetch(TX_URL, {
+  const mixDraftARes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1555,7 +1564,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     }),
   });
   assert.equal(mixDraftARes.status, 200);
-  const mixDraftBRes = await fetch(TX_URL, {
+  const mixDraftBRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1573,14 +1582,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(mixDraftBRes.status, 200);
   const mixDraftB = await mixDraftBRes.json();
-  const cancelMixBRes = await fetch(`${TX_URL}/${mixDraftB.id}`, {
+  const cancelMixBRes = await apiFetch(`${TX_URL}/${mixDraftB.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "ملغى", cancel_reason: "إلغاء موثق لبند في فاتورة مختلطة" }),
   });
   assert.equal(cancelMixBRes.status, 200);
 
-  const mixLineCRes = await fetch(TX_URL, {
+  const mixLineCRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1601,7 +1610,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   // 15g. Canonical (earliest) draft line: notes-only edits pass, header
   // changes are blocked while an approved sibling exists, and allowed
   // when every sibling is still a draft
-  const canonDraftRes = await fetch(TX_URL, {
+  const canonDraftRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1620,7 +1629,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(canonDraftRes.status, 200);
   const canonDraft = await canonDraftRes.json();
 
-  const canonSiblingRes = await fetch(TX_URL, {
+  const canonSiblingRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1638,14 +1647,14 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(canonSiblingRes.status, 200);
 
-  const canonNotesRes = await fetch(`${TX_URL}/${canonDraft.id}`, {
+  const canonNotesRes = await apiFetch(`${TX_URL}/${canonDraft.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ notes: "ملاحظة على البند الأقدم" }),
   });
   assert.equal(canonNotesRes.status, 200);
 
-  const canonHeaderRes = await fetch(`${TX_URL}/${canonDraft.id}`, {
+  const canonHeaderRes = await apiFetch(`${TX_URL}/${canonDraft.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transaction_date: "2026-01-27" }),
@@ -1653,7 +1662,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(canonHeaderRes.status, 400);
   assert.match((await canonHeaderRes.json()).message, /بندها الأقدم/);
 
-  const canonDraft2Res = await fetch(TX_URL, {
+  const canonDraft2Res = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1671,7 +1680,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   });
   assert.equal(canonDraft2Res.status, 200);
   const canonDraft2 = await canonDraft2Res.json();
-  const draftSiblingRes = await fetch(TX_URL, {
+  const draftSiblingRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -1688,7 +1697,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
     }),
   });
   assert.equal(draftSiblingRes.status, 200);
-  const canonMoveRes = await fetch(`${TX_URL}/${canonDraft2.id}`, {
+  const canonMoveRes = await apiFetch(`${TX_URL}/${canonDraft2.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transaction_date: "2026-01-28" }),

@@ -65,3 +65,53 @@ export async function waitForHealth(baseUrl, timeoutMs = 10000, readLog = () => 
       (tail ? `\n--- pocketbase output (tail) ---\n${tail}` : "")
   );
 }
+
+/**
+ * Every data collection requires an authenticated request now, so the API
+ * suites sign in the same way the app does instead of calling the REST API
+ * anonymously. The credentials match the superuser each suite upserts before
+ * it starts the server.
+ */
+export const TEST_SUPERUSER_EMAIL = "test@local.test";
+export const TEST_SUPERUSER_PASSWORD = "1234567890";
+
+/**
+ * Authenticate against a running PocketBase and return the headers a client
+ * must send. Throws with the server's status when the login itself fails, so a
+ * broken seed surfaces as a login error instead of a wall of 403s.
+ */
+export async function loginSuperuser(
+  baseUrl,
+  { email = TEST_SUPERUSER_EMAIL, password = TEST_SUPERUSER_PASSWORD } = {}
+) {
+  const res = await fetch(`${baseUrl}/api/collections/_superusers/auth-with-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identity: email, password }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Superuser login failed with status ${res.status}`);
+  }
+
+  const payload = await res.json();
+  const token = String(payload?.token || "");
+  if (!token) {
+    throw new Error("Superuser login returned no token.");
+  }
+
+  return { Authorization: token };
+}
+
+/**
+ * Wrap fetch so every request carries the auth headers. Call-site headers
+ * (such as Content-Type) win over the defaults, so per-request overrides keep
+ * working.
+ */
+export function authedFetch(authHeaders) {
+  return (url, init = {}) =>
+    fetch(url, {
+      ...init,
+      headers: { ...(init.headers || {}), ...authHeaders },
+    });
+}

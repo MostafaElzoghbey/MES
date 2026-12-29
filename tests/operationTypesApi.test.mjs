@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -65,6 +70,10 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. New static frontend files served cleanly
   for (const urlPath of [
     "/js/services/operationTypesService.js",
@@ -73,12 +82,12 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
     "/js/pages/dailyTransactionsPage.js",
     "/js/services/dailyTransactionsService.js",
   ]) {
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `${urlPath} should be served`);
   }
 
   // 2. Verify all 10 standard operation types are seeded cleanly
-  const opList = await (await fetch(`${OPTYPES_URL}?perPage=50&sort=name`)).json();
+  const opList = await (await apiFetch(`${OPTYPES_URL}?perPage=50&sort=name`)).json();
   assert.equal(opList.totalItems, 10);
   const purchaseOp = opList.items.find((o) => o.name === "شراء");
   assert.ok(purchaseOp);
@@ -89,10 +98,10 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.ok(purchaseOp.allowed_to_sets.length >= 1);
 
   const [accountsJson, setsJson, itemsJson, relsJson] = await Promise.all([
-    fetch(`${ACCOUNTS_URL}?perPage=100&expand=account_set`).then((r) => r.json()),
-    fetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${ITEMS_URL}?perPage=50`).then((r) => r.json()),
-    fetch(`${REL_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${ACCOUNTS_URL}?perPage=100&expand=account_set`).then((r) => r.json()),
+    apiFetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${ITEMS_URL}?perPage=50`).then((r) => r.json()),
+    apiFetch(`${REL_URL}?perPage=100`).then((r) => r.json()),
   ]);
 
   const whSet = setsJson.items.find((s) => s.name === "مخزن");
@@ -107,14 +116,14 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   const linkedUnitId = milkRel.unit;
 
   // 3. Reject duplicate name and mismatched default account set
-  const dupRes = await fetch(OPTYPES_URL, {
+  const dupRes = await apiFetch(OPTYPES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "شراء" }),
   });
   assert.equal(dupRes.status, 400);
 
-  const badDefaultRes = await fetch(OPTYPES_URL, {
+  const badDefaultRes = await apiFetch(OPTYPES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -126,7 +135,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.equal(badDefaultRes.status, 400);
 
   // Empty allowed_to_sets on create is rejected (empty no longer means unrestricted)
-  const emptyToSetsRes = await fetch(OPTYPES_URL, {
+  const emptyToSetsRes = await apiFetch(OPTYPES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -141,7 +150,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.match((await emptyToSetsRes.json()).message, /فئة واحدة على الأقل/);
 
   // A disabled default_from_account on create is rejected
-  const disabledAccRes = await fetch(ACCOUNTS_URL, {
+  const disabledAccRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -153,7 +162,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.equal(disabledAccRes.status, 200);
   const disabledAcc = await disabledAccRes.json();
 
-  const disabledDefaultRes = await fetch(OPTYPES_URL, {
+  const disabledDefaultRes = await apiFetch(OPTYPES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -169,7 +178,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.match((await disabledDefaultRes.json()).message, /معطّل/);
 
   // 4. Create custom dynamic operation type & verify dailyTransactions accepts/rejects dynamically
-  const createOpRes = await fetch(OPTYPES_URL, {
+  const createOpRes = await apiFetch(OPTYPES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -189,7 +198,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   const customOp = await createOpRes.json();
 
   // Unregistered transaction_type must fail
-  const unknownTypeTx = await fetch(TX_URL, {
+  const unknownTypeTx = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -209,7 +218,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.equal(unknownTypeTx.status, 400);
 
   // Valid custom operation type with wrong account set fails
-  const wrongAccTx = await fetch(TX_URL, {
+  const wrongAccTx = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -229,7 +238,7 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
   assert.equal(wrongAccTx.status, 400);
 
   // Valid custom operation type with compliant accounts succeeds
-  const validCustomTxRes = await fetch(TX_URL, {
+  const validCustomTxRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -251,24 +260,24 @@ test("PocketBase operationTypes dynamic rules, dailyTransactions integration, an
 
   // 5. Referential integrity guards
   // Cannot rename or delete operationType while referenced in dailyTransactions
-  const renameRes = await fetch(`${OPTYPES_URL}/${customOp.id}`, {
+  const renameRes = await apiFetch(`${OPTYPES_URL}/${customOp.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "اسم جديد مرفوض" }),
   });
   assert.equal(renameRes.status, 400);
 
-  const delOpBlocked = await fetch(`${OPTYPES_URL}/${customOp.id}`, { method: "DELETE" });
+  const delOpBlocked = await apiFetch(`${OPTYPES_URL}/${customOp.id}`, { method: "DELETE" });
   assert.equal(delOpBlocked.status, 400);
 
   // Cannot delete accountsSet referenced by operationTypes
-  const delSetBlocked = await fetch(`${SETS_URL}/${cusSet.id}`, { method: "DELETE" });
+  const delSetBlocked = await apiFetch(`${SETS_URL}/${cusSet.id}`, { method: "DELETE" });
   assert.equal(delSetBlocked.status, 400);
 
   // Delete draft tx first, then verify default_from_account delete guard cleanly on an unreferenced custom op
-  assert.equal((await fetch(`${TX_URL}/${customTx.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${TX_URL}/${customTx.id}`, { method: "DELETE" })).status, 204);
 
   // After removing the draft tx, deleting customOp succeeds
-  const delOpOk = await fetch(`${OPTYPES_URL}/${customOp.id}`, { method: "DELETE" });
+  const delOpOk = await apiFetch(`${OPTYPES_URL}/${customOp.id}`, { method: "DELETE" });
   assert.equal(delOpOk.status, 204);
 });

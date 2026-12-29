@@ -5,7 +5,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 import { pbClient } from "../frontend/js/api/pbClient.js";
 import { buildProductionDraftFromRecipe, postProductionBatch } from "../frontend/js/services/productionService.js";
 
@@ -72,24 +77,28 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend assets served
   for (const urlPath of [
     "/js/services/productionService.js",
     "/js/pages/productionPage.js",
   ]) {
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `${urlPath} should be served`);
   }
 
   // 2. Load seeded recipe and master data
   const [pdJson, accountsJson, setsJson, opTypesJson, itemsJson, relsJson, reorderJson] = await Promise.all([
-    fetch(`${PD_URL}?perPage=50`).then((r) => r.json()),
-    fetch(`${ACCOUNTS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${OP_TYPES_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${ITEMS_URL}?perPage=50`).then((r) => r.json()),
-    fetch(`${REL_URL}?perPage=200`).then((r) => r.json()),
-    fetch(`${REORDER_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${PD_URL}?perPage=50`).then((r) => r.json()),
+    apiFetch(`${ACCOUNTS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${OP_TYPES_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${ITEMS_URL}?perPage=50`).then((r) => r.json()),
+    apiFetch(`${REL_URL}?perPage=200`).then((r) => r.json()),
+    apiFetch(`${REORDER_URL}?perPage=100`).then((r) => r.json()),
   ]);
 
   const recipe = pdJson.items.find((r) => r.name === "سمن جاموسي صفيحة 16 كجم");
@@ -144,7 +153,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.equal(outputTx.total_price, 0);
 
   // Verify raw milk reorderLevels.current_stock decreased by 25
-  const milkReorderAfter = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
+  const milkReorderAfter = await (await apiFetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(milkReorderAfter.current_stock), startStock - 25);
 
   // 4. Atomic batch endpoint: a valid batch posts completely with one
@@ -165,7 +174,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
     notes,
   });
 
-  const okBatch = await fetch(batchUrl, {
+  const okBatch = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -182,12 +191,12 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   // 5. A batch whose second line is invalid must roll back completely:
   // no records created and no stock movement from the first line.
-  const stockBeforeBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
+  const stockBeforeBadBatchRow = await (await apiFetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   const stockBeforeBadBatch = Number(stockBeforeBadBatchRow.current_stock);
   assert.equal(stockBeforeBadBatch, startStock - 27);
 
   const badLine = { ...atomicLine(1, "[اختبار ذري فاشل]"), item: "missingitem000" };
-  const badBatch = await fetch(batchUrl, {
+  const badBatch = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -197,7 +206,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.equal(badBatch.status, 400);
 
   const leftover = await (
-    await fetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار ذري فاشل'")}`)
+    await apiFetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار ذري فاشل'")}`)
   ).json();
   assert.equal(leftover.items.length, 0, "Rolled-back batch must not leave any records");
 
@@ -206,7 +215,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   // extra stock movement; reusing the same key with a different payload returns 409.
   const idempKey = "test-idemp-key-001";
   const idempLine = atomicLine(1, "[اختبار عدم التكرار]");
-  const firstIdempRes = await fetch(batchUrl, {
+  const firstIdempRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
     body: JSON.stringify({ idempotencyKey: idempKey, lines: [idempLine] }),
@@ -217,11 +226,11 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.equal(firstIdempJson.createdRecords.length, 1);
 
   const stockAfterFirstIdemp = Number(
-    (await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
+    (await (await apiFetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
   );
   assert.equal(stockAfterFirstIdemp, stockBeforeBadBatch - 1);
 
-  const replayRes = await fetch(batchUrl, {
+  const replayRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
     body: JSON.stringify({ idempotencyKey: idempKey, lines: [idempLine] }),
@@ -234,16 +243,16 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.deepEqual(replayJson.transactionNumbers, firstIdempJson.transactionNumbers);
 
   const stockAfterReplay = Number(
-    (await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
+    (await (await apiFetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json()).current_stock
   );
   assert.equal(stockAfterReplay, stockAfterFirstIdemp, "Replay must not move stock again");
 
   const idempRows = await (
-    await fetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار عدم التكرار'")}`)
+    await apiFetch(`${TX_URL}?filter=${encodeURIComponent("notes ~ 'اختبار عدم التكرار'")}`)
   ).json();
   assert.equal(idempRows.items.length, 1, "Replay must not create duplicate dailyTransactions");
 
-  const mismatchRes = await fetch(batchUrl, {
+  const mismatchRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempKey },
     body: JSON.stringify({ idempotencyKey: idempKey, lines: [atomicLine(2, "[اختبار عدم التكرار]")] }),
@@ -258,7 +267,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
     ...atomicLine(1, "[اختبار ترويسة فقط]"),
     status: "مسودة",
   };
-  const headerFirstRes = await fetch(batchUrl, {
+  const headerFirstRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": headerOnlyKey },
     body: JSON.stringify({ lines: [headerDraftLine] }),
@@ -270,9 +279,9 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   const createdDraftId = headerFirstJson.createdRecords[0].id;
 
   // Delete the draft via dailyTransactions, then replay using header-only key.
-  assert.equal((await fetch(`${TX_URL}/${createdDraftId}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${TX_URL}/${createdDraftId}`, { method: "DELETE" })).status, 204);
 
-  const headerReplayRes = await fetch(batchUrl, {
+  const headerReplayRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": headerOnlyKey },
     body: JSON.stringify({ lines: [headerDraftLine] }),
@@ -285,7 +294,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
 
   // 5d. Failed batch must roll back its idempotency key so a corrected retry can succeed.
   const retryKey = "test-idemp-retry-after-fail";
-  const failedWithKey = await fetch(batchUrl, {
+  const failedWithKey = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -295,7 +304,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   });
   assert.equal(failedWithKey.status, 400);
 
-  const fixedWithSameKey = await fetch(batchUrl, {
+  const fixedWithSameKey = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -315,16 +324,16 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   const fgWh = accountsJson.items.find((a) => a.name === "مخزن المنتج التام - ثلاجة التبريد");
   const lineWh = accountsJson.items.find((a) => a.name === "مخزن تشغيل خط الجبن الأبيض");
   const opAcc = accountsJson.items.find((a) => a.name === "حساب تشغيل خط الجبن الأبيض");
-  const newItemRes = await fetch(ITEMS_URL, {
+  const newItemRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "صنف اختبار ترتيب الدفعة", is_active: true }),
   });
   assert.equal(newItemRes.status, 200);
   const newItem = await newItemRes.json();
-  const unitRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=5`).then((r) => r.json());
+  const unitRes = await apiFetch(`${BASE_URL}/api/collections/units/records?perPage=5`).then((r) => r.json());
   const firstUnit = unitRes.items[0];
-  const relRes = await fetch(REL_URL, {
+  const relRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -378,7 +387,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
     status: "معتمد",
     notes: "[اختبار ترتيب: تعبئة]",
   };
-  const seedInputStockRes = await fetch(TX_URL, {
+  const seedInputStockRes = await apiFetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -401,7 +410,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   // Line 2 (output, header opAcc->fgWh) credits 5 -> fgWh = 5.
   // Line 3 (packaging, header fgWh->lineWh) consumes 5 -> fgWh = 0.
   // If header grouping moved Line 3 ahead of Line 2, fgWh would go -5 and fail!
-  const orderedRes = await fetch(batchUrl, {
+  const orderedRes = await apiFetch(batchUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ lines: [sharedInput, orderedOutput, orderedPkg] }),
@@ -412,7 +421,7 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   assert.equal(orderedJson.createdRecords[0].transaction_number, orderedJson.createdRecords[2].transaction_number);
   assert.notEqual(orderedJson.createdRecords[0].transaction_number, orderedJson.createdRecords[1].transaction_number);
 
-  const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
+  const stockAfterBadBatchRow = await (await apiFetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(stockAfterBadBatchRow.current_stock), stockAfterFirstIdemp - 1);
 
   // 6. Retention cleanup on bootstrap: snapshots >7d are compacted to [],

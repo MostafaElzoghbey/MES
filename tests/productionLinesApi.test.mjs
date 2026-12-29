@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -82,8 +87,12 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
-  const htmlRes = await fetch(`${BASE_URL}/`);
+  const htmlRes = await apiFetch(`${BASE_URL}/`);
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
   assert.match(html, /lang="ar" dir="rtl"/);
@@ -93,12 +102,12 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
     "frontend/js/services/productionLinesService.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // 2. Seeded production lines exist (exactly 20, sorted by name)
-  const listRes = await fetch(`${COLLECTION_URL}?perPage=50&sort=name`);
+  const listRes = await apiFetch(`${COLLECTION_URL}?perPage=50&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 20);
@@ -111,14 +120,14 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
   }
 
   // 3. Reject empty name and duplicate name
-  const emptyNameRes = await fetch(COLLECTION_URL, {
+  const emptyNameRes = await apiFetch(COLLECTION_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "   ", is_active: true }),
   });
   assert.equal(emptyNameRes.status, 400);
 
-  const dupNameRes = await fetch(COLLECTION_URL, {
+  const dupNameRes = await apiFetch(COLLECTION_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "موتزاريلا", is_active: true }),
@@ -126,7 +135,7 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
   assert.equal(dupNameRes.status, 400);
 
   // 4. Create, update, and delete a production line
-  const createRes = await fetch(COLLECTION_URL, {
+  const createRes = await apiFetch(COLLECTION_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -141,7 +150,7 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
   assert.equal(created.notes, "وصف تجريبي");
   assert.equal(created.is_active, true);
 
-  const patchRes = await fetch(`${COLLECTION_URL}/${created.id}`, {
+  const patchRes = await apiFetch(`${COLLECTION_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false, notes: "ملاحظة محدثة" }),
@@ -151,7 +160,7 @@ test("PocketBase productionLines API, hooks, migrations, and static frontend", a
   assert.equal(patched.is_active, false);
   assert.equal(patched.notes, "ملاحظة محدثة");
 
-  const delCreatedRes = await fetch(`${COLLECTION_URL}/${created.id}`, {
+  const delCreatedRes = await apiFetch(`${COLLECTION_URL}/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delCreatedRes.status, 204);

@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -65,17 +70,21 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend assets served
   for (const urlPath of [
     "/js/services/productionDetailsService.js",
     "/js/pages/productionDetailsPage.js",
   ]) {
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `${urlPath} should be served`);
   }
 
   // 2. Seeded recipes migrated cleanly: no production_line field, outputs backfilled with output_type
-  const seededJson = await (await fetch(`${PD_URL}?perPage=50&sort=name`)).json();
+  const seededJson = await (await apiFetch(`${PD_URL}?perPage=50&sort=name`)).json();
   assert.ok(seededJson.totalItems >= 2, "Seeded productionDetails recipes should exist");
   const seededCheese = seededJson.items.find((r) => r.name === "جبن أبيض طازج 500 جم");
   assert.ok(seededCheese);
@@ -83,12 +92,12 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(seededCheese.output_items[0].output_type, "منتج أساسي");
 
   const [accountsJson, setsJson, itemsJson, unitsJson, relsJson, linesJson] = await Promise.all([
-    fetch(`${ACCOUNTS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${ITEMS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${UNITS_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${REL_URL}?perPage=100`).then((r) => r.json()),
-    fetch(`${LINES_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${ACCOUNTS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${SETS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${ITEMS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${UNITS_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${REL_URL}?perPage=100`).then((r) => r.json()),
+    apiFetch(`${LINES_URL}?perPage=100`).then((r) => r.json()),
   ]);
 
   const cusSet = setsJson.items.find((s) => s.name === "عميل");
@@ -106,7 +115,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   const kgUnit = unitsJson.items.find((u) => u.name === "كيلو");
   const pieceUnit = unitsJson.items.find((u) => u.name === "قطعة");
   const bagUnit = unitsJson.items.find((u) => u.name === "كيس");
-  const tempLineRes = await fetch(LINES_URL, {
+  const tempLineRes = await apiFetch(LINES_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "خط اختبار مؤقت", is_active: true }),
@@ -117,14 +126,14 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   // Ensure unit relation exists for cheeseItem & pkgItem
   const cheeseBaseRel = relsJson.items.find((r) => r.item === cheeseItem.id && r.is_base);
   if (cheeseBaseRel) {
-    const patchCheeseRel = await fetch(`${REL_URL}/${cheeseBaseRel.id}`, {
+    const patchCheeseRel = await apiFetch(`${REL_URL}/${cheeseBaseRel.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ unit: kgUnit.id, wholesale_price: 90 }),
     });
     assert.equal(patchCheeseRel.status, 200);
   } else {
-    const createCheeseRel = await fetch(REL_URL, {
+    const createCheeseRel = await apiFetch(REL_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -138,7 +147,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
     assert.equal(createCheeseRel.status, 200);
   }
 
-  const pkgRelRes = await fetch(REL_URL, {
+  const pkgRelRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -153,7 +162,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   const pkgRel = await pkgRelRes.json();
 
   // 3. Reject invalid output_type, packaging missing target_output_item, and disallowed warehouse set
-  const badOutputTypeRes = await fetch(PD_URL, {
+  const badOutputTypeRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -164,7 +173,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   });
   assert.equal(badOutputTypeRes.status, 400);
 
-  const missingPkgTargetRes = await fetch(PD_URL, {
+  const missingPkgTargetRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -176,7 +185,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   });
   assert.equal(missingPkgTargetRes.status, 400);
 
-  const wrongSetRes = await fetch(PD_URL, {
+  const wrongSetRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -188,7 +197,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(wrongSetRes.status, 400);
 
   // 4. Create multi-output recipe (1 main + 1 sub) with per-unit packaging linked explicitly to output #1
-  const createRes = await fetch(PD_URL, {
+  const createRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -229,15 +238,15 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
 
   // 5. productionLines is decoupled and deletes freely; items/units/relations/accounts/operationTypes remain guarded
   const opTypesUrl = `${BASE_URL}/api/collections/operationTypes/records`;
-  assert.equal((await fetch(`${opTypesUrl}/${created.input_operation_type}`, { method: "DELETE" })).status, 400);
-  assert.equal((await fetch(`${LINES_URL}/${tempLine.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${ITEMS_URL}/${cheeseItem.id}`, { method: "DELETE" })).status, 400);
-  assert.equal((await fetch(`${UNITS_URL}/${bagUnit.id}`, { method: "DELETE" })).status, 400);
-  assert.equal((await fetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 400);
-  assert.equal((await fetch(`${ACCOUNTS_URL}/${fgWh.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${opTypesUrl}/${created.input_operation_type}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${LINES_URL}/${tempLine.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${ITEMS_URL}/${cheeseItem.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${UNITS_URL}/${bagUnit.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 400);
+  assert.equal((await apiFetch(`${ACCOUNTS_URL}/${fgWh.id}`, { method: "DELETE" })).status, 400);
 
   // 6. Changing section operation type must revalidate existing account pairs
-  const customOpRes = await fetch(opTypesUrl, {
+  const customOpRes = await apiFetch(opTypesUrl, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -251,7 +260,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(customOpRes.status, 200);
   const restrictedOp = await customOpRes.json();
 
-  const badOpSwapRes = await fetch(`${PD_URL}/${created.id}`, {
+  const badOpSwapRes = await apiFetch(`${PD_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -261,14 +270,14 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(badOpSwapRes.status, 400, "Changing input_operation_type must reject incompatible existing accounts");
 
   // 7. Reject newly added line using an inactive unit
-  const inactiveUnitRes = await fetch(UNITS_URL, {
+  const inactiveUnitRes = await apiFetch(UNITS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "وحدة معطلة اختبار", is_active: false }),
   });
   assert.equal(inactiveUnitRes.status, 200);
   const inactiveUnit = await inactiveUnitRes.json();
-  const inactiveUnitRelRes = await fetch(REL_URL, {
+  const inactiveUnitRelRes = await apiFetch(REL_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -280,7 +289,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   });
   assert.equal(inactiveUnitRelRes.status, 200);
   const inactiveUnitRel = await inactiveUnitRelRes.json();
-  const badInactiveUnitRecipe = await fetch(PD_URL, {
+  const badInactiveUnitRecipe = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -292,7 +301,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(badInactiveUnitRecipe.status, 400, "New recipe line using inactive unit must be rejected");
 
   // 7b. Omitting is_active on create defaults the new recipe to active (true)
-  const defaultActiveRes = await fetch(PD_URL, {
+  const defaultActiveRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -308,7 +317,7 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(defaultActiveCreated.is_active, true, "Recipe created without is_active must default to true");
 
   // 7c. Explicit is_active: false on create is respected
-  const explicitInactiveRes = await fetch(PD_URL, {
+  const explicitInactiveRes = await apiFetch(PD_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -324,11 +333,11 @@ test("PocketBase productionDetails refined schema, output types, linked packagin
   assert.equal(explicitInactiveCreated.is_active, false, "Explicit is_active: false must be preserved");
 
   // 8. Clean up test fixtures
-  assert.equal((await fetch(`${PD_URL}/${explicitInactiveCreated.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${PD_URL}/${defaultActiveCreated.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${PD_URL}/${created.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${REL_URL}/${inactiveUnitRel.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${UNITS_URL}/${inactiveUnit.id}`, { method: "DELETE" })).status, 204);
-  assert.equal((await fetch(`${opTypesUrl}/${restrictedOp.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${PD_URL}/${explicitInactiveCreated.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${PD_URL}/${defaultActiveCreated.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${PD_URL}/${created.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${REL_URL}/${pkgRel.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${REL_URL}/${inactiveUnitRel.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${UNITS_URL}/${inactiveUnit.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await apiFetch(`${opTypesUrl}/${restrictedOp.id}`, { method: "DELETE" })).status, 204);
 });

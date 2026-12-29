@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -60,18 +65,22 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
   for (const rel of [
     "frontend/js/pages/itemsPage.js",
     "frontend/js/services/itemsService.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // 2. Seeded items exist (12 items, expanded with item_set)
-  const listRes = await fetch(`${ITEMS_URL}?perPage=50&sort=name&expand=item_set`);
+  const listRes = await apiFetch(`${ITEMS_URL}?perPage=50&sort=name&expand=item_set`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 12);
@@ -83,13 +92,13 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   assert.equal(rawMilk.is_active, true);
   assert.equal(rawMilk.expand?.item_set?.name, "مواد خام");
 
-  const setsRes = await fetch(`${SETS_URL}?perPage=50`);
+  const setsRes = await apiFetch(`${SETS_URL}?perPage=50`);
   const setsJson = await setsRes.json();
   const fgSet = setsJson.items.find((s) => s.name === "منتج تام");
   assert.ok(fgSet, "منتج تام itemSet should exist");
 
   // 3. Reject empty name, negative weight, and duplicate name
-  const emptyNameRes = await fetch(ITEMS_URL, {
+  const emptyNameRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -101,7 +110,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   });
   assert.equal(emptyNameRes.status, 400);
 
-  const negWeightRes = await fetch(ITEMS_URL, {
+  const negWeightRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -113,7 +122,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   });
   assert.equal(negWeightRes.status, 400);
 
-  const dupNameRes = await fetch(ITEMS_URL, {
+  const dupNameRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -126,7 +135,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   assert.equal(dupNameRes.status, 400);
 
   // 3b. Item category and net weight are optional
-  const optionalFieldsRes = await fetch(ITEMS_URL, {
+  const optionalFieldsRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -139,13 +148,13 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   assert.equal(optionalItem.item_set, "");
   assert.equal(optionalItem.net_weight, 0);
 
-  const delOptionalRes = await fetch(`${ITEMS_URL}/${optionalItem.id}`, {
+  const delOptionalRes = await apiFetch(`${ITEMS_URL}/${optionalItem.id}`, {
     method: "DELETE",
   });
   assert.equal(delOptionalRes.status, 204);
 
   // 4. Create, update, and delete an item
-  const createRes = await fetch(ITEMS_URL, {
+  const createRes = await apiFetch(ITEMS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -165,7 +174,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   assert.equal(created.notes, "وصف تجريبي");
   assert.equal(created.is_active, true);
 
-  const patchRes = await fetch(`${ITEMS_URL}/${created.id}`, {
+  const patchRes = await apiFetch(`${ITEMS_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ net_weight: 0.3, is_active: false, notes: "ملاحظة محدثة" }),
@@ -176,7 +185,7 @@ test("PocketBase items API, hooks, migrations, and static frontend", async (t) =
   assert.equal(patched.is_active, false);
   assert.equal(patched.notes, "ملاحظة محدثة");
 
-  const delRes = await fetch(`${ITEMS_URL}/${created.id}`, {
+  const delRes = await apiFetch(`${ITEMS_URL}/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delRes.status, 204);

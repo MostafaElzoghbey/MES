@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -62,18 +67,22 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
   for (const rel of [
     "frontend/js/pages/reorderLevelsPage.js",
     "frontend/js/services/reorderLevelsService.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // 2. Seeded reorderLevels exist (6 records expanded with warehouse, item, unit)
-  const listRes = await fetch(
+  const listRes = await apiFetch(
     `${REORDER_URL}?perPage=50&expand=warehouse,item,unit,source_warehouse`
   );
   assert.equal(listRes.status, 200);
@@ -94,9 +103,9 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal("is_active" in milkReorder, false);
 
   // Fetch accounts, items, and units for validation tests
-  const accountsJson = await (await fetch(`${ACCOUNTS_URL}?perPage=50&expand=account_set`)).json();
-  const itemsJson = await (await fetch(`${ITEMS_URL}?perPage=50`)).json();
-  const unitsJson = await (await fetch(`${UNITS_URL}?perPage=50`)).json();
+  const accountsJson = await (await apiFetch(`${ACCOUNTS_URL}?perPage=50&expand=account_set`)).json();
+  const itemsJson = await (await apiFetch(`${ITEMS_URL}?perPage=50`)).json();
+  const unitsJson = await (await apiFetch(`${UNITS_URL}?perPage=50`)).json();
 
   const mainWarehouse = accountsJson.items.find((a) => a.name === "مخزن الخامات والتعبئة الرئيسي");
   const subWarehouse = accountsJson.items.find((a) => a.name === "مخزن تشغيل خط الجبن الأبيض");
@@ -107,7 +116,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.ok(mainWarehouse && subWarehouse && nonWarehouseAccount && rawMilk && cheeseItem && kgUnit);
 
   // 3. Reject non-warehouse account, invalid type, safety > reorder, self-transfer, and duplicate (warehouse, item)
-  const nonWarehouseRes = await fetch(REORDER_URL, {
+  const nonWarehouseRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -120,7 +129,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   });
   assert.equal(nonWarehouseRes.status, 400);
 
-  const badSafetyRes = await fetch(REORDER_URL, {
+  const badSafetyRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -134,7 +143,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   });
   assert.equal(badSafetyRes.status, 400);
 
-  const selfTransferRes = await fetch(REORDER_URL, {
+  const selfTransferRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -148,7 +157,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   });
   assert.equal(selfTransferRes.status, 400);
 
-  const dupRes = await fetch(REORDER_URL, {
+  const dupRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -162,7 +171,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal(dupRes.status, 400);
 
   // 4. Create, update (manual current_stock is ignored/computed automatically), referential-integrity guard, and delete
-  const createRes = await fetch(REORDER_URL, {
+  const createRes = await apiFetch(REORDER_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -190,13 +199,13 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal(created.notes, "ملاحظة تجريبية");
 
   // Deleting warehouse account used in reorderLevels must be blocked
-  const delUsedWarehouseRes = await fetch(`${ACCOUNTS_URL}/${subWarehouse.id}`, {
+  const delUsedWarehouseRes = await apiFetch(`${ACCOUNTS_URL}/${subWarehouse.id}`, {
     method: "DELETE",
   });
   assert.equal(delUsedWarehouseRes.status, 400);
 
   // Partial PATCH updates cleanly and prevents manual current_stock override
-  const patchRes = await fetch(`${REORDER_URL}/${created.id}`, {
+  const patchRes = await apiFetch(`${REORDER_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ current_stock: 500 }),
@@ -207,7 +216,7 @@ test("PocketBase reorderLevels API, hooks, migrations, and static frontend", asy
   assert.equal(patched.reorder_point, 25);
   assert.equal("is_active" in patched, false);
 
-  const delRes = await fetch(`${REORDER_URL}/${created.id}`, {
+  const delRes = await apiFetch(`${REORDER_URL}/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delRes.status, 204);

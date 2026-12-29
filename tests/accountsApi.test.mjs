@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -60,18 +65,22 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
   for (const rel of [
     "frontend/js/pages/accountsPage.js",
     "frontend/js/services/accountsService.js",
   ]) {
     const urlPath = rel.slice("frontend".length);
-    const res = await fetch(`${BASE_URL}${urlPath}`);
+    const res = await apiFetch(`${BASE_URL}${urlPath}`);
     assert.equal(res.status, 200, `Static file ${urlPath} should be served`);
   }
 
   // 2. Seeded accounts exist (7 base accounts + 3 seeded warehouse accounts = 10, expanded with account_set)
-  const listRes = await fetch(`${ACCOUNTS_URL}?perPage=50&sort=name&expand=account_set`);
+  const listRes = await apiFetch(`${ACCOUNTS_URL}?perPage=50&sort=name&expand=account_set`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 10);
@@ -87,13 +96,13 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   assert.equal(mainCash.is_active, true);
   assert.equal(mainCash.expand?.account_set?.name, "خزينة");
 
-  const setsRes = await fetch(`${SETS_URL}?perPage=50`);
+  const setsRes = await apiFetch(`${SETS_URL}?perPage=50`);
   const setsJson = await setsRes.json();
   const cashSet = setsJson.items.find((s) => s.name === "خزينة");
   assert.ok(cashSet, "خزينة accountSet should exist");
 
   // 3. Reject empty name, missing account_set, and duplicate name
-  const emptyNameRes = await fetch(ACCOUNTS_URL, {
+  const emptyNameRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -104,7 +113,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   });
   assert.equal(emptyNameRes.status, 400);
 
-  const missingSetRes = await fetch(ACCOUNTS_URL, {
+  const missingSetRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -115,7 +124,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   });
   assert.equal(missingSetRes.status, 400);
 
-  const dupNameRes = await fetch(ACCOUNTS_URL, {
+  const dupNameRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -127,7 +136,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   assert.equal(dupNameRes.status, 400);
 
   // 4. Create, update, and delete an account
-  const createRes = await fetch(ACCOUNTS_URL, {
+  const createRes = await apiFetch(ACCOUNTS_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -150,7 +159,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   assert.equal(created.notes, "وصف تجريبي");
   assert.equal(created.is_active, true);
 
-  const patchRes = await fetch(`${ACCOUNTS_URL}/${created.id}`, {
+  const patchRes = await apiFetch(`${ACCOUNTS_URL}/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -165,7 +174,7 @@ test("PocketBase accounts API, hooks, migrations, and static frontend", async (t
   assert.equal(patched.is_active, false);
   assert.equal(patched.notes, "ملاحظة محدثة");
 
-  const delRes = await fetch(`${ACCOUNTS_URL}/${created.id}`, {
+  const delRes = await apiFetch(`${ACCOUNTS_URL}/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delRes.status, 204);

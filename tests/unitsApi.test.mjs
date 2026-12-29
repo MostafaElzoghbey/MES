@@ -4,7 +4,12 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { attachLogTail, waitForHealth } from "./pbTestServer.mjs";
+import {
+  attachLogTail,
+  authedFetch,
+  loginSuperuser,
+  waitForHealth,
+} from "./pbTestServer.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -66,18 +71,22 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
 
   await waitForHealth(BASE_URL, 10000, readLog);
 
+  // Collection rules now require an authenticated request, so this suite talks
+  // to the API exactly the way the app does: signed in.
+  const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+
   // 1. Frontend static files served cleanly
-  const htmlRes = await fetch(`${BASE_URL}/`);
+  const htmlRes = await apiFetch(`${BASE_URL}/`);
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
   assert.match(html, /lang="ar" dir="rtl"/);
   assert.match(html, /الحركات اليومية/);
 
-  const jsRes = await fetch(`${BASE_URL}/js/pages/unitsPage.js`);
+  const jsRes = await apiFetch(`${BASE_URL}/js/pages/unitsPage.js`);
   assert.equal(jsRes.status, 200);
 
   // 2. Seeded units exist and removed columns are absent from schema
-  const listRes = await fetch(`${BASE_URL}/api/collections/units/records?perPage=100&sort=name`);
+  const listRes = await apiFetch(`${BASE_URL}/api/collections/units/records?perPage=100&sort=name`);
   assert.equal(listRes.status, 200);
   const listJson = await listRes.json();
   assert.equal(listJson.totalItems, 39);
@@ -92,7 +101,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal("symbol" in kg, false, "Column symbol should be removed from units");
 
   // 3. Reject empty name and duplicate name
-  const emptyNameRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  const emptyNameRes = await apiFetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -102,7 +111,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   });
   assert.equal(emptyNameRes.status, 400);
 
-  const dupNameRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  const dupNameRes = await apiFetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -113,7 +122,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(dupNameRes.status, 400);
 
   // 4. Create, update, and delete a unit
-  const createRes = await fetch(`${BASE_URL}/api/collections/units/records`, {
+  const createRes = await apiFetch(`${BASE_URL}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -129,7 +138,7 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(created.notes, "تعبئة الدقيق والأسمنت");
   assert.equal(created.is_active, true);
 
-  const patchRes = await fetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
+  const patchRes = await apiFetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ is_active: false, notes: "ملاحظة محدثة" }),
@@ -139,13 +148,13 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   assert.equal(patched.is_active, false);
   assert.equal(patched.notes, "ملاحظة محدثة");
 
-  const delCreatedRes = await fetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
+  const delCreatedRes = await apiFetch(`${BASE_URL}/api/collections/units/records/${created.id}`, {
     method: "DELETE",
   });
   assert.equal(delCreatedRes.status, 204);
 
   // 5. Previously-base units (like kg) can now be deleted freely since base_unit was removed
-  const delKgRes = await fetch(`${BASE_URL}/api/collections/units/records/${kg.id}`, {
+  const delKgRes = await apiFetch(`${BASE_URL}/api/collections/units/records/${kg.id}`, {
     method: "DELETE",
   });
   assert.equal(delKgRes.status, 204);
