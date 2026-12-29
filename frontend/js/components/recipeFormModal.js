@@ -199,6 +199,7 @@ export function createRecipeLinesSectionEditor({
   let rowCleanups = [];
   const targetSelectRefs = new Map();
   const itemComboRefs = [];
+  const unitComboRefs = [];
   const accountComboRefs = [];
 
   const rowsHost = el("div", { className: "pd-section-rows" });
@@ -354,6 +355,7 @@ export function createRecipeLinesSectionEditor({
     }
     targetSelectRefs.clear();
     itemComboRefs.length = 0;
+    unitComboRefs.length = 0;
     accountComboRefs.length = 0;
   }
 
@@ -361,6 +363,18 @@ export function createRecipeLinesSectionEditor({
     itemComboRefs.forEach((entry) => {
       entry.combo.setOptions(getItemSelectOptions(entry.line.item));
     });
+  }
+
+  function refreshUnitOptions(itemId) {
+    if (!itemId) return;
+    let changed = false;
+    for (const { line, refresh } of unitComboRefs) {
+      if (line.item !== itemId) continue;
+      const previousUnit = line.unit;
+      refresh();
+      if (line.unit !== previousUnit) changed = true;
+    }
+    if (changed) notifyChange();
   }
 
   function refreshAllAccountOptions() {
@@ -436,7 +450,7 @@ export function createRecipeLinesSectionEditor({
         }
       );
 
-      const syncUnitComboForItem = (combo, itemId, preferredUnitId = "") => {
+      const syncUnitComboForItem = (combo, itemId, preferredUnitId = "", { useDefault = true } = {}) => {
         const unitOpts = getLinkedUnitOptionsForItem(itemId, preferredUnitId);
         if (!itemId) {
           combo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
@@ -447,7 +461,7 @@ export function createRecipeLinesSectionEditor({
         combo.setDisabled(false);
         const valid = preferredUnitId && unitOpts.some((u) => u.value === preferredUnitId)
           ? preferredUnitId
-          : (unitOpts.find((u) => u.isBase) || unitOpts[0])?.value || "";
+          : useDefault ? (unitOpts.find((u) => u.isBase) || unitOpts[0])?.value || "" : "";
         line.unit = valid;
         combo.setOptions(unitOpts, {
           value: valid,
@@ -539,6 +553,10 @@ export function createRecipeLinesSectionEditor({
           notifyChange();
         },
       });
+      unitComboRefs.push({
+        line,
+        refresh: () => syncUnitComboForItem(unitCombo, line.item, line.unit, { useDefault: false }),
+      });
       rowCleanups.push(() => unitCombo.destroy());
 
       const itemCombo = createSearchableSelect({
@@ -618,8 +636,7 @@ export function createRecipeLinesSectionEditor({
                 }
                 onMasterDataChanged?.({ type: "item", record: updatedItem, relations: updatedRels });
                 refreshAllItemOptions();
-                syncUnitComboForItem(unitCombo, updatedItem.id, line.unit);
-                notifyChange();
+                if (Array.isArray(updatedRels)) refreshUnitOptions(updatedItem.id);
               },
             });
           },
@@ -841,9 +858,14 @@ export function createRecipeLinesSectionEditor({
     getLines: getLinesSnapshot,
     getOperationTypeId: () => selectedOperationTypeId,
     syncOutputTargets,
-    refreshExternalOptions: () => {
+    refreshExternalOptions: (evt) => {
       refreshAllItemOptions();
       refreshAllAccountOptions();
+      if (evt?.type === "item" && Array.isArray(evt.relations ?? evt.meta?.relations)) {
+        refreshUnitOptions(evt.record?.id);
+      } else if (evt?.type === "itemUnitRelation") {
+        refreshUnitOptions(evt.record?.item);
+      }
     },
     destroy: () => {
       opTypeCombo.destroy();
@@ -871,6 +893,13 @@ export function createRecipeSectionsEditor({
   let outputEditor = null;
   let packagingEditor = null;
   const defaultRoles = resolveProductionOperationRoles(dataCtx.operationTypes, initialRecord);
+
+  const handleMasterChange = (evt) => {
+    onMasterDataChanged?.(evt);
+    inputEditor?.refreshExternalOptions(evt);
+    outputEditor?.refreshExternalOptions(evt);
+    packagingEditor?.refreshExternalOptions(evt);
+  };
 
   const emitSummary = () => {
     if (typeof onSummaryChange === "function") {
@@ -928,7 +957,7 @@ export function createRecipeSectionsEditor({
     initialOperationTypeId: initialRecord?.input_operation_type || defaultRoles.input.id,
     initialLines: initialRecord?.input_items || [],
     dataCtx,
-    onMasterDataChanged,
+    onMasterDataChanged: handleMasterChange,
     onChange: () => emitSummary(),
     onOperationTypeChange: () => emitSummary(),
     compact,
@@ -941,7 +970,7 @@ export function createRecipeSectionsEditor({
     initialOperationTypeId: initialRecord?.output_operation_type || defaultRoles.output.id,
     initialLines: initialRecord?.output_items || [],
     dataCtx,
-    onMasterDataChanged,
+    onMasterDataChanged: handleMasterChange,
     compact,
     onChange: () => emitSummary(),
     onOperationTypeChange: () => emitSummary(),
@@ -959,7 +988,7 @@ export function createRecipeSectionsEditor({
     initialLines: initialRecord?.packaging_items || [],
     getOutputLines: () => outputEditor.getLines(),
     dataCtx,
-    onMasterDataChanged,
+    onMasterDataChanged: handleMasterChange,
     onChange: () => emitSummary(),
     onOperationTypeChange: () => emitSummary(),
     compact,
@@ -1077,13 +1106,16 @@ export function openRecipeFormModal({
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) {
+        : null;
+    if (rels && evt?.type === "item" && evt.record?.id) {
+      dataCtx.itemUnitsRelations = dataCtx.itemUnitsRelations.filter((rel) => rel.item !== evt.record.id);
+    }
+    for (const rel of rels || []) {
       syncInto(dataCtx.itemUnitsRelations, rel);
     }
-    inputEditor?.refreshExternalOptions?.();
-    outputEditor?.refreshExternalOptions?.();
-    packagingEditor?.refreshExternalOptions?.();
+    inputEditor?.refreshExternalOptions?.(evt);
+    outputEditor?.refreshExternalOptions?.(evt);
+    packagingEditor?.refreshExternalOptions?.(evt);
     onMasterDataChanged?.(evt);
   };
 

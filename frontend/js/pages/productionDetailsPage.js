@@ -79,8 +79,11 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) {
+        : null;
+    if (rels && (evt?.type || evt?.entity) === "item" && evt.record?.id) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => rel.item !== evt.record.id);
+    }
+    for (const rel of rels || []) {
       upsert(state.itemUnitsRelations, rel);
     }
   }

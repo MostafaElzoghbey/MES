@@ -78,6 +78,24 @@ test("itemsService.saveWithUnits omits absent notes, prices, barcodes, and subUn
   }
 });
 
+test("mergeUomTemplateSubUnits omits the destination base from saved and template rows", () => {
+  const merged = mergeUomTemplateSubUnits({
+    baseUnitId: "box",
+    existingDrafts: [
+      { id: "rel_box", unit: "box", conversion_factor: "12" },
+      { id: "rel_pallet", unit: "pallet", conversion_factor: "120", barcode: "PALLET" },
+    ],
+    templateSubs: [
+      { unit: "box", conversion_factor: 1 },
+      { unit: "pallet", conversion_factor: 10 },
+    ],
+  });
+  assert.deepEqual(merged.map(({ id, unit, conversion_factor, barcode }) =>
+    ({ id, unit, conversion_factor, barcode })), [
+    { id: "rel_pallet", unit: "pallet", conversion_factor: "10", barcode: "PALLET" },
+  ]);
+});
+
 test("mergeUomTemplateSubUnits preserves saved IDs, prices, barcodes, locked rows, and manual drafts", () => {
   const existingDrafts = [
     {

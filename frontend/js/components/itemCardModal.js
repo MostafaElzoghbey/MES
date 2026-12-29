@@ -50,6 +50,7 @@ export function mergeUomTemplateSubUnits({
   existingDrafts = [],
   templateSubs = [],
   lockedUnitIds = [],
+  baseUnitId = "",
 } = {}) {
   const lockedSet = new Set(
     (Array.isArray(lockedUnitIds) ? lockedUnitIds : []).map((id) => normalizeText(id)).filter(Boolean)
@@ -65,7 +66,7 @@ export function mergeUomTemplateSubUnits({
   }
 
   const next = [];
-  const usedUnits = new Set();
+  const usedUnits = new Set(baseUnitId ? [baseUnitId] : []);
 
   for (const s of Array.isArray(templateSubs) ? templateSubs : []) {
     const unitId = normalizeText(s?.unit || "");
@@ -226,6 +227,7 @@ export function openItemCardModal({
 
   const errorBanner = el("div", { className: "form-error", hidden: true });
   const unitUsageReasons = { ...(usedUnitsMap && typeof usedUnitsMap === "object" ? usedUnitsMap : {}) };
+  let unitUsageReady = Promise.resolve(!isEdit || Boolean(usedUnitsMap));
   let isDisposed = false;
   const legacyMissingBaseNotice = isEdit && (!sourceBaseRel || !normalizeText(sourceBaseRel.unit))
     ? el("div", {
@@ -509,21 +511,47 @@ export function openItemCardModal({
     if (hasExistingCustomUnits) {
       const ok = await confirmDialog({
         title: "تطبيق قالب الوحدات",
-        message: `سيتم دمج وحدات قالب "${grp.name}" مع البطاقة مع الحفاظ على الأسعار والباركود والمعرّفات للوحدات المرتبطة مسبقاً (معامل التحويل يُنسخ ولا يُربط بشكل حيّ). هل تريد المتابعة؟`,
+        message: `سيتم دمج وحدات قالب "${grp.name}" مع البطاقة. إذا أصبحت وحدة فرعية هي الوحدة الأساسية، فسيُزال سطرها الفرعي. معامل التحويل يُنسخ ولا يُربط بشكل حيّ. هل تريد المتابعة؟`,
         confirmText: "نعم، طبّق القالب",
         cancelText: "إبقاء الحالي",
       });
       if (!ok) return;
     }
 
-    if (grp.base_unit) {
-      baseUnitCombo.setValue(grp.base_unit, { emit: true });
+    const usageKnown = await unitUsageReady;
+    if (isDisposed || submitting || uomGroupCombo.getValue() !== groupId) return;
+    if (!usageKnown) {
+      showToast("تعذر التحقق من استخدام وحدات الصنف. أعد فتح البطاقة وحاول مجدداً.", "warning");
+      return;
     }
+
+    const currentBaseUnit = baseUnitCombo.getValue();
+    const nextBaseUnit = normalizeText(grp.base_unit) || currentBaseUnit;
+    const lockedUnitIds = Object.keys(unitUsageReasons);
+    const baseChanges = nextBaseUnit !== currentBaseUnit;
+    if (nextBaseUnit && (
+      subUnitDrafts.some((row) => row.id && row.unit === nextBaseUnit && lockedUnitIds.includes(nextBaseUnit))
+      || (nextBaseUnit !== initialBaseUnitId && lockedUnitIds.includes(initialBaseUnitId))
+    )) {
+      showToast("لا يمكن تطبيق القالب لأن تغيير الوحدة الأساسية يؤثر على وحدة مستخدمة.", "warning");
+      return;
+    }
+
     const merged = mergeUomTemplateSubUnits({
       existingDrafts: subUnitDrafts,
       templateSubs: grpSubs,
-      lockedUnitIds: Object.keys(unitUsageReasons),
+      lockedUnitIds,
+      baseUnitId: nextBaseUnit,
     });
+    const templateUnits = new Set(grpSubs.map((row) => normalizeText(row?.unit)));
+    if (baseChanges && merged.some((row) =>
+      !templateUnits.has(row.unit) || (row.id && lockedUnitIds.includes(row.unit))
+    )) {
+      showToast("لا يمكن تغيير الوحدة الأساسية بهذا القالب لأن بعض معاملات التحويل الحالية ستبقى دون تحديث.", "warning");
+      return;
+    }
+
+    if (baseChanges) baseUnitCombo.setValue(nextBaseUnit, { emit: true });
     subUnitDrafts.length = 0;
     for (const row of merged) subUnitDrafts.push(row);
     subUnitsMutated = true;
@@ -1256,10 +1284,10 @@ export function openItemCardModal({
 
   if (initialName) dupBanner.checkNow();
   if (isEdit && existingItem?.id && !usedUnitsMap && typeof itemsService.getUnitUsage === "function") {
-    itemsService
+    unitUsageReady = itemsService
       .getUnitUsage(existingItem.id)
       .then((res) => {
-        if (isDisposed || !res?.reasons) return;
+        if (isDisposed || !res?.reasons || typeof res.reasons !== "object" || Array.isArray(res.reasons)) return false;
         let changed = false;
         for (const [uid, reason] of Object.entries(res.reasons)) {
           if (unitUsageReasons[uid] !== reason) {
@@ -1270,10 +1298,9 @@ export function openItemCardModal({
         if (changed && currentMode === "full") {
           renderSubUnits();
         }
+        return true;
       })
-      .catch(() => {
-        // non-fatal; server-side guards remain authoritative
-      });
+      .catch(() => false);
   }
   if (focusTarget === "base_unit") {
     baseUnitCombo.focus({ preventScroll: true });
