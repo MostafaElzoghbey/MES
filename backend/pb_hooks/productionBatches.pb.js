@@ -19,6 +19,15 @@
  */
 routerAdd("POST", "/api/production-batches", (e) => {
   const info = typeof e.requestInfo === "function" ? e.requestInfo() : e.requestInfo;
+
+  // This route writes `dailyTransactions` through the app context, which
+  // bypasses collection API rules, so it has to refuse anonymous callers
+  // itself.
+  const auth = info && info.auth ? info.auth : null;
+  if (!auth || !auth.id) {
+    return e.json(401, { message: "يجب تسجيل الدخول لتنفيذ دفعة إنتاج." });
+  }
+
   const body = info && info.body ? info.body : {};
   const headers = info && info.headers ? info.headers : {};
   const lines = Array.isArray(body.lines) ? body.lines : [];

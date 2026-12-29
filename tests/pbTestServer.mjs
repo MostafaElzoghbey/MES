@@ -112,6 +112,6 @@ export function authedFetch(authHeaders) {
   return (url, init = {}) =>
     fetch(url, {
       ...init,
-      headers: { ...(init.headers || {}), ...authHeaders },
+      headers: { ...authHeaders, ...(init.headers || {}) },
     });
 }

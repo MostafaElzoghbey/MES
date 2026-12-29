@@ -128,8 +128,8 @@ test("PocketBase systemSettings API, migration seed, validation, and delete prot
   assert.equal(afterDelete.key, "default");
 
   // 5. Static CSS and JS assets for new settings page are served cleanly
-  const cssRes = await apiFetch(`${BASE_URL}/css/modals.css`);
+  const cssRes = await fetch(`${BASE_URL}/css/modals.css`);
   assert.equal(cssRes.status, 200);
-  const pageRes = await apiFetch(`${BASE_URL}/js/pages/systemSettingsPage.js`);
+  const pageRes = await fetch(`${BASE_URL}/js/pages/systemSettingsPage.js`);
   assert.equal(pageRes.status, 200);
 });

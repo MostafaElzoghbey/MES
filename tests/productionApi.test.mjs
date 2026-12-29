@@ -80,6 +80,9 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   // Collection rules now require an authenticated request, so this suite talks
   // to the API exactly the way the app does: signed in.
   const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
+  // The app's own client must carry the session token too, otherwise the
+  // batch endpoint (which bypasses collection rules) rejects it as anonymous.
+  pbClient.setAuthToken((await loginSuperuser(BASE_URL)).Authorization);
 
   // 1. Frontend assets served
   for (const urlPath of [

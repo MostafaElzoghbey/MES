@@ -76,13 +76,13 @@ test("PocketBase units API, hooks, migrations, and static frontend", async (t) =
   const apiFetch = authedFetch(await loginSuperuser(BASE_URL));
 
   // 1. Frontend static files served cleanly
-  const htmlRes = await apiFetch(`${BASE_URL}/`);
+  const htmlRes = await fetch(`${BASE_URL}/`);
   assert.equal(htmlRes.status, 200);
   const html = await htmlRes.text();
   assert.match(html, /lang="ar" dir="rtl"/);
   assert.match(html, /الحركات اليومية/);
 
-  const jsRes = await apiFetch(`${BASE_URL}/js/pages/unitsPage.js`);
+  const jsRes = await fetch(`${BASE_URL}/js/pages/unitsPage.js`);
   assert.equal(jsRes.status, 200);
 
   // 2. Seeded units exist and removed columns are absent from schema

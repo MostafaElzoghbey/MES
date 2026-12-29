@@ -13,6 +13,11 @@
  * - Every user-facing data collection gets `@request.auth.id != ""` on
  *   list/view/create/update/delete, so requests without a valid auth token are
  *   rejected and the logged-in client keeps working unchanged.
+ * - The `users` auth collection stops accepting anonymous sign-ups
+ *   (`createRule: null`). Without this the rule above is worthless: PocketBase
+ *   ships `users` with `createRule: ""`, so anyone could register, sign in and
+ *   satisfy `@request.auth.id != ""`. Its other rules already limit a user to
+ *   their own record.
  * - `systemSettings` keeps its `deleteRule: null` (superusers only); the app
  *   only ever updates the singleton settings record.
  * - `productionBatchRequests` is internal bookkeeping that already uses
@@ -58,6 +63,18 @@ migrate((app) => {
 
     app.save(collection);
   }
+
+  // Close the public sign-up that would otherwise satisfy the rule above.
+  let users = null;
+  try {
+    users = app.findCollectionByNameOrId("users");
+  } catch (_) {
+    users = null;
+  }
+  if (users) {
+    users.createRule = null;
+    app.save(users);
+  }
 }, (app) => {
   const collections = [
     "units",
@@ -91,5 +108,16 @@ migrate((app) => {
     collection.deleteRule = name === "systemSettings" ? null : "";
 
     app.save(collection);
+  }
+
+  let users = null;
+  try {
+    users = app.findCollectionByNameOrId("users");
+  } catch (_) {
+    users = null;
+  }
+  if (users) {
+    users.createRule = "";
+    app.save(users);
   }
 });

@@ -86,7 +86,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
 
   // The Excel import must wire a matcher, otherwise update mode can never
   // find existing records and every row is created as a duplicate
-  const pageSource = await (await apiFetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
+  const pageSource = await (await fetch(`${BASE_URL}/js/pages/dailyTransactionsPage.js`)).text();
   assert.ok(
     pageSource.includes("findExisting:") && pageSource.includes("findMatchingTransactionRecord("),
     "Daily transactions Excel config must define findExisting"

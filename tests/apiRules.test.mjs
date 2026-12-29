@@ -14,6 +14,8 @@ const MIGRATIONS_DIR = path.join(ROOT, "backend", "pb_migrations");
 const HOOKS_DIR = path.join(ROOT, "backend", "pb_hooks");
 
 const AUTHENTICATED_RULE = '@request.auth.id != ""';
+const APP_USER_EMAIL = "app-user@local.test";
+const APP_USER_PASSWORD = "Passw0rd!234";
 
 /** Collections the app reads and writes, and the rules each one must carry. */
 const DATA_COLLECTIONS = [
@@ -81,6 +83,9 @@ function seedSuperuser({ dataDir, migrationsDir = MIGRATIONS_DIR }) {
 }
 
 async function stopServer(child) {
+  // A server that died during startup has already emitted `exit`, so waiting
+  // for that event again would hang the teardown.
+  if (child.exitCode !== null || child.signalCode !== null) return;
   const stopped = new Promise((resolve) => child.once("exit", resolve));
   child.kill("SIGTERM");
   await stopped;
@@ -102,7 +107,36 @@ async function fetchRules(baseUrl, authHeaders, collection) {
   };
 }
 
-test("anonymous clients are refused on every data collection, signed-in clients still work", async (t) => {
+/**
+ * Create an ordinary app user (the way an admin would) and sign in as it.
+ * Superuser requests skip API rules, so only a normal user token proves that
+ * the rule expression lets the app through.
+ */
+async function createAppUserAndLogin(baseUrl, adminHeaders, email = APP_USER_EMAIL) {
+  const created = await fetch(`${baseUrl}/api/collections/users/records`, {
+    method: "POST",
+    headers: { ...adminHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email,
+      password: APP_USER_PASSWORD,
+      passwordConfirm: APP_USER_PASSWORD,
+      verified: true,
+    }),
+  });
+  assert.equal(created.status, 200, "A superuser should be able to create an app user");
+
+  const login = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identity: email, password: APP_USER_PASSWORD }),
+  });
+  assert.equal(login.status, 200, "The app user should be able to sign in");
+  const json = await login.json();
+  assert.ok(json.token, "Sign-in should return a token");
+  return { Authorization: json.token };
+}
+
+test("anonymous clients are refused everywhere the app writes, a normal user is not", async (t) => {
   const port = 18106;
   const baseUrl = `http://127.0.0.1:${port}`;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mes-rules-fresh-"));
@@ -115,9 +149,33 @@ test("anonymous clients are refused on every data collection, signed-in clients 
   });
 
   await waitForHealth(baseUrl, 15000, readLog);
-  const authHeaders = await loginSuperuser(baseUrl);
+  const adminHeaders = await loginSuperuser(baseUrl);
+  const userHeaders = await createAppUserAndLogin(baseUrl, adminHeaders);
 
-  // 1. Every data collection answers an anonymous list with no records at all.
+  // 1. Anonymous sign-up is closed: it would otherwise mint a token that
+  //    satisfies every `@request.auth.id != ""` rule.
+  const signup = await fetch(`${baseUrl}/api/collections/users/records`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "intruder@local.test",
+      password: APP_USER_PASSWORD,
+      passwordConfirm: APP_USER_PASSWORD,
+    }),
+  });
+  assert.ok(
+    signup.status >= 400 && signup.status < 500,
+    `Anonymous sign-up should be refused, got ${signup.status}`
+  );
+
+  const intruderLogin = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identity: "intruder@local.test", password: APP_USER_PASSWORD }),
+  });
+  assert.equal(intruderLogin.status, 400, "A self-registered account must not exist");
+
+  // 2. Every data collection answers an anonymous list with no records at all.
   for (const collection of DATA_COLLECTIONS) {
     const res = await fetch(`${baseUrl}/api/collections/${collection}/records?perPage=5`);
     assert.ok(
@@ -131,9 +189,9 @@ test("anonymous clients are refused on every data collection, signed-in clients 
     }
   }
 
-  // 2. The same lists return the seeded data once signed in.
+  // 3. The same lists return the seeded data for a signed-in app user.
   const unitsRes = await fetch(`${baseUrl}/api/collections/units/records?perPage=100`, {
-    headers: authHeaders,
+    headers: userHeaders,
   });
   assert.equal(unitsRes.status, 200);
   const unitsJson = await unitsRes.json();
@@ -141,12 +199,12 @@ test("anonymous clients are refused on every data collection, signed-in clients 
 
   for (const collection of DATA_COLLECTIONS) {
     const res = await fetch(`${baseUrl}/api/collections/${collection}/records?perPage=1`, {
-      headers: authHeaders,
+      headers: userHeaders,
     });
     assert.equal(res.status, 200, `Signed-in list on ${collection} should succeed`);
   }
 
-  // 3. Anonymous single-record access is refused, and the record stays intact.
+  // 4. Anonymous single-record access is refused, and the record stays intact.
   const seededUnit = unitsJson.items[0];
   const viewRes = await fetch(`${baseUrl}/api/collections/units/records/${seededUnit.id}`);
   assert.equal(viewRes.status, 404, "Anonymous view must not find the record");
@@ -164,7 +222,7 @@ test("anonymous clients are refused on every data collection, signed-in clients 
   assert.equal(deleteRes.status, 404, "Anonymous delete must not find the record");
 
   const afterAttempts = await fetch(`${baseUrl}/api/collections/units/records/${seededUnit.id}`, {
-    headers: authHeaders,
+    headers: userHeaders,
   });
   assert.equal(afterAttempts.status, 200, "The record must survive anonymous update/delete attempts");
   const afterAttemptsJson = await afterAttempts.json();
@@ -174,7 +232,7 @@ test("anonymous clients are refused on every data collection, signed-in clients 
     "Anonymous update must not change the record"
   );
 
-  // 4. Anonymous create is rejected and leaves nothing behind.
+  // 5. Anonymous create is rejected and leaves nothing behind.
   const createRes = await fetch(`${baseUrl}/api/collections/units/records`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -187,16 +245,25 @@ test("anonymous clients are refused on every data collection, signed-in clients 
 
   const probe = await fetch(
     `${baseUrl}/api/collections/units/records?filter=${encodeURIComponent('name="وحدة مجهولة"')}`,
-    { headers: authHeaders }
+    { headers: userHeaders }
   );
   assert.equal(probe.status, 200);
   const probeJson = await probe.json();
   assert.equal(probeJson.totalItems, 0, "Anonymous create must not create a record");
 
-  // 5. Signed-in create/update/delete round trip still works.
+  // 6. The custom batch route writes through the app context, bypassing
+  //    collection rules, so it must refuse anonymous callers itself.
+  const anonBatch = await fetch(`${baseUrl}/api/production-batches`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lines: [] }),
+  });
+  assert.equal(anonBatch.status, 401, "Anonymous production batch must be rejected");
+
+  // 7. Signed-in create/update/delete round trip still works.
   const created = await fetch(`${baseUrl}/api/collections/units/records`, {
     method: "POST",
-    headers: { ...authHeaders, "Content-Type": "application/json" },
+    headers: { ...userHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({ name: "وحدة اختبار الصلاحيات", is_active: true }),
   });
   assert.equal(created.status, 200, "Signed-in create should succeed");
@@ -204,20 +271,20 @@ test("anonymous clients are refused on every data collection, signed-in clients 
 
   const updated = await fetch(`${baseUrl}/api/collections/units/records/${createdJson.id}`, {
     method: "PATCH",
-    headers: { ...authHeaders, "Content-Type": "application/json" },
+    headers: { ...userHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({ notes: "تم التعديل" }),
   });
   assert.equal(updated.status, 200, "Signed-in update should succeed");
 
   const deleted = await fetch(`${baseUrl}/api/collections/units/records/${createdJson.id}`, {
     method: "DELETE",
-    headers: authHeaders,
+    headers: userHeaders,
   });
   assert.equal(deleted.status, 204, "Signed-in delete should succeed");
 
-  // 6. The stored rules are exactly the authenticated-only rule.
+  // 8. The stored rules are exactly the authenticated-only rule.
   for (const collection of DATA_COLLECTIONS) {
-    const rules = await fetchRules(baseUrl, authHeaders, collection);
+    const rules = await fetchRules(baseUrl, adminHeaders, collection);
     for (const action of ["listRule", "viewRule", "createRule", "updateRule"]) {
       assert.equal(
         rules[action],
@@ -236,10 +303,13 @@ test("anonymous clients are refused on every data collection, signed-in clients 
     }
   }
 
-  // 7. The internal idempotency collection stays superuser-only.
+  // 9. Sign-up stays closed and the internal collection stays superuser-only.
+  const usersRules = await fetchRules(baseUrl, adminHeaders, "users");
+  assert.equal(usersRules.createRule, null, "users.createRule should refuse anonymous sign-ups");
+
   const internalAnon = await fetch(`${baseUrl}/api/collections/${INTERNAL_COLLECTION}/records`);
   assert.equal(internalAnon.status, 403, "Internal collection must refuse anonymous reads");
-  const internalRules = await fetchRules(baseUrl, authHeaders, INTERNAL_COLLECTION);
+  const internalRules = await fetchRules(baseUrl, adminHeaders, INTERNAL_COLLECTION);
   for (const action of ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"]) {
     assert.equal(
       internalRules[action],
@@ -286,6 +356,8 @@ test("the lock migration also upgrades an existing, already-migrated database", 
 
   const openRules = await fetchRules(oldBaseUrl, oldAuth, "units");
   assert.equal(openRules.listRule, "", "Pre-lock database should still carry open rules");
+  const openUsers = await fetchRules(oldBaseUrl, oldAuth, "users");
+  assert.equal(openUsers.createRule, "", "Pre-lock database still allows anonymous sign-up");
 
   const openAnonList = await fetch(`${oldBaseUrl}/api/collections/units/records?perPage=100`);
   assert.equal(openAnonList.status, 200);
@@ -312,6 +384,9 @@ test("the lock migration also upgrades an existing, already-migrated database", 
     "Existing database should be locked after the upgrade"
   );
   assert.equal(lockedRules.deleteRule, AUTHENTICATED_RULE);
+
+  const lockedUsers = await fetchRules(newBaseUrl, newAuth, "users");
+  assert.equal(lockedUsers.createRule, null, "Existing database should stop accepting sign-ups");
 
   const lockedAnonList = await fetch(`${newBaseUrl}/api/collections/units/records?perPage=100`);
   assert.ok(lockedAnonList.status === 403 || lockedAnonList.status === 200);

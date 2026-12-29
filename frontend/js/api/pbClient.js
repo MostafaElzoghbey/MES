@@ -77,6 +77,16 @@ export class ApiError extends Error {
 export class PocketBaseClient {
   constructor(baseUrl = APP_CONFIG.apiBaseUrl) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.authToken = "";
+  }
+
+  /**
+   * Set the token sent with every request. Collection rules require an
+   * authenticated session, so a caller that signs in must hand the token to
+   * the client; pass an empty value to sign out.
+   */
+  setAuthToken(token) {
+    this.authToken = String(token || "");
   }
 
   async request(path, options = {}) {
@@ -84,6 +94,7 @@ export class PocketBaseClient {
     const timeoutMs = options.timeoutMs ?? 12000;
     const headers = {
       ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(this.authToken ? { Authorization: this.authToken } : {}),
       ...(options.headers || {}),
     };
 
