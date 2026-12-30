@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeSearchText, normalizeText, toWesternDigits } from "../utils/format.js";
 
 /**
  * خدمة إدارة الحسابات (Accounts).
@@ -30,6 +30,14 @@ export function validateAccountPayload(payload, allAccounts = [], editingId = nu
     (account) => account.id !== editingId && normalizeText(account.name) === name
   );
   if (duplicateName) return `يوجد حساب مسجل بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allAccounts.find(
+    (account) => account.id !== editingId && normalizeSearchText(account.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد حساب مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }

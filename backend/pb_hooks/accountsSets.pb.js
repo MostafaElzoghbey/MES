@@ -17,6 +17,13 @@ onRecordValidate((e) => {
     throw new BadRequestError("اسم فئة الحساب مطلوب ولا يمكن أن يكون فارغاً.");
   }
 
+  const origForName = record.isNew() ? null : record.original();
+  const nameChanged = record.isNew() || !origForName || normalizeText(origForName.getString("name")) !== name;
+  if (nameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "accountsSets", name, record.id || "", "فئة حساب");
+  }
+
   record.set("name", name);
   record.set("notes", notes);
 

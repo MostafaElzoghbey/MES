@@ -25,6 +25,13 @@ onRecordValidate((e) => {
     throw new BadRequestError("اسم الحساب مطلوب ولا يمكن أن يكون فارغاً.");
   }
 
+  const origForName = record.isNew() ? null : record.original();
+  const nameChanged = record.isNew() || !origForName || normalizeText(origForName.getString("name")) !== name;
+  if (nameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "accounts", name, record.id || "", "حساب");
+  }
+
   if (name.length > 120) {
     throw new BadRequestError("اسم الحساب يجب ألا يتجاوز 120 حرفاً.");
   }

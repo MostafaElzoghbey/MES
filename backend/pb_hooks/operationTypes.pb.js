@@ -48,6 +48,13 @@ onRecordValidate((e) => {
     }
   }
 
+  const origForNormName = record.isNew() ? null : record.original();
+  const normNameChanged = record.isNew() || !origForNormName || normalizeText(origForNormName.getString("name")) !== name;
+  if (normNameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "operationTypes", name, record.id || "", "نوع عملية");
+  }
+
   // Prevent renaming if already referenced by dailyTransactions
   if (!record.isNew()) {
     const orig = record.original();

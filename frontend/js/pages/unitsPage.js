@@ -3,6 +3,9 @@ import { createIcon } from "../utils/icons.js";
 import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { unitsService, validateUnitPayload } from "../services/unitsService.js";
+import { parseSubUnits, uomGroupsService, validateUomGroupPayload } from "../services/uomGroupsService.js";
+import { createDuplicateWarningBanner } from "../components/duplicateWarningBanner.js";
+import { openUomGroupFormModal } from "../components/masterQuickModals.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
@@ -15,14 +18,25 @@ import { matchesShortcutEvent } from "../utils/shortcuts.js";
  */
 export function createUnitsPage(container) {
   const state = {
+    activeTab: "units", // "units" | "uom-groups"
     units: [],
+    uomGroups: [],
     loading: true,
     error: null,
   };
 
+  const unitFilterOptions = [];
+
+  function syncUnitFilterOptions() {
+    unitFilterOptions.length = 0;
+    for (const u of state.units) {
+      unitFilterOptions.push({ value: u.id, label: u.name });
+    }
+  }
+
   async function loadUnits() {
     const savedY = window.scrollY;
-    const isInitialLoad = state.units.length === 0;
+    const isInitialLoad = state.units.length === 0 && state.uomGroups.length === 0;
     state.loading = true;
     state.error = null;
 
@@ -31,7 +45,13 @@ export function createUnitsPage(container) {
     }
 
     try {
-      state.units = await unitsService.list();
+      const [units, uomGroups] = await Promise.all([
+        unitsService.list(),
+        uomGroupsService.list(),
+      ]);
+      state.units = units;
+      state.uomGroups = uomGroups;
+      syncUnitFilterOptions();
     } catch (err) {
       state.error = err.message || "تعذر تحميل وحدات القياس.";
     } finally {
@@ -41,6 +61,13 @@ export function createUnitsPage(container) {
         window.scrollTo({ top: savedY, behavior: "instant" });
       }
     }
+  }
+
+  function getUnitName(unitId, expanded = null) {
+    if (!unitId) return "—";
+    if (expanded?.name) return expanded.name;
+    const found = state.units.find((u) => u.id === unitId);
+    return found ? found.name : "—";
   }
 
   const unitColumns = [
@@ -132,6 +159,13 @@ export function createUnitsPage(container) {
         nameInput.classList.toggle("input-needs-unique", !normalizeText(nameInput.value));
       });
     }
+
+    const dupBanner = createDuplicateWarningBanner({
+      input: nameInput,
+      getExistingRecords: () => state.units,
+      excludeId: existingUnit?.id || null,
+      useUnitSynonyms: true,
+    });
 
     const notesInput = el("textarea", {
       className: "textarea",
@@ -238,6 +272,7 @@ export function createUnitsPage(container) {
           el("span", { className: "form-required", text: "*" }),
         ]),
         nameInput,
+        dupBanner.element,
         isDuplicate && uniqueOriginals.get("name")
           ? el("span", { className: "form-help form-help--unique", text: `حقل فريد — الأصل: ${uniqueOriginals.get("name")}` })
           : null,
@@ -277,6 +312,7 @@ export function createUnitsPage(container) {
       eyebrow: "وحدات القياس",
       body: [form],
       footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+      onClose: () => dupBanner.destroy(),
     });
 
     nameInput.focus({ preventScroll: true });
@@ -545,14 +581,262 @@ export function createUnitsPage(container) {
     onRetry: () => loadUnits(),
   });
 
+  const uomGroupColumns = [
+    {
+      key: "name",
+      label: "اسم القالب",
+      type: "text",
+      required: true,
+      unique: true,
+      primary: true,
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (grp) =>
+        el("div", { className: "table-primary-cell" }, [
+          el("strong", { text: grp.name }),
+          !grp.is_active ? el("span", { className: "badge badge-inactive-inline", text: "معطل" }) : null,
+        ]),
+    },
+    {
+      key: "base_unit",
+      label: "الوحدة الأساسية",
+      type: "enum",
+      accessor: (grp) => getUnitName(grp.base_unit, grp.expand?.base_unit),
+      filterValue: (grp) => grp.base_unit,
+      filterOptions: unitFilterOptions,
+      sortValue: (grp) => getUnitName(grp.base_unit, grp.expand?.base_unit),
+      exportValue: (grp) => getUnitName(grp.base_unit, grp.expand?.base_unit),
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (grp) =>
+        el("span", { className: "item-type-pill", text: getUnitName(grp.base_unit, grp.expand?.base_unit) }),
+    },
+    {
+      key: "sub_units_summary",
+      label: "الوحدات الفرعية",
+      type: "text",
+      sortable: false,
+      filterable: false,
+      searchable: true,
+      accessor: (grp) => {
+        const subs = parseSubUnits(grp.sub_units);
+        if (subs.length === 0) return "وحدة أساسية فقط";
+        return subs
+          .map((s) => `${getUnitName(s.unit)} (×${formatNumber(s.conversion_factor, 4)})`)
+          .join("، ");
+      },
+      renderCell: (grp) => {
+        const subs = parseSubUnits(grp.sub_units);
+        if (subs.length === 0) {
+          return el("span", { className: "unit-notes-empty", text: "وحدة أساسية فقط" });
+        }
+        return el("div", { className: "op-sets-chips" }, subs.map((s) =>
+          el("span", {
+            className: "op-set-chip",
+            text: `${getUnitName(s.unit)} × ${formatNumber(s.conversion_factor, 4)}`,
+          })
+        ));
+      },
+    },
+    {
+      key: "notes",
+      label: "الملاحظات",
+      type: "text",
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      detailFullWidth: true,
+      renderCell: (grp) =>
+        grp.notes
+          ? el("span", { className: "unit-notes-text", text: grp.notes })
+          : el("span", { className: "unit-notes-empty", text: "—" }),
+    },
+    {
+      key: "is_active",
+      label: "الحالة",
+      type: "boolean",
+      defaultValue: true,
+      hideInTable: true,
+      hideInCard: true,
+      detailVisible: false,
+      quickFilter: true,
+      quickFilterAllLabel: "كل الحالات",
+      sortable: true,
+      filterable: true,
+      searchable: false,
+      exportLabels: ["نشط", "معطل"],
+      filterOptions: [
+        { value: true, label: "النشطة فقط" },
+        { value: false, label: "المعطلة فقط" },
+      ],
+    },
+  ];
+
+  function openGroupModal(existingGroup = null, { duplicateFrom = null } = {}) {
+    openUomGroupFormModal({
+      existingGroup,
+      duplicateFrom,
+      existingGroups: state.uomGroups,
+      units: state.units,
+      onUnitCreated: (u) => {
+        if (!state.units.some((item) => item.id === u.id)) state.units.push(u);
+      },
+      onCreated: () => loadUnits(),
+      onUpdated: () => loadUnits(),
+    });
+  }
+
+  async function handleToggleGroupActive(grp) {
+    try {
+      await uomGroupsService.toggleActive(grp);
+      showToast(
+        grp.is_active ? `تم تعطيل قالب "${grp.name}".` : `تم تفعيل قالب "${grp.name}".`,
+        "success"
+      );
+      await loadUnits();
+    } catch (err) {
+      showToast(err.message || "تعذر تغيير حالة القالب.", "error");
+    }
+  }
+
+  async function handleDeleteGroup(grp) {
+    const confirmed = await confirmDialog({
+      title: "تأكيد حذف قالب الوحدات",
+      message: `هل أنت متأكد من حذف قالب "${grp.name}" نهائياً؟`,
+      confirmText: "نعم، احذف القالب",
+      cancelText: "تراجع",
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await uomGroupsService.remove(grp.id);
+      showToast(`تم حذف قالب "${grp.name}" بنجاح.`, "success");
+      await loadUnits();
+    } catch (err) {
+      showToast(err.message || "تعذر حذف القالب.", "error");
+    }
+  }
+
+  const uomGroupsTable = createDataTable({
+    id: "uom-groups",
+    title: "قوالب وحدات القياس (UoM Groups)",
+    icon: "layers",
+    itemLabel: "قالب وحدات",
+    searchPlaceholder: "ابحث باسم القالب أو الوحدة... (اضغط /)",
+    columns: uomGroupColumns,
+    isRowInactive: (grp) => !grp.is_active,
+    detailTitle: (grp) => grp.name,
+    detailMeta: () => "قوالب وحدات القياس",
+    detailFields: (grp) => {
+      const subs = parseSubUnits(grp.sub_units);
+      return [
+        { label: "اسم القالب", value: el("strong", { text: grp.name }) },
+        { label: "الوحدة الأساسية", value: getUnitName(grp.base_unit, grp.expand?.base_unit) },
+        {
+          label: "الوحدات الفرعية",
+          value: subs.length > 0
+            ? subs.map((s) => `1 ${getUnitName(s.unit)} = ${formatNumber(s.conversion_factor, 6)} ${getUnitName(grp.base_unit, grp.expand?.base_unit)}`).join(" • ")
+            : "وحدة أساسية فقط",
+          fullWidth: true,
+        },
+        { label: "الملاحظات", value: grp.notes || "لا توجد ملاحظات مسجلة", fullWidth: true },
+        { label: "تاريخ الإضافة", value: formatDateTime(grp.created) },
+        { label: "آخر تحديث", value: formatDateTime(grp.updated) },
+      ];
+    },
+    getRowActions: (grp) => [
+      { id: "edit", label: "تعديل القالب", icon: "edit", onSelect: () => openGroupModal(grp) },
+      { id: "duplicate", label: "نسخ إلى قالب جديد", icon: "copy", onSelect: () => openGroupModal(null, { duplicateFrom: grp }) },
+      { id: "toggle", label: grp.is_active ? "تعطيل القالب" : "تفعيل القالب", icon: "power", onSelect: () => handleToggleGroupActive(grp) },
+      { id: "delete", label: "حذف القالب", icon: "trash", danger: true, dividerBefore: true, onSelect: () => handleDeleteGroup(grp) },
+    ],
+    pagination: { enabled: true, pageSize: 10, pageSizeOptions: [10, 25, 50] },
+    selectable: true,
+    onBulkDelete: async (selectedRows) => {
+      let deleted = 0;
+      let failed = 0;
+      for (const grp of selectedRows) {
+        try {
+          await uomGroupsService.remove(grp.id);
+          deleted++;
+        } catch (_) {
+          failed++;
+        }
+      }
+      await loadUnits();
+      showToast(
+        failed > 0
+          ? `تم حذف ${formatNumber(deleted, 0)} قالب وتعذر حذف ${formatNumber(failed, 0)}.`
+          : `تم حذف ${formatNumber(deleted, 0)} قالب بنجاح.`,
+        failed > 0 && deleted === 0 ? "error" : "success"
+      );
+    },
+    primaryAction: {
+      label: "إضافة قالب وحدات",
+      icon: "plus",
+      onClick: () => openGroupModal(null),
+    },
+    onRefresh: () => loadUnits(),
+    emptyTitle: "لا توجد قوالب وحدات مسجلة بعد. أنشئ قالباً لتسريع تعريف الأصناف الجديدة بنقرة واحدة.",
+    emptyFilteredTitle: "لا توجد قوالب مطابقة للبحث أو التصفية الحالية.",
+    emptyActionLabel: "إنشاء أول قالب وحدات",
+    onCreateEmpty: () => openGroupModal(null),
+    onRetry: () => loadUnits(),
+  });
+
+  function renderTabsBar() {
+    return el("div", { className: "tx-workspace-bar" }, [
+      el("div", { className: "tx-segmented-tabs", role: "tablist", "aria-label": "وحدات القياس أو قوالب الوحدات" }, [
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(state.activeTab === "units"),
+          className: `tx-tab-btn ${state.activeTab === "units" ? "is-active" : ""}`.trim(),
+          onClick: () => {
+            state.activeTab = "units";
+            render();
+          },
+        }, [
+          createIcon("scale", { size: 15 }),
+          el("span", { text: "وحدات القياس" }),
+          el("span", { className: "tx-tab-count ltr-num", text: formatNumber(state.units.length, 0) }),
+        ]),
+        el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(state.activeTab === "uom-groups"),
+          className: `tx-tab-btn ${state.activeTab === "uom-groups" ? "is-active" : ""}`.trim(),
+          onClick: () => {
+            state.activeTab = "uom-groups";
+            render();
+          },
+        }, [
+          createIcon("layers", { size: 15 }),
+          el("span", { text: "قوالب الوحدات (UoM)" }),
+          el("span", { className: "tx-tab-count ltr-num", text: formatNumber(state.uomGroups.length, 0) }),
+        ]),
+      ]),
+      el("div", { className: "tx-workspace-meta" }, [
+        el("span", {
+          className: "tx-workspace-hint",
+          text: state.activeTab === "uom-groups"
+            ? "القالب يُنسخ عند إنشاء الصنف — تعديله لاحقاً لا يغيّر الأصناف السابقة"
+            : "تعريف كافة وحدات القياس المعتمدة في المصنع والمخازن",
+        }),
+      ]),
+    ]);
+  }
+
   const kpiSlot = el("div", { className: "page-kpi-slot" });
+  const tabsSlot = el("div");
   const tableSlot = el("div");
   let slotsMounted = false;
 
   function ensureSlots() {
     if (slotsMounted) return;
-    tableSlot.replaceChildren(dataTable.element);
-    container.replaceChildren(kpiSlot, tableSlot);
+    container.replaceChildren(kpiSlot, tabsSlot, tableSlot);
     slotsMounted = true;
   }
 
@@ -568,10 +852,24 @@ export function createUnitsPage(container) {
     ensureSlots();
     preserveScroll(() => {
       kpiSlot.replaceChildren(renderKpis());
-      dataTable.setData(state.units, {
-        loading: state.loading,
-        error: state.error,
-      });
+      tabsSlot.replaceChildren(renderTabsBar());
+      if (state.activeTab === "uom-groups") {
+        if (tableSlot.firstChild !== uomGroupsTable.element) {
+          tableSlot.replaceChildren(uomGroupsTable.element);
+        }
+        uomGroupsTable.setData(state.uomGroups, {
+          loading: state.loading,
+          error: state.error,
+        });
+      } else {
+        if (tableSlot.firstChild !== dataTable.element) {
+          tableSlot.replaceChildren(dataTable.element);
+        }
+        dataTable.setData(state.units, {
+          loading: state.loading,
+          error: state.error,
+        });
+      }
     });
   }
 
@@ -582,6 +880,7 @@ export function createUnitsPage(container) {
     },
     destroy() {
       dataTable.destroy();
+      uomGroupsTable.destroy();
     },
   };
 }

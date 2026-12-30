@@ -3,13 +3,20 @@ import { createIcon } from "../utils/icons.js";
 import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
 import { buildDuplicateDraft } from "../utils/tableEngine.js";
 import { itemsService } from "../services/itemsService.js";
+import { itemsSetsService } from "../services/itemsSetsService.js";
+import { itemFamiliesService } from "../services/itemFamiliesService.js";
 import { unitsService } from "../services/unitsService.js";
+import { uomGroupsService } from "../services/uomGroupsService.js";
 import {
   itemUnitsRelationsService,
   parseNumericInput,
   parseOptionalPrice,
   validateItemUnitRelationPayload,
 } from "../services/itemUnitsRelationsService.js";
+import { openItemCardModal } from "../components/itemCardModal.js";
+import { openUnitQuickModal } from "../components/masterQuickModals.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
+import { createSearchableSelect } from "../components/searchableSelect.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { setTooltip } from "../components/tooltip.js";
 import { showToast } from "../components/toast.js";
@@ -24,7 +31,10 @@ export function createItemUnitsRelationsPage(container) {
   const state = {
     relations: [],
     items: [],
+    itemSets: [],
+    itemFamilies: [],
     units: [],
+    uomGroups: [],
     loading: true,
     error: null,
   };
@@ -33,6 +43,46 @@ export function createItemUnitsRelationsPage(container) {
   const itemSelectOptions = [];
   const unitFilterOptions = [];
   const unitSelectOptions = [];
+  let isDestroyed = false;
+
+  function handleMasterDataChanged(evt) {
+    if (isDestroyed) return;
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    const upsert = (arr, item) => {
+      if (!item?.id) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
+    };
+    if (rec?.id) {
+      if (type === "unit") upsert(state.units, rec);
+      if (type === "item") upsert(state.items, rec);
+      if (type === "itemSet") upsert(state.itemSets, rec);
+      if (type === "itemFamily") upsert(state.itemFamilies, rec);
+      if (type === "uomGroup") upsert(state.uomGroups, rec);
+      if (type === "itemUnitRelation") upsert(state.relations, rec);
+    }
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : null;
+    if (type === "item" && rec?.id && rels) {
+      state.relations = state.relations.filter((rel) => rel.item !== rec.id);
+    }
+    for (const rel of rels || []) upsert(state.relations, rel);
+    syncSelectOptions();
+    if (slotsMounted && !isDestroyed) render();
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (isDestroyed || !container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    handleMasterDataChanged(evt);
+  });
 
   function getItemName(rel) {
     if (!rel) return "—";
@@ -86,14 +136,20 @@ export function createItemUnitsRelationsPage(container) {
     }
 
     try {
-      const [relations, items, units] = await Promise.all([
+      const [relations, items, units, itemSets, itemFamilies, uomGroups] = await Promise.all([
         itemUnitsRelationsService.list(),
         itemsService.list(),
         unitsService.list(),
+        itemsSetsService.list(),
+        itemFamiliesService.list(),
+        uomGroupsService.list(),
       ]);
       state.relations = relations;
       state.items = items;
       state.units = units;
+      state.itemSets = itemSets;
+      state.itemFamilies = itemFamilies;
+      state.uomGroups = uomGroups;
       syncSelectOptions();
     } catch (err) {
       state.error = err.message || "تعذر تحميل بيانات وحدات الأصناف.";
@@ -248,6 +304,22 @@ export function createItemUnitsRelationsPage(container) {
         }),
     },
     {
+      key: "barcode",
+      label: "باركود الوحدة",
+      type: "text",
+      required: false,
+      unique: true,
+      hideByDefault: true,
+      aliases: ["باركود", "الباركود", "باركود الوحدة", "barcode"],
+      sortable: true,
+      filterable: true,
+      searchable: true,
+      renderCell: (rel) =>
+        rel.barcode
+          ? el("span", { className: "ltr-num", text: rel.barcode })
+          : el("span", { className: "item-set-notes-empty", text: "—" }),
+    },
+    {
       key: "notes",
       label: "الملاحظات",
       type: "text",
@@ -287,41 +359,125 @@ export function createItemUnitsRelationsPage(container) {
         })
       : null;
 
-    const availableItems = state.items.filter(
+    const availableItems = () => state.items.filter(
       (i) => i.is_active !== false || i.id === initialData?.item
     );
-    const itemSelect = el(
-      "select",
-      { className: "select", required: true, disabled: isBaseEditing },
-      [
-        el("option", { value: "", text: "اختر الصنف..." }),
-        ...availableItems.map((i) =>
-          el("option", {
-            value: i.id,
-            text: i.is_active === false ? `${i.name} (معطل)` : i.name,
-            selected: i.id === initialData?.item,
-          })
-        ),
-      ]
-    );
+    const toItemOptions = () =>
+      availableItems().map((i) => ({
+        value: i.id,
+        label: i.is_active === false ? `${i.name} (معطل)` : i.name,
+        searchText: `${i.item_code || ""} ${i.barcode || ""}`,
+      }));
 
-    const availableUnits = state.units.filter(
+    const itemCombo = createSearchableSelect({
+      options: toItemOptions(),
+      value: initialData?.item || "",
+      placeholder: "اختر الصنف...",
+      searchPlaceholder: "ابحث باسم الصنف...",
+      required: true,
+      disabled: isBaseEditing,
+      ariaLabel: "اسم الصنف",
+      inlineCreate: isBaseEditing ? null : {
+        label: "إنشاء صنف جديد",
+        shortcut: "Alt+C",
+        allowEditSelected: true,
+        onEditSelected: ({ value }) => {
+          const target = state.items.find((i) => i.id === value);
+          if (!target) return;
+          openItemCardModal({
+            existingItem: target,
+            mode: "full",
+            items: state.items,
+            itemSets: state.itemSets,
+            itemFamilies: state.itemFamilies,
+            units: state.units,
+            uomGroups: state.uomGroups,
+            relations: state.relations,
+            onMasterDataChanged: (evt) => {
+              handleMasterDataChanged(evt);
+              if (evt.type === "unit") unitCombo.setOptions(toUnitOptions());
+            },
+            onSaved: ({ item: updatedItem, relations: updatedRels }) => {
+              handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
+              itemCombo.setOptions(toItemOptions(), { value: updatedItem.id });
+            },
+          });
+        },
+        onCreate: ({ query, select, trigger }) => {
+          openItemCardModal({
+            mode: "compact",
+            initialName: query,
+            initialRestoreFocus: trigger || null,
+            items: state.items,
+            itemSets: state.itemSets,
+            itemFamilies: state.itemFamilies,
+            units: state.units,
+            uomGroups: state.uomGroups,
+            relations: state.relations,
+            onMasterDataChanged: (evt) => {
+              handleMasterDataChanged(evt);
+              if (evt.type === "unit") unitCombo.setOptions(toUnitOptions());
+            },
+            onSaved: ({ item: createdItem, relations: createdRels }) => {
+              if (!state.items.some((i) => i.id === createdItem.id)) state.items.push(createdItem);
+              if (Array.isArray(createdRels)) {
+                for (const rel of createdRels) {
+                  if (!state.relations.some((r) => r.id === rel.id)) state.relations.push(rel);
+                }
+              }
+              syncSelectOptions();
+              select.setOptions(toItemOptions(), { value: createdItem.id });
+            },
+            onUseExisting: (existing) => {
+              select.setValue(existing.id, { emit: true });
+            },
+          });
+        },
+      },
+    });
+
+    const availableUnits = () => state.units.filter(
       (u) => u.is_active !== false || u.id === initialData?.unit
     );
-    const unitSelect = el(
-      "select",
-      { className: "select", required: true },
-      [
-        el("option", { value: "", text: "اختر الوحدة..." }),
-        ...availableUnits.map((u) =>
-          el("option", {
-            value: u.id,
-            text: u.is_active === false ? `${u.name} (معطلة)` : u.name,
-            selected: u.id === initialData?.unit,
-          })
-        ),
-      ]
-    );
+    const toUnitOptions = () =>
+      availableUnits().map((u) => ({
+        value: u.id,
+        label: u.is_active === false ? `${u.name} (معطلة)` : u.name,
+      }));
+
+    const unitCombo = createSearchableSelect({
+      options: toUnitOptions(),
+      value: initialData?.unit || "",
+      placeholder: "اختر الوحدة...",
+      searchPlaceholder: "ابحث عن وحدة...",
+      required: true,
+      ariaLabel: "الوحدة",
+      inlineCreate: {
+        label: "إضافة وحدة جديدة",
+        shortcut: "Alt+C",
+        allowEditSelected: true,
+        onEditSelected: ({ value }) => {
+          const target = state.units.find((u) => u.id === value);
+          if (!target) return;
+          showToast(`الوحدة المختارة: "${target.name}" (التعديل من شاشة الوحدات).`, "info", 2400);
+        },
+        onCreate: ({ query, select, trigger }) => {
+          openUnitQuickModal({
+            initialName: query,
+            initialRestoreFocus: trigger || null,
+            existingUnits: state.units,
+            onCreated: (created) => {
+              if (!state.units.some((u) => u.id === created.id)) state.units.push(created);
+              syncSelectOptions();
+              select.setOptions(toUnitOptions(), { value: created.id });
+            },
+            onUseExisting: (existing) => {
+              select.setValue(existing.id, { emit: true });
+            },
+          });
+        },
+      },
+    });
 
     const isBaseValue = isBaseEditing;
 
@@ -381,6 +537,14 @@ export function createItemUnitsRelationsPage(container) {
       value: priceInputValue(initialData?.special_price),
     });
 
+    const barcodeInput = el("input", {
+      className: "input ltr-num",
+      type: "text",
+      maxLength: 80,
+      placeholder: "اختياري — باركود خاص بهذه الوحدة (مثل الكرتونة)",
+      value: isEdit ? (initialData?.barcode || "") : "",
+    });
+
     const notesInput = el("textarea", {
       className: "textarea",
       rows: 3,
@@ -420,14 +584,15 @@ export function createItemUnitsRelationsPage(container) {
         if (submitting) return;
 
         const payload = {
-          item: itemSelect.value,
-          unit: unitSelect.value,
+          item: itemCombo.getValue(),
+          unit: unitCombo.getValue(),
           is_base: isBaseValue,
           conversion_factor: isBaseEditing ? 1 : conversionFactorInput.value,
           purchase_price: purchasePriceInput.value,
           retail_price: retailPriceInput.value,
           wholesale_price: wholesalePriceInput.value,
           special_price: specialPriceInput.value,
+          barcode: barcodeInput.value,
           notes: notesInput.value,
         };
 
@@ -465,13 +630,14 @@ export function createItemUnitsRelationsPage(container) {
               saveBtn.disabled = false;
               if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
               saveBtn.textContent = submitLabel;
-              unitSelect.value = "";
+              unitCombo.setValue("");
               conversionFactorInput.value = "";
               purchasePriceInput.value = "";
               retailPriceInput.value = "";
               wholesalePriceInput.value = "";
               specialPriceInput.value = "";
-              unitSelect.focus({ preventScroll: true });
+              barcodeInput.value = "";
+              unitCombo.focus({ preventScroll: true });
               await loadRelations();
               return;
             }
@@ -497,14 +663,14 @@ export function createItemUnitsRelationsPage(container) {
           "اسم الصنف",
           el("span", { className: "form-required", text: "*" }),
         ]),
-        itemSelect,
+        itemCombo.element,
       ]),
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label" }, [
           "الوحدة",
           el("span", { className: "form-required", text: "*" }),
         ]),
-        unitSelect,
+        unitCombo.element,
       ]),
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label" }, [
@@ -534,6 +700,10 @@ export function createItemUnitsRelationsPage(container) {
       el("div", { className: "form-field" }, [
         el("label", { className: "form-label", text: "سعر خاص (اختياري)" }),
         specialPriceInput,
+      ]),
+      el("div", { className: "form-field form-field--full" }, [
+        el("label", { className: "form-label", text: "باركود الوحدة (اختياري)" }),
+        barcodeInput,
       ]),
       el("div", { className: "form-field form-field--full" }, [
         el("label", { className: "form-label", text: "ملاحظات (تكميلي)" }),
@@ -570,12 +740,16 @@ export function createItemUnitsRelationsPage(container) {
       eyebrow: "وحدات الأصناف ومعاملات التحويل",
       body: [form],
       footerEnd: [saveBtn, saveAndAnotherBtn].filter(Boolean),
+      onClose: () => {
+        itemCombo.destroy();
+        unitCombo.destroy();
+      },
     });
 
     if (isBaseEditing) {
-      unitSelect.focus({ preventScroll: true });
+      unitCombo.focus({ preventScroll: true });
     } else {
-      itemSelect.focus({ preventScroll: true });
+      itemCombo.focus({ preventScroll: true });
     }
   }
 
@@ -703,6 +877,10 @@ export function createItemUnitsRelationsPage(container) {
       {
         label: "معامل التحويل",
         value: el("span", { className: "ltr-num", text: formatNumber(rel.conversion_factor ?? 1, 6) }),
+      },
+      {
+        label: "باركود الوحدة",
+        value: rel.barcode ? el("span", { className: "ltr-num", text: rel.barcode }) : "—",
       },
       {
         label: "سعر الشراء (استرشادي)",
@@ -872,6 +1050,7 @@ export function createItemUnitsRelationsPage(container) {
               retail_price: "retail_price" in patch ? patch.retail_price : rel.retail_price,
               wholesale_price: "wholesale_price" in patch ? patch.wholesale_price : rel.wholesale_price,
               special_price: "special_price" in patch ? patch.special_price : rel.special_price,
+              barcode: rel.barcode || "",
               notes: "notes" in patch ? patch.notes : (rel.notes || ""),
             });
             updated++;
@@ -951,13 +1130,90 @@ export function createItemUnitsRelationsPage(container) {
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — وحدات الأصناف الفرعية",
       fields: [
-        { key: "item", label: "اسم الصنف", type: "enum", required: true, options: itemSelectOptions, placeholder: "اختر الصنف...", carryOver: true },
-        { key: "unit", label: "الوحدة", type: "enum", required: true, options: unitSelectOptions, placeholder: "اختر الوحدة..." },
+        {
+          key: "item",
+          label: "اسم الصنف",
+          type: "enum",
+          required: true,
+          options: itemSelectOptions,
+          placeholder: "اختر الصنف...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "item",
+            label: "إنشاء صنف",
+            allowEditSelected: true,
+            getContext: () => ({
+              mode: "compact",
+              items: state.items,
+              itemSets: state.itemSets,
+              itemFamilies: state.itemFamilies,
+              units: state.units,
+              uomGroups: state.uomGroups,
+              relations: state.relations,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onEditSelected: ({ value, select }) => {
+              const target = state.items.find((i) => i.id === value);
+              if (!target) return;
+              openItemCardModal({
+                existingItem: target,
+                mode: "full",
+                items: state.items,
+                itemSets: state.itemSets,
+                itemFamilies: state.itemFamilies,
+                units: state.units,
+                uomGroups: state.uomGroups,
+                relations: state.relations,
+                onMasterDataChanged: handleMasterDataChanged,
+                onSaved: ({ item: updatedItem, relations: updatedRels }) => {
+                  handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
+                  select?.setValue(updatedItem.id, { emit: true });
+                },
+              });
+            },
+            onCreated: ({ record, meta, select }) => {
+              if (!record?.id) return;
+              if (!state.items.some((i) => i.id === record.id)) state.items.push(record);
+              if (Array.isArray(meta?.relations)) {
+                for (const r of meta.relations) {
+                  if (!state.relations.some((x) => x.id === r.id)) state.relations.push(r);
+                }
+              }
+              syncSelectOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "unit",
+          label: "الوحدة",
+          type: "enum",
+          required: true,
+          options: unitSelectOptions,
+          placeholder: "اختر الوحدة...",
+          inlineCreate: createInlineCreateConfig({
+            entity: "unit",
+            label: "إضافة وحدة",
+            allowEditSelected: true,
+            getContext: () => ({ units: state.units }),
+            onEditSelected: ({ value }) => {
+              const target = state.units.find((u) => u.id === value);
+              if (target) showToast(`الوحدة المختارة: "${target.name}" (التعديل من شاشة الوحدات).`, "info", 2400);
+            },
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.units.some((u) => u.id === record.id)) state.units.push(record);
+              syncSelectOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
         { key: "conversion_factor", label: "معامل التحويل", type: "number", required: true, placeholder: "24" },
         { key: "purchase_price", label: "سعر الشراء", type: "number", placeholder: "اختياري" },
         { key: "retail_price", label: "سعر قطاعي", type: "number", placeholder: "اختياري" },
         { key: "wholesale_price", label: "سعر جملة", type: "number", placeholder: "اختياري" },
         { key: "special_price", label: "سعر خاص", type: "number", placeholder: "اختياري" },
+        { key: "barcode", label: "باركود الوحدة", type: "text", maxLength: 80, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       validate: (record, allRows) => validateItemUnitRelationPayload(record, allRows, null),
@@ -1013,6 +1269,8 @@ export function createItemUnitsRelationsPage(container) {
       loadRelations();
     },
     destroy() {
+      isDestroyed = true;
+      unsubEntityCreated();
       dataTable.destroy();
     },
   };

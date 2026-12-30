@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة فئات الحسابات (Accounts Sets).
@@ -31,6 +31,14 @@ export function validateAccountSetPayload(payload, allAccountSets = [], editingI
 
   const duplicateName = allAccountSets.find((s) => s.id !== editingId && normalizeText(s.name) === name);
   if (duplicateName) return `يوجد فئة حساب مسجلة بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allAccountSets.find(
+    (s) => s.id !== editingId && normalizeSearchText(s.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `توجد فئة حساب مسجلة بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }

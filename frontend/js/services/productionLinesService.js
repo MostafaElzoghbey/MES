@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة خطوط الإنتاج (Production Lines).
@@ -17,6 +17,14 @@ export function validateProductionLinePayload(payload, allProductionLines = [], 
     (line) => line.id !== editingId && normalizeText(line.name) === name
   );
   if (duplicateName) return `يوجد خط إنتاج مسجل بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allProductionLines.find(
+    (line) => line.id !== editingId && normalizeSearchText(line.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد خط إنتاج مسجل بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }

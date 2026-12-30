@@ -17,6 +17,13 @@ onRecordValidate((e) => {
     throw new BadRequestError("اسم الصنف مطلوب ولا يمكن أن يكون فارغاً.");
   }
 
+  const origForName = record.isNew() ? null : record.original();
+  const nameChanged = record.isNew() || !origForName || normalizeText(origForName.getString("name")) !== name;
+  if (nameChanged) {
+    const { assertUniqueNormalizedName } = require(`${__hooks}/arabicNormalize.js`);
+    assertUniqueNormalizedName($app, "itemsSets", name, record.id || "", "فئة صنف");
+  }
+
   record.set("name", name);
   record.set("notes", notes);
 

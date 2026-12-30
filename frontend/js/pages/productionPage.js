@@ -29,6 +29,7 @@ import {
 } from "../services/productionService.js";
 import { createDateInput } from "../components/dateInput.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
+import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
 import { createDataTable } from "../components/dataTable.js";
 import { confirmDialog } from "../components/modal.js";
 import { showToast } from "../components/toast.js";
@@ -60,6 +61,54 @@ export function createProductionPage(container) {
     partialPost: null,
   };
 
+  function syncMasterRecord(evt) {
+    const upsert = (arr, item) => {
+      if (!item?.id || !Array.isArray(arr)) return;
+      const idx = arr.findIndex((x) => x.id === item.id);
+      if (idx >= 0) arr[idx] = item;
+      else arr.push(item);
+    };
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    if (["unit", "item", "account", "accountSet", "itemUnitRelation"].includes(type)) {
+      cachedStockLookup = null;
+    }
+    if (rec?.id) {
+      if (["unit", "item", "account"].includes(type)) cachedNameMaps = null;
+      if (type === "unit") upsert(state.units, rec);
+      if (type === "item") upsert(state.items, rec);
+      if (type === "itemUnitRelation") upsert(state.itemUnitsRelations, rec);
+      if (type === "accountSet") upsert(state.accountSets, rec);
+      if (type === "account") upsert(state.accounts, rec);
+      if (type === "operationType") upsert(state.operationTypes, rec);
+      if (type === "productionRecipe") upsert(state.recipes, rec);
+    }
+    const deletedIds = Array.isArray(evt?.meta?.deletedRelationIds)
+      ? new Set(evt.meta.deletedRelationIds)
+      : null;
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : null;
+    if (deletedIds && deletedIds.size > 0) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => !deletedIds.has(rel.id));
+    } else if (type === "item" && rec?.id && rels) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => rel.item !== rec.id);
+    }
+    for (const rel of rels || []) {
+      upsert(state.itemUnitsRelations, rel);
+    }
+  }
+
+  const unsubEntityCreated = onEntityCreated((evt) => {
+    if (!container.isConnected) {
+      unsubEntityCreated();
+      return;
+    }
+    syncMasterRecord(evt);
+  });
+
   const batch = {
     recipeId: "",
     transactionDate: getTodayIsoDate(),
@@ -88,8 +137,7 @@ export function createProductionPage(container) {
   let footerRefs = null;
   let workbenchErrorEl = null;
 
-  // Name maps are rebuilt only when the underlying arrays are replaced
-  // (loadData), not on every cell render.
+  // Inline changes invalidate the maps; loadData replaces the arrays.
   let cachedNameMaps = null;
   function getNameMaps() {
     if (
@@ -389,11 +437,38 @@ export function createProductionPage(container) {
           el("h3", { text: "لا توجد وصفات تصنيع نشطة" }),
           el("p", {
             className: "muted-cell",
-            text: "يرجى إضافة وتفعيل وصفة تصنيع واحدة على الأقل أولاً حتى تتمكن من تسجيل عمليات الإنتاج الفعلي.",
+            text: "أنشئ وصفة تصنيع مباشرة الآن أو انتقل إلى شاشة وصفات التصنيع لتفعيل وصفة موجودة.",
           }),
-          el("a", { href: "#boms", className: "btn btn-primary" }, [
-            createIcon("plus", { size: 15 }),
-            el("span", { text: "الانتقال إلى وصفات التصنيع" }),
+          el("div", { style: "display:flex;gap:0.5rem;flex-wrap:wrap;justify-content:center;" }, [
+            el("button", {
+              type: "button",
+              className: "btn btn-primary",
+              onClick: () => {
+                const cfg = createInlineCreateConfig({
+                  entity: "productionRecipe",
+                  getContext: () => ({
+                    recipes: state.recipes,
+                    items: state.items,
+                    units: state.units,
+                    itemUnitsRelations: state.itemUnitsRelations,
+                    accounts: state.accounts,
+                    accountSets: state.accountSets,
+                    operationTypes: state.operationTypes,
+                    onMasterDataChanged: syncMasterRecord,
+                  }),
+                  onCreated: async ({ record }) => {
+                    if (!record?.id) return;
+                    await loadData();
+                    loadRecipeIntoBatch(record.id, { multiplier: "1" });
+                    render();
+                  },
+                });
+                cfg.onCreate({});
+              },
+            }, [createIcon("plus", { size: 15 }), el("span", { text: "إنشاء وصفة تصنيع الآن" })]),
+            el("a", { href: "#boms", className: "btn btn-secondary" }, [
+              el("span", { text: "الانتقال إلى وصفات التصنيع" }),
+            ]),
           ]),
         ])
       );
@@ -418,6 +493,27 @@ export function createProductionPage(container) {
       searchPlaceholder: "ابحث باسم الوصفة...",
       ariaLabel: "وصفة التصنيع",
       minPopoverWidth: 320,
+      inlineCreate: createInlineCreateConfig({
+        entity: "productionRecipe",
+        label: "إنشاء وصفة تصنيع جديدة",
+        shortcut: "Alt+C",
+        getContext: () => ({
+          recipes: state.recipes,
+          items: state.items,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          operationTypes: state.operationTypes,
+          onMasterDataChanged: syncMasterRecord,
+        }),
+        onCreated: async ({ record }) => {
+          if (!record?.id) return;
+          await loadData();
+          loadRecipeIntoBatch(record.id, { multiplier: "1" });
+          render();
+        },
+      }),
       onChange: (nextId) => {
         loadRecipeIntoBatch(nextId, { multiplier: "1" });
         renderWorkbench(hostEl);

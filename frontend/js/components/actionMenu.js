@@ -1,5 +1,6 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
+import { getTopOverlayZIndex } from "./modal.js";
 
 /**
  * مكون قائمة الإجراءات العائمة (Action Menu) للصفوف والكروت.
@@ -62,7 +63,7 @@ export function createActionMenuTrigger({
   function close({ restoreFocus = false } = {}) {
     if (!isOpen) return;
     isOpen = false;
-    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("resize", onViewportChange);
     window.removeEventListener("scroll", onViewportChange, true);
     popoverEl?.remove();
@@ -86,6 +87,7 @@ export function createActionMenuTrigger({
   function onKeyDown(e) {
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       close({ restoreFocus: true });
       return;
     }
@@ -97,10 +99,12 @@ export function createActionMenuTrigger({
     const currentIdx = focusables.indexOf(document.activeElement);
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      e.stopPropagation();
       const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % focusables.length;
       focusables[nextIdx].focus();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      e.stopPropagation();
       const prevIdx = currentIdx <= 0 ? focusables.length - 1 : currentIdx - 1;
       focusables[prevIdx].focus();
     }
@@ -127,6 +131,8 @@ export function createActionMenuTrigger({
         close({ restoreFocus: false });
       },
     });
+    const overlayZ = getTopOverlayZIndex();
+    backdropEl.style.zIndex = String(overlayZ - 1);
 
     const menuNodes = [];
     for (const item of items) {
@@ -160,12 +166,13 @@ export function createActionMenuTrigger({
       "aria-label": ariaLabel,
       onClick: (e) => e.stopPropagation(),
     }, menuNodes);
+    popoverEl.style.zIndex = String(overlayZ);
 
     document.body.appendChild(backdropEl);
     document.body.appendChild(popoverEl);
     positionMenu();
 
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onViewportChange);
     window.addEventListener("scroll", onViewportChange, true);
   }

@@ -28,13 +28,35 @@ onRecordDelete((e) => {
   const unitId = String(record.getString("unit") || "").trim();
   if (!itemId || !unitId) return e.next();
 
-  const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+  const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
   assertNotReferencedInRecipes(
     (l) =>
       String(l.item || "").trim() === itemId
       && String(l.unit || "").trim() === unitId,
     (recipeName) => `لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
   );
+
+  try {
+    const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+    if (txCol) {
+      const linkedTx = $app.findRecordsByFilter(
+        "dailyTransactions",
+        "item = {:itemId} && unit = {:unitId}",
+        "",
+        1,
+        0,
+        { itemId, unitId }
+      );
+      if (linkedTx.length > 0) {
+        throw new BadRequestError("لا يمكن حذف هذه الوحدة المرتبطة بالصنف لأنها مستخدمة في سجل الحركات اليومية.");
+      }
+    }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+    if (!isNotFoundError(err)) {
+      throw new BadRequestError("تعذر التحقق من ارتباط هذه الوحدة بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+    }
+  }
 
   return e.next();
 }, "itemUnitsRelations");
@@ -108,13 +130,34 @@ onRecordValidate((e) => {
         throw new BadRequestError("لا يمكن تحويل الوحدة الفرعية إلى وحدة أساسية.");
       }
       if (origUnitId && (itemId !== origItemId || unitId !== origUnitId)) {
-        const { assertNotReferencedInRecipes } = require(`${__hooks}/productionDetailRefs.js`);
+        const { assertNotReferencedInRecipes, isNotFoundError } = require(`${__hooks}/productionDetailRefs.js`);
         assertNotReferencedInRecipes(
           (l) =>
             normalizeText(l.item) === origItemId
             && normalizeText(l.unit) === origUnitId,
           (recipeName) => `لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في وصفة التصنيع "${recipeName}".`
         );
+        try {
+          const txCol = $app.findCollectionByNameOrId("dailyTransactions");
+          if (txCol) {
+            const linkedTx = $app.findRecordsByFilter(
+              "dailyTransactions",
+              "item = {:itemId} && unit = {:unitId}",
+              "",
+              1,
+              0,
+              { itemId: origItemId, unitId: origUnitId }
+            );
+            if (linkedTx.length > 0) {
+              throw new BadRequestError("لا يمكن تعديل الصنف أو الوحدة لأنها مستخدمة في سجل الحركات اليومية.");
+            }
+          }
+        } catch (err) {
+          if (err instanceof BadRequestError) throw err;
+          if (!isNotFoundError(err)) {
+            throw new BadRequestError("تعذر التحقق من ارتباط هذه الوحدة بسجل الحركات اليومية بسبب خطأ في قاعدة البيانات.");
+          }
+        }
       }
     }
   }
@@ -139,7 +182,7 @@ onRecordValidate((e) => {
   }
 
   // Prevent duplicate (item, unit) relation or duplicate base unit for the same item
-  const existingForItem = $app.findRecordsByFilter(
+  const existingForItem = e.app.findRecordsByFilter(
     "itemUnitsRelations",
     "item = {:item}",
     "",
@@ -156,6 +199,15 @@ onRecordValidate((e) => {
     if (isBase && existing.getBool("is_base")) {
       throw new BadRequestError("يوجد وحدة أساسية مسجلة بالفعل لهذا الصنف.");
     }
+  }
+
+  const relCol = record.collection();
+  if (relCol && relCol.fields.getByName("barcode")) {
+    const { assertUniqueBarcode } = require(`${__hooks}/barcodeGuard.js`);
+    const cleanBarcode = assertUniqueBarcode(e.app, record.getString("barcode"), {
+      excludeRelationId: record.id || "",
+    });
+    record.set("barcode", cleanBarcode);
   }
 
   record.set("item", itemId);

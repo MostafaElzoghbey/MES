@@ -1,5 +1,6 @@
 import { pbClient } from "../api/pbClient.js";
 import { normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeBarcodeValue } from "../utils/fuzzyArabic.js";
 
 /**
  * خدمة إدارة علاقات الأصناف بالوحدات (Item-Unit Relations).
@@ -75,6 +76,17 @@ export function validateItemUnitRelationPayload(payload, allRelations = [], edit
 
   if (notes.length > 500) return "الملاحظات يجب ألا تتجاوز 500 حرف.";
 
+  const barcode = normalizeBarcodeValue(payload.barcode || "");
+  if (barcode.length > 80) return "باركود الوحدة يجب ألا يتجاوز 80 حرفاً.";
+  if (barcode) {
+    const dupBarcode = allRelations.find(
+      (rel) => rel.id !== editingId && normalizeBarcodeValue(rel.barcode || "") === barcode
+    );
+    if (dupBarcode) {
+      return `باركود الوحدة "${barcode}" مرتبط بالفعل بوحدة أخرى.`;
+    }
+  }
+
   const duplicatePair = allRelations.find(
     (rel) =>
       rel.id !== editingId &&
@@ -115,6 +127,7 @@ function buildRelationBody(data, { isUpdate = false } = {}) {
     retail_price: retailPrice === null ? 0 : retailPrice,
     wholesale_price: wholesalePrice === null ? 0 : wholesalePrice,
     special_price: specialPrice === null ? 0 : specialPrice,
+    barcode: normalizeBarcodeValue(data.barcode || ""),
     notes: normalizeText(data.notes),
   };
 

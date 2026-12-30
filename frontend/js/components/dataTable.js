@@ -27,6 +27,7 @@ import { createDateInput } from "./dateInput.js";
 import { openExcelImportModal } from "./excelModal.js";
 import { confirmDialog, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
+import { createSearchableSelect } from "./searchableSelect.js";
 import { openPrintPreviewModal } from "./printModal.js";
 import { openQuickEntryGridModal } from "./quickEntryGridModal.js";
 import { getStoredRowNavigation } from "../services/modalStyleService.js";
@@ -1241,7 +1242,7 @@ export function createDataTable(config) {
     return { footerSafeActions, overflowActions };
   }
 
-  function openRowDetailsModal(row, { restoreFocusEl = null } = {}) {
+  function openRowDetailsModal(row, { replace = false, restoreFocusEl = null } = {}) {
     closeActiveActionMenu();
     closeFilterPopover();
 
@@ -1280,7 +1281,7 @@ export function createDataTable(config) {
               const prevRow = items[navState.currentIndex - 1];
               if (prevRow) {
                 isSteppingRow = true;
-                openRowDetailsModal(prevRow, { restoreFocusEl: originFocusEl });
+                openRowDetailsModal(prevRow, { replace: true, restoreFocusEl: originFocusEl });
               }
             },
             onNext: () => {
@@ -1290,7 +1291,7 @@ export function createDataTable(config) {
               const nextRow = items[navState.currentIndex + 1];
               if (nextRow) {
                 isSteppingRow = true;
-                openRowDetailsModal(nextRow, { restoreFocusEl: originFocusEl });
+                openRowDetailsModal(nextRow, { replace: true, restoreFocusEl: originFocusEl });
               }
             },
           }
@@ -1465,6 +1466,7 @@ export function createDataTable(config) {
 
     const close = openModal({
       title: resolvedTitle,
+      replace,
       variant: "details",
       eyebrow: eyebrowNode,
       badges: badgesList.length > 0 ? badgesList : null,
@@ -2042,7 +2044,19 @@ export function createDataTable(config) {
     const errorEl = el("div", { className: "qe-inline-error", hidden: true });
     const inputNodes = [];
     const fieldWrappers = [];
+    const inlineActiveFields = [];
+    const inlineControlCleanups = [];
     let submitting = false;
+
+    quickEntryInlineCleanup = () => {
+      while (inlineControlCleanups.length > 0) {
+        try {
+          inlineControlCleanups.pop()();
+        } catch {
+          // ignore
+        }
+      }
+    };
 
     const counterBadge = el("span", {
       className: "qe-session-counter ltr-num",
@@ -2196,14 +2210,46 @@ export function createDataTable(config) {
 
     submitBtn.addEventListener("click", submitInlineRow);
 
+    function advanceInlineFrom(idx) {
+      let nextIdx = idx + 1;
+      while (nextIdx < inlineActiveFields.length && isQuickEntryFieldReadOnly(inlineActiveFields[nextIdx], draft)) {
+        nextIdx += 1;
+      }
+      if (nextIdx < inlineActiveFields.length) {
+        const target = inputNodes[nextIdx];
+        target?.focus({ preventScroll: true });
+        if (typeof target?.select === "function" && target.tagName === "INPUT") {
+          target.select();
+        }
+      } else {
+        submitInlineRow();
+      }
+    }
+
     function syncInlineFieldsInDom(changedIdx = -1) {
-      quickEntryFields.forEach((f, idx) => {
+      inlineActiveFields.forEach((f, idx) => {
         if (idx === changedIdx) return;
         const node = inputNodes[idx];
         if (!node) return;
         const isRO = isQuickEntryFieldReadOnly(f, draft);
         const val = draft[f.key] ?? "";
-        if (f.type === "enum") {
+        if (f.type === "enum" && node.__combo) {
+          const opts = getQuickEntryFieldOptions(f, draft);
+          const ph = typeof f.getPlaceholder === "function"
+            ? f.getPlaceholder(draft)
+            : (f.placeholder || `اختر ${f.label}...`);
+          node.__combo.setOptions(opts, { value: String(val), placeholder: ph });
+          node.__combo.setDisabled(isRO);
+        } else if (f.type === "multi-enum" && node.__multiSelect) {
+          node.__multiSelect.setOptions(getQuickEntryFieldOptions(f, draft), {
+            values: Array.isArray(val) ? val : [],
+          });
+          node.__multiSelect.setDisabled(isRO);
+        } else if (f.type === "lines" && typeof node.__syncSummary === "function") {
+          node.__syncSummary();
+          node.disabled = isRO;
+          node.classList.toggle("input-readonly-auto", isRO);
+        } else if (f.type === "enum") {
           const opts = getQuickEntryFieldOptions(f, draft);
           const ph = typeof f.getPlaceholder === "function"
             ? f.getPlaceholder(draft)
@@ -2230,10 +2276,90 @@ export function createDataTable(config) {
       });
     }
 
-    quickEntryFields.forEach((field, idx) => {
+    quickEntryFields.forEach((field) => {
+      const idx = inlineActiveFields.length;
+      inlineActiveFields.push(field);
       let inputEl;
       let wrapperEl;
-      if (field.type === "boolean") {
+      if (field.type === "lines") {
+        const summarySpan = el("span", { className: "qe-lines-trigger__label" });
+        const caretSpan = el("span", { className: "qe-lines-trigger__badge", text: "تعديل ▾" });
+        const updateTriggerSummary = () => {
+          const curVal = Array.isArray(draft[field.key]) ? draft[field.key] : [];
+          const txt = typeof field.renderSummary === "function"
+            ? field.renderSummary(curVal, draft)
+            : `${curVal.length} سطر`;
+          summarySpan.textContent = txt;
+        };
+        const isRO = isQuickEntryFieldReadOnly(field, draft);
+        inputEl = el("button", {
+          type: "button",
+          className: `input qe-inline-input qe-lines-trigger ${isRO ? "input-readonly-auto" : ""}`.trim(),
+          disabled: isRO,
+          "aria-label": field.label,
+        }, [summarySpan, caretSpan]);
+        inputEl.__syncSummary = updateTriggerSummary;
+        updateTriggerSummary();
+        inputEl.addEventListener("click", () => {
+          if (isQuickEntryFieldReadOnly(field, draft)) return;
+          if (typeof field.renderPopoverContent !== "function") {
+            openBatchQuickEntryGrid();
+            return;
+          }
+          const host = el("div", { className: "qe-inline-lines-modal-body" });
+          const cleanup = field.renderPopoverContent({
+            container: host,
+            value: Array.isArray(draft[field.key]) ? draft[field.key] : [],
+            rowData: draft,
+            onUpdate: (nextVal) => {
+              draft[field.key] = Array.isArray(nextVal) ? nextVal : [];
+              updateTriggerSummary();
+              if (!errorEl.hidden) errorEl.hidden = true;
+              if (typeof quickEntry.onFieldChange === "function") {
+                quickEntry.onFieldChange(draft, field.key);
+                syncInlineFieldsInDom(idx);
+              }
+            },
+          });
+          const doneBtn = el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "تم",
+            onClick: () => closeLinesModal(),
+          });
+          let linesModalActive = true;
+          let closeLinesModal = null;
+          const cleanupLinesModal = () => {
+            if (linesModalActive && typeof closeLinesModal === "function") {
+              closeLinesModal();
+            }
+          };
+          closeLinesModal = openModal({
+            title: field.label || "تفاصيل السطور",
+            wide: true,
+            variant: "form",
+            stackKey: `qe-inline-lines:${field.key}`,
+            restoreFocus: true,
+            initialRestoreFocus: inputEl,
+            body: [host],
+            footerEnd: [doneBtn],
+            onClose: () => {
+              linesModalActive = false;
+              const ci = inlineControlCleanups.indexOf(cleanupLinesModal);
+              if (ci >= 0) inlineControlCleanups.splice(ci, 1);
+              if (typeof cleanup === "function") cleanup();
+              updateTriggerSummary();
+            },
+          });
+          if (!host.isConnected) {
+            linesModalActive = false;
+            if (typeof cleanup === "function") cleanup();
+          } else if (linesModalActive) {
+            inlineControlCleanups.push(cleanupLinesModal);
+          }
+        });
+        wrapperEl = inputEl;
+      } else if (field.type === "boolean") {
         let currentBool = Boolean(draft[field.key]);
         const trueLabel = field.trueLabel || "نعم";
         const falseLabel = field.falseLabel || "لا";
@@ -2279,6 +2405,35 @@ export function createDataTable(config) {
         });
         wrapperEl = inputEl;
       } else if (field.type === "multi-enum") {
+        const applyInlineCreatedMulti = (nextId, { emit = true } = {}) => {
+          if (!bar.isConnected) return;
+          const cur = Array.isArray(draft[field.key]) ? draft[field.key] : [];
+          if (nextId && !cur.includes(nextId)) draft[field.key] = [...cur, nextId];
+          if (!errorEl.hidden) errorEl.hidden = true;
+          multi.setOptions(getQuickEntryFieldOptions(field, draft), { values: draft[field.key] });
+          if (emit && typeof quickEntry.onFieldChange === "function") {
+            quickEntry.onFieldChange(draft, field.key);
+          }
+          syncInlineFieldsInDom(-1);
+          requestAnimationFrame(() => advanceInlineFrom(idx));
+        };
+        const wrappedInlineCreate = field.inlineCreate && typeof field.inlineCreate.onCreate === "function"
+          ? {
+              ...field.inlineCreate,
+              onCreate: ({ query = "", trigger = null } = {}) => {
+                field.inlineCreate.onCreate({
+                  query,
+                  rowData: draft,
+                  trigger,
+                  addValue: (nextId) => applyInlineCreatedMulti(nextId, { emit: true }),
+                  select: {
+                    setValue: (nextId, opts = {}) =>
+                      applyInlineCreatedMulti(nextId, { emit: opts.emit !== false }),
+                  },
+                });
+              },
+            }
+          : null;
         const multi = createMultiSelect({
           options: getQuickEntryFieldOptions(field, draft),
           values: Array.isArray(draft[field.key]) ? draft[field.key] : [],
@@ -2288,6 +2443,8 @@ export function createDataTable(config) {
           className: "qe-inline-input",
           ariaLabel: field.label,
           disabled: isQuickEntryFieldReadOnly(field, draft),
+          gridMode: true,
+          inlineCreate: wrappedInlineCreate,
           onChange: (values) => {
             draft[field.key] = values;
             if (!errorEl.hidden) errorEl.hidden = true;
@@ -2297,7 +2454,12 @@ export function createDataTable(config) {
             syncInlineFieldsInDom(idx);
           },
         });
-        inputEl = multi.element;
+        inlineControlCleanups.push(() => multi.destroy());
+        inputEl = multi.trigger;
+        inputEl.__multiSelect = multi;
+        inputEl.addEventListener("mes:field-commit", () => {
+          requestAnimationFrame(() => advanceInlineFrom(idx));
+        });
         wrapperEl = multi.element;
       } else if (field.type === "enum" && (Array.isArray(field.options) || typeof field.getOptions === "function")) {
         const currentVal = String(draft[field.key] ?? "");
@@ -2306,33 +2468,81 @@ export function createDataTable(config) {
         const ph = typeof field.getPlaceholder === "function"
           ? field.getPlaceholder(draft)
           : (field.placeholder || `اختر ${field.label}...`);
-        inputEl = el("select", {
-          className: `select select-compact qe-inline-input ${isRO ? "input-readonly-auto" : ""}`.trim(),
-          disabled: isRO,
-          "aria-label": field.label,
-        }, [
-          el("option", {
-            value: "",
-            text: ph,
-            selected: currentVal === "",
-          }),
-          ...enumOptions.map((opt) =>
-            el("option", {
-              value: String(opt.value),
-              text: opt.label,
-              selected: String(opt.value) === currentVal,
-            })
-          ),
-        ]);
-        inputEl.addEventListener("change", () => {
-          draft[field.key] = inputEl.value;
+        const applyInlineCreatedEnum = (nextId, { emit = true } = {}) => {
+          if (!bar.isConnected) return;
+          draft[field.key] = nextId;
           if (!errorEl.hidden) errorEl.hidden = true;
-          if (typeof quickEntry.onFieldChange === "function") {
+          combo.setOptions(getQuickEntryFieldOptions(field, draft), { value: String(nextId ?? "") });
+          if (emit && typeof quickEntry.onFieldChange === "function") {
             quickEntry.onFieldChange(draft, field.key);
-            syncInlineFieldsInDom(idx);
           }
+          syncInlineFieldsInDom(-1);
+          requestAnimationFrame(() => advanceInlineFrom(idx));
+        };
+        const wrappedInlineCreate = field.inlineCreate && typeof field.inlineCreate.onCreate === "function"
+          ? {
+              ...field.inlineCreate,
+              onCreate: ({ query = "", trigger = null } = {}) => {
+                field.inlineCreate.onCreate({
+                  query,
+                  rowData: draft,
+                  trigger,
+                  select: {
+                    setValue: (nextId, opts = {}) =>
+                      applyInlineCreatedEnum(nextId, { emit: opts.emit !== false }),
+                    setOptions: (nextOpts, opts = {}) => {
+                      if (opts?.value !== undefined) {
+                        applyInlineCreatedEnum(opts.value, { emit: true });
+                      } else {
+                        combo.setOptions(nextOpts, opts);
+                      }
+                    },
+                  },
+                });
+              },
+              ...(field.inlineCreate.allowEditSelected && typeof field.inlineCreate.onEditSelected === "function"
+                ? {
+                    onEditSelected: ({ value, option, trigger }) =>
+                      field.inlineCreate.onEditSelected({
+                        value,
+                        option,
+                        trigger,
+                        rowData: draft,
+                        select: {
+                          setValue: (nextId, opts = {}) =>
+                            applyInlineCreatedEnum(nextId, { emit: opts.emit !== false }),
+                        },
+                      }),
+                  }
+                : {}),
+            }
+          : null;
+        const combo = createSearchableSelect({
+          options: enumOptions,
+          value: currentVal,
+          placeholder: ph,
+          searchPlaceholder: `ابحث في ${field.label}...`,
+          className: "qe-inline-input",
+          ariaLabel: field.label,
+          disabled: isRO,
+          gridMode: true,
+          inlineCreate: wrappedInlineCreate,
+          onChange: (nextVal) => {
+            draft[field.key] = nextVal;
+            if (!errorEl.hidden) errorEl.hidden = true;
+            if (typeof quickEntry.onFieldChange === "function") {
+              quickEntry.onFieldChange(draft, field.key);
+              syncInlineFieldsInDom(idx);
+            }
+          },
         });
-        wrapperEl = inputEl;
+        inlineControlCleanups.push(() => combo.destroy());
+        inputEl = combo.trigger;
+        inputEl.__combo = combo;
+        inputEl.addEventListener("mes:field-commit", () => {
+          requestAnimationFrame(() => advanceInlineFrom(idx));
+        });
+        wrapperEl = combo.element;
       } else if (field.type === "date") {
         const isRO = isQuickEntryFieldReadOnly(field, draft);
         const dateCtrl = createDateInput({
@@ -2400,6 +2610,16 @@ export function createDataTable(config) {
           carryToggleBtn.click();
           return;
         }
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (field.type === "enum" || field.type === "multi-enum")) {
+          if (inputEl.__combo || inputEl.__multiSelect) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (inputEl.getAttribute("aria-expanded") !== "true") {
+              inputEl.click();
+            }
+            return;
+          }
+        }
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           const isRtl = getComputedStyle(bar).direction === "rtl";
           const delta = e.key === "ArrowLeft" ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1);
@@ -2428,15 +2648,7 @@ export function createDataTable(config) {
         }
         if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
-          let nextIdx = idx + 1;
-          while (nextIdx < quickEntryFields.length && isQuickEntryFieldReadOnly(quickEntryFields[nextIdx], draft)) {
-            nextIdx += 1;
-          }
-          if (nextIdx < quickEntryFields.length) {
-            inputNodes[nextIdx]?.focus({ preventScroll: true });
-          } else {
-            submitInlineRow();
-          }
+          advanceInlineFrom(idx);
         }
       });
 
@@ -2459,7 +2671,7 @@ export function createDataTable(config) {
       ]),
       el("div", { className: "qe-inline-fields" }, [
         ...fieldWrappers.map((wrap, idx) =>
-          el("div", { className: `qe-inline-field ${quickEntryFields[idx].unique ? "qe-inline-field--unique" : ""}` }, [
+          el("div", { className: `qe-inline-field ${inlineActiveFields[idx].unique ? "qe-inline-field--unique" : ""}` }, [
             wrap,
           ])
         ),
@@ -3907,7 +4119,11 @@ export function createDataTable(config) {
 
     const prefix = `table.${id}`;
     const reg = (subId, cfg) => {
-      shortcutCleanups.push(shortcutManager.register(`${prefix}.${subId}`, { scope: "table", ...cfg }));
+      shortcutCleanups.push(shortcutManager.register(`${prefix}.${subId}`, {
+        scope: "table",
+        ...cfg,
+        when: (e) => rootEl?.isConnected && (!cfg.when || cfg.when(e)),
+      }));
     };
 
     reg("search", {

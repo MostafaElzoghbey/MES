@@ -1,5 +1,5 @@
 import { pbClient } from "../api/pbClient.js";
-import { normalizeText } from "../utils/format.js";
+import { normalizeSearchText, normalizeText } from "../utils/format.js";
 
 /**
  * خدمة إدارة وحدات القياس.
@@ -15,6 +15,14 @@ export function validateUnitPayload(payload, allUnits = [], editingId = null) {
 
   const duplicateName = allUnits.find((u) => u.id !== editingId && normalizeText(u.name) === name);
   if (duplicateName) return `يوجد وحدة مسجلة بالفعل بنفس الاسم (${name}).`;
+
+  const nameNormKey = normalizeSearchText(name);
+  const normalizedDup = allUnits.find(
+    (u) => u.id !== editingId && normalizeSearchText(u.name) === nameNormKey
+  );
+  if (normalizedDup) {
+    return `يوجد وحدة مسجلة بالفعل باسم مطابق بعد التطبيع (${normalizedDup.name}).`;
+  }
 
   return null;
 }

@@ -5,21 +5,142 @@ import { hideTooltipImmediate, setTooltip } from "./tooltip.js";
 
 const modalRoot = () => document.getElementById("modal-root");
 let modalSeq = 0;
-let activeModalId = 0;
-let activeModalTeardown = null;
+const modalStack = [];
+export const MODAL_BASE_Z_INDEX = 1000;
+export const MODAL_Z_STEP = 20;
+export const DEFAULT_MAX_MODAL_DEPTH = 4;
+
+/**
+ * دوال نقية لإدارة طبقات المكدّس (قابلة للاختبار مباشرةً بدون DOM).
+ */
+export function resolveModalLayerZIndex(depth = 0) {
+  const safeDepth = Math.max(0, Number(depth) || 0);
+  return MODAL_BASE_Z_INDEX + safeDepth * MODAL_Z_STEP;
+}
+
+export function canPushModalLayer({
+  stackKeys = [],
+  stackKey = null,
+  depth = 0,
+  maxDepth = DEFAULT_MAX_MODAL_DEPTH,
+} = {}) {
+  const limit = Math.max(1, Number(maxDepth) || DEFAULT_MAX_MODAL_DEPTH);
+  if (depth >= limit) {
+    return { allowed: false, reason: "max_depth" };
+  }
+  if (stackKey && Array.isArray(stackKeys) && stackKeys.includes(String(stackKey))) {
+    return { allowed: false, reason: "duplicate_key" };
+  }
+  return { allowed: true, reason: null };
+}
+
+export function getModalStackDepth() {
+  return modalStack.length;
+}
+
+export function hasModalStackKey(stackKey) {
+  if (!stackKey) return false;
+  const key = String(stackKey);
+  return modalStack.some((layer) => layer.stackKey === key);
+}
+
+/**
+ * يعيد أعلى z-index مناسب للقوائم المنسدلة العائمة (searchableSelect / multiSelect / actionMenu)
+ * لضمان ظهورها دائماً فوق أعلى نافذة متداخلة دون أن تنزل خلفها.
+ */
+export function getTopOverlayZIndex() {
+  if (modalStack.length === 0) return 1100;
+  const topZ = modalStack[modalStack.length - 1].zIndex;
+  return topZ + 10;
+}
+
+export function isElementInTopModal(targetEl) {
+  if (!targetEl || modalStack.length === 0) return false;
+  const top = modalStack[modalStack.length - 1];
+  return Boolean(top?.backdrop && top.backdrop.contains(targetEl));
+}
+
+function getTopLayer() {
+  return modalStack.length > 0 ? modalStack[modalStack.length - 1] : null;
+}
+
+function syncLayerInteractivity() {
+  const lastIdx = modalStack.length - 1;
+  modalStack.forEach((layer, idx) => {
+    const isTop = idx === lastIdx;
+    const depth = idx;
+    layer.zIndex = resolveModalLayerZIndex(depth);
+    if (layer.backdrop) {
+      layer.backdrop.style.zIndex = String(layer.zIndex);
+      layer.backdrop.dataset.modalDepth = String(depth);
+      layer.backdrop.classList.toggle("is-covered", !isTop);
+      if (isTop) {
+        layer.backdrop.removeAttribute("aria-hidden");
+        layer.backdrop.inert = false;
+      } else {
+        layer.backdrop.setAttribute("aria-hidden", "true");
+        layer.backdrop.inert = true;
+      }
+    }
+    if (layer.dialog) {
+      layer.dialog.dataset.modalDepth = String(depth);
+      layer.dialog.classList.toggle("modal-dialog--nested", depth > 0);
+    }
+  });
+}
 
 function syncBodyOverlayLock() {
   syncOverlayLock();
 }
 
+function removeLayerFromStack(layer) {
+  const idx = modalStack.indexOf(layer);
+  if (idx === -1) return false;
+  modalStack.splice(idx, 1);
+  if (typeof layer.teardown === "function") layer.teardown();
+  if (layer.backdrop && layer.backdrop.parentNode) {
+    layer.backdrop.parentNode.removeChild(layer.backdrop);
+  }
+  syncLayerInteractivity();
+  syncBodyOverlayLock();
+  return true;
+}
+
+/**
+ * يغلق أعلى نافذة فقط في المكدّس دون المساس بالنوافذ المفتوحة تحتها.
+ */
 export function closeModal() {
   hideTooltipImmediate();
-  const teardown = activeModalTeardown;
-  activeModalTeardown = null;
-  activeModalId = 0;
-  if (typeof teardown === "function") teardown();
-  const root = modalRoot();
-  if (root) clearChildren(root);
+  const top = getTopLayer();
+  if (!top) {
+    syncBodyOverlayLock();
+    return;
+  }
+  if (typeof top.handleClose === "function") {
+    return top.handleClose();
+  }
+  removeLayerFromStack(top);
+}
+
+/**
+ * يغلق جميع النوافذ المفتوحة من الأعلى إلى الأسفل (للحالات الاستثنائية كالتنقل الإجباري).
+ */
+export function closeAllModals({ invokeOnClose = true } = {}) {
+  hideTooltipImmediate();
+  while (modalStack.length > 0) {
+    const layer = modalStack.pop();
+    if (typeof layer.teardown === "function") layer.teardown();
+    if (layer.backdrop && layer.backdrop.parentNode) {
+      layer.backdrop.parentNode.removeChild(layer.backdrop);
+    }
+    if (invokeOnClose && typeof layer.onClose === "function") {
+      try {
+        layer.onClose();
+      } catch (_) {
+        // continue tearing down remaining layers
+      }
+    }
+  }
   syncBodyOverlayLock();
 }
 
@@ -237,6 +358,7 @@ function createOverflowMenuControl(actions = [], onActionInvoke = null) {
       dir: "rtl",
       onClick: (e) => e.stopPropagation(),
     }, nodes);
+    menuEl.style.zIndex = String(getTopOverlayZIndex());
 
     document.body.appendChild(menuEl);
     positionMenu();
@@ -288,6 +410,9 @@ export function openModal({
   restoreFocus = true,
   initialRestoreFocus = null,
   skipAutoFocus = false,
+  replace = false,
+  stackKey = null,
+  maxDepth = DEFAULT_MAX_MODAL_DEPTH,
   onClose = null,
   onBeforeClose = null,
   onSubmitShortcut = null,
@@ -302,14 +427,77 @@ export function openModal({
       : document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-  if (typeof activeModalTeardown === "function") {
-    activeModalTeardown();
-    activeModalTeardown = null;
+
+  if (replace) {
+    const currentTop = getTopLayer();
+    if (currentTop) {
+      if (typeof currentTop.handleClose === "function") {
+        // Close only the current top layer through its guard (onBeforeClose / onClose).
+        // If onBeforeClose returns a Promise, wait before pushing the replacement.
+        const guardResult = currentTop.handleClose({ shouldRestoreFocus: false });
+        if (guardResult && typeof guardResult.then === "function") {
+          let cancelled = false;
+          let innerClose = null;
+          guardResult.then((didClose) => {
+            if (cancelled || didClose === false) return;
+            innerClose = openModal({
+              title,
+              body,
+              footer,
+              footerStart,
+              footerEnd,
+              small,
+              wide,
+              variant,
+              eyebrow,
+              badges,
+              banner,
+              bannerTone,
+              headerActions,
+              overflowActions,
+              overflowActionHandler,
+              tabs,
+              toolbarActions,
+              summary,
+              accentTone,
+              rowNav,
+              restoreFocus,
+              initialRestoreFocus,
+              skipAutoFocus,
+              replace: false,
+              stackKey,
+              maxDepth,
+              onClose,
+              onBeforeClose,
+              onSubmitShortcut,
+            });
+          });
+          return (...args) => {
+            if (typeof innerClose === "function") {
+              return innerClose(...args);
+            }
+            cancelled = true;
+            return true;
+          };
+        }
+        if (guardResult === false) return () => {};
+      } else {
+        removeLayerFromStack(currentTop);
+      }
+    }
+  } else {
+    const pushCheck = canPushModalLayer({
+      stackKeys: modalStack.map((l) => l.stackKey).filter(Boolean),
+      stackKey,
+      depth: modalStack.length,
+      maxDepth,
+    });
+    if (!pushCheck.allowed) {
+      return () => {};
+    }
   }
-  clearChildren(root);
 
   const instanceId = ++modalSeq;
-  activeModalId = instanceId;
   const titleId = `modal-title-${instanceId}`;
   let closed = false;
 
@@ -320,31 +508,46 @@ export function openModal({
 
   let overflowCtrl = null;
   let closeGuardInFlight = false;
+  let layerRecord = null;
 
-  const handleClose = async ({ invokeOnClose = true, shouldRestoreFocus = restoreFocus } = {}) => {
-    if (closed || closeGuardInFlight || activeModalId !== instanceId) return;
+  const isTopLayer = () => getTopLayer() === layerRecord;
+
+  const handleClose = ({ invokeOnClose = true, shouldRestoreFocus = restoreFocus } = {}) => {
+    if (closed || closeGuardInFlight || !layerRecord) return false;
     overflowCtrl?.close?.();
-    if (typeof onBeforeClose === "function") {
-      closeGuardInFlight = true;
-      let allowed = false;
-      try {
-        allowed = await onBeforeClose();
-      } catch (_) {
-        allowed = false;
+    const finalize = () => {
+      if (closed) return false;
+      closed = true;
+      removeLayerFromStack(layerRecord);
+      if (shouldRestoreFocus && previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus({ preventScroll: true });
       }
-      closeGuardInFlight = false;
-      if (!allowed || closed || activeModalId !== instanceId) return;
+      if (invokeOnClose && typeof onClose === "function") onClose();
+      return true;
+    };
+    if (typeof onBeforeClose === "function") {
+      let guardRes;
+      try {
+        guardRes = onBeforeClose();
+      } catch (_) {
+        return false;
+      }
+      if (guardRes && typeof guardRes.then === "function") {
+        closeGuardInFlight = true;
+        return guardRes
+          .then((allowed) => {
+            closeGuardInFlight = false;
+            if (!allowed || closed) return false;
+            return finalize();
+          })
+          .catch(() => {
+            closeGuardInFlight = false;
+            return false;
+          });
+      }
+      if (!guardRes) return false;
     }
-    closed = true;
-    activeModalTeardown = null;
-    activeModalId = 0;
-    document.removeEventListener("keydown", onKeyDown);
-    dialog.removeEventListener("mes:field-commit", onFieldCommit);
-    closeModal();
-    if (shouldRestoreFocus && previouslyFocused && document.contains(previouslyFocused)) {
-      previouslyFocused.focus({ preventScroll: true });
-    }
-    if (invokeOnClose && typeof onClose === "function") onClose();
+    return finalize();
   };
 
   const teardownInstance = () => {
@@ -353,7 +556,6 @@ export function openModal({
     document.removeEventListener("keydown", onKeyDown);
     dialog.removeEventListener("mes:field-commit", onFieldCommit);
   };
-  activeModalTeardown = teardownInstance;
 
   // Header right/start: eyebrow, title, badges, banner
   const eyebrowNodes = toNodeList(eyebrow);
@@ -528,15 +730,19 @@ export function openModal({
   }
 
   function onFieldCommit(e) {
+    if (!isTopLayer()) return;
     const source = e.target;
     if (!source || !dialog.contains(source)) return;
     requestAnimationFrame(() => {
-      if (closed || !source.isConnected) return;
+      if (closed || !isTopLayer() || !source.isConnected) return;
+      const ae = document.activeElement;
+      if (ae && ae !== source && ae !== document.body && dialog.contains(ae)) return;
       advanceFromControl(source, 1);
     });
   }
 
   const onKeyDown = (e) => {
+    if (!isTopLayer() || closed) return;
     if (e.key === "Escape") {
       if (e.defaultPrevented) return;
       e.preventDefault();
@@ -558,7 +764,7 @@ export function openModal({
       }
     }
 
-    if (rowNav && e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (rowNav && e.altKey && !e.ctrlKey && !e.metaKey && !e.defaultPrevented) {
       // حدّث الحالة الحية أولًا حتى لا تعتمد الحركة على لقطة فتح النافذة.
       if (refreshRowNavState() === false) return;
       if (e.key === "ArrowUp" && rowNavState?.canPrev && typeof rowNav.onPrev === "function") {
@@ -629,10 +835,24 @@ export function openModal({
 
   const backdrop = el("div", {
     className: "modal-backdrop",
-    onClick: () => handleClose(),
+    onClick: () => {
+      if (isTopLayer()) handleClose();
+    },
   }, [dialog]);
 
+  layerRecord = {
+    id: instanceId,
+    stackKey: stackKey ? String(stackKey) : null,
+    zIndex: resolveModalLayerZIndex(modalStack.length),
+    backdrop,
+    dialog,
+    teardown: teardownInstance,
+    onClose,
+    handleClose,
+  };
+  modalStack.push(layerRecord);
   root.appendChild(backdrop);
+  syncLayerInteractivity();
   syncBodyOverlayLock();
   document.addEventListener("keydown", onKeyDown);
   dialog.addEventListener("mes:field-commit", onFieldCommit);

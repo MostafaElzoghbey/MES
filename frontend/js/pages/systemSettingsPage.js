@@ -274,6 +274,7 @@ export function createSystemSettingsPage(container, { onSettingsApplied = null }
     previewClose = openModal({
       title: `معاينة حية: ${styleObj.name}`,
       variant: isDetails ? "details" : "form",
+      replace: true,
       eyebrow: `بيانات تجريبية • ${styleObj.englishName}`,
       badges: [
         el("span", { className: "tx-type-pill tx-type-pill--sale", text: "بيع" }),

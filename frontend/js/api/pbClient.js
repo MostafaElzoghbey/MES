@@ -8,6 +8,11 @@ const FIELD_LABELS_AR = {
   name: "الاسم",
   item_set: "فئة الصنف",
   item_family: "عائلة الصنف",
+  uom_group: "قالب الوحدات",
+  item_code: "كود الصنف (SKU)",
+  barcode: "الباركود",
+  base_unit: "الوحدة الأساسية",
+  sub_units: "الوحدات الفرعية",
   net_weight: "الوزن الصافي",
   warehouse: "المخزن",
   warehouse_type: "نوع المخزن",
@@ -202,6 +207,45 @@ export class PocketBaseClient {
       method: "POST",
       headers,
       body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Save an item together with its base unit and 0..N sub-unit relations
+   * atomically inside one SQLite transaction.
+   */
+  async saveItemWithUnits({
+    existingItemId = null,
+    item = {},
+    baseUnit = null,
+    subUnits = undefined,
+    expectedSubUnitIds = undefined,
+    expectedBaseUnitId = undefined,
+  } = {}) {
+    const isEdit = Boolean(existingItemId);
+    const path = isEdit
+      ? `/api/items-with-units/${encodeURIComponent(existingItemId)}`
+      : "/api/items-with-units";
+    const body = { item };
+    if (baseUnit !== null && baseUnit !== undefined) body.baseUnit = baseUnit;
+    if (subUnits !== undefined) body.subUnits = subUnits;
+    if (expectedSubUnitIds !== undefined) body.expectedSubUnitIds = expectedSubUnitIds;
+    if (expectedBaseUnitId !== undefined) body.expectedBaseUnitId = expectedBaseUnitId;
+    return this.request(path, {
+      method: isEdit ? "PUT" : "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /**
+   * Returns `{ usedUnitIds: string[], reasons: Record<string, string> }`
+   * for units referenced by `dailyTransactions` or `productionDetails`.
+   */
+  async getItemUnitUsage(itemId) {
+    const cleanId = String(itemId || "").trim();
+    if (!cleanId) return { usedUnitIds: [], reasons: {} };
+    return this.request(`/api/item-unit-usage/${encodeURIComponent(cleanId)}`, {
+      method: "GET",
     });
   }
 
