@@ -1412,6 +1412,7 @@ export function openRecipeFormModal({
       );
 
       savedSuccessfully = true;
+      saving = false;
       closeModalFn?.();
       if (typeof onSaved === "function") await onSaved(saved);
     } catch (err) {
@@ -1443,7 +1444,7 @@ export function openRecipeFormModal({
     restoreFocus,
     initialRestoreFocus,
     onBeforeClose: () => {
-      if (saving) return false;
+      if (saving && !savedSuccessfully) return false;
       if (!isFormDirty()) return true;
       const now = Date.now();
       if (now <= dirtyCloseArmedUntil) return true;

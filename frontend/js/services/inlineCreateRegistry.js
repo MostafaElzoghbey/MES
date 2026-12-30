@@ -443,12 +443,11 @@ export function createInlineCreateConfig({
     allowEditSelected: Boolean(allowEditSelected),
     onCreate: ({ query = "", select = null, addValue = null, trigger = null, rowData = null } = {}) => {
       const context = typeof getContext === "function" ? (getContext({ query, trigger, rowData }) || {}) : {};
-      const wasConnected = Boolean(trigger && trigger.isConnected);
       def.open({
         query,
         context,
         initialRestoreFocus: trigger || null,
-        isAlive: () => (!wasConnected || Boolean(trigger?.isConnected)),
+        isAlive: () => !trigger || Boolean(trigger.isConnected),
         onResult: (result) => {
           if (typeof onCreated === "function") {
             onCreated({ ...result, select, addValue, trigger, rowData });

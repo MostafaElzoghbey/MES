@@ -302,7 +302,7 @@ test("productionDetailsPage exposes getDefaultAccountsForRecipeRole and getOpera
   const recipeModalSrc = fs.readFileSync(path.join(ROOT, "frontend/js/components/recipeFormModal.js"), "utf8");
   assert.match(recipeModalSrc, /resolveProductionOperationRoles\(dataCtx\.operationTypes\)\[role\]\?\.operationType/);
   assert.match(recipeModalSrc, /if \(!op\) return \[\];/);
-  assert.match(recipeModalSrc, /if \(saving\) return false;/);
+  assert.match(recipeModalSrc, /if \(saving && !savedSuccessfully\) return false;/);
 });
 
 test("itemsService.saveWithUnits forwards expectedSubUnitIds through pbClient.saveItemWithUnits into the HTTP body", async () => {

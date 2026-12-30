@@ -142,7 +142,10 @@ test("Phase 2 inline-create & duplicate guard wiring covers all screens, quickEn
   const dt = read("frontend/js/components/dataTable.js");
   assert.match(dt, /createSearchableSelect\(/);
   assert.match(dt, /advanceInlineFrom/);
-  assert.match(dt, /if \(field\.type === "lines"\)/);
+  assert.match(
+    dt,
+    /if \(field\.type === "lines"\)\s*\{[\s\S]*?qe-lines-trigger[\s\S]*?openModal\(/
+  );
 
   // Shortcut hints setting hides Alt+C badges & .shortcut-hint globally
   const modalsCss = read("frontend/css/modals.css");

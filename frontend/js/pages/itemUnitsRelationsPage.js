@@ -43,8 +43,10 @@ export function createItemUnitsRelationsPage(container) {
   const itemSelectOptions = [];
   const unitFilterOptions = [];
   const unitSelectOptions = [];
+  let isDestroyed = false;
 
   function handleMasterDataChanged(evt) {
+    if (isDestroyed) return;
     const type = evt?.type || evt?.entity;
     const rec = evt?.record;
     const upsert = (arr, item) => {
@@ -71,11 +73,11 @@ export function createItemUnitsRelationsPage(container) {
     }
     for (const rel of rels || []) upsert(state.relations, rel);
     syncSelectOptions();
-    if (slotsMounted) render();
+    if (slotsMounted && !isDestroyed) render();
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {
-    if (!container.isConnected) {
+    if (isDestroyed || !container.isConnected) {
       unsubEntityCreated();
       return;
     }
@@ -1267,6 +1269,8 @@ export function createItemUnitsRelationsPage(container) {
       loadRelations();
     },
     destroy() {
+      isDestroyed = true;
+      unsubEntityCreated();
       dataTable.destroy();
     },
   };

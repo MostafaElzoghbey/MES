@@ -1208,7 +1208,9 @@ export function openItemCardModal({
         },
         ...(!isEdit || Object.keys(baseUnitPayload).length > 0 ? { baseUnit: baseUnitPayload } : {}),
         ...(isEdit && subUnitsPayload !== undefined ? { expectedSubUnitIds: sourceSubRels.map((r) => r.id) } : {}),
-        ...(isEdit && subUnitsPayload !== undefined ? { expectedBaseUnitId: initialBaseUnitId } : {}),
+        ...(isEdit && (subUnitsPayload !== undefined || baseUnitTouched.unit)
+          ? { expectedBaseUnitId: initialBaseUnitId }
+          : {}),
         ...(subUnitsPayload !== undefined ? { subUnits: subUnitsPayload } : {}),
       };
 

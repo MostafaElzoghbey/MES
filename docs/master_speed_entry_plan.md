@@ -165,7 +165,7 @@ flowchart TD
 - `PUT /api/items-with-units/{id}` (تحديث الصنف + وحدته الأساسية + إضافة/تعديل/حذف الوحدات الفرعية في معاملة SQLite واحدة).
 
 **التفصيل الدقيق لتعاملنا مع `items.pb.js` و`itemUnitsRelations.pb.js` القائمين:**
-1. يوجد حالياً hook في [items.pb.js](../backend/pb_hooks/items.pb.js#L38-L69) (`onRecordAfterCreateSuccess`) ينشئ تلقائياً صف `itemUnitsRelations` أساسي بوحدة فارغة (`unit: ""`) عند حفظ صنف جديد.
+1. يوجد حالياً hook في [items.pb.js](../backend/pb_hooks/items.pb.js#L72-L104) (`onRecordAfterCreateSuccess`) ينشئ تلقائياً صف `itemUnitsRelations` أساسي بوحدة فارغة (`unit: ""`) عند حفظ صنف جديد.
 2. ويوجد في [itemUnitsRelations.pb.js](../backend/pb_hooks/itemUnitsRelations.pb.js#L7-L13) (`onRecordCreateRequest`) منع إنشاء `is_base: true` عبر REST API المباشر.
 3. **الحل النظيف داخل `POST /api/items-with-units`:**
    - داخل `$app.runInTransaction((txApp) => { ... })`:

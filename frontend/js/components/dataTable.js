@@ -2247,6 +2247,8 @@ export function createDataTable(config) {
           node.__multiSelect.setDisabled(isRO);
         } else if (f.type === "lines" && typeof node.__syncSummary === "function") {
           node.__syncSummary();
+          node.disabled = isRO;
+          node.classList.toggle("input-readonly-auto", isRO);
         } else if (f.type === "enum") {
           const opts = getQuickEntryFieldOptions(f, draft);
           const ph = typeof f.getPlaceholder === "function"
