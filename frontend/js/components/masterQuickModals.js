@@ -30,6 +30,28 @@ import { showToast } from "./toast.js";
  * - تستخدم `stackKey` لمنع فتح نفس الكيان مرتين فوق بعض.
  */
 
+function createFormLock(formEl) {
+  let prevStates = null;
+  return (busy) => {
+    const controls = formEl.querySelectorAll("input, select, textarea, button");
+    if (busy) {
+      if (!prevStates) {
+        prevStates = new Map();
+        controls.forEach((ctrl) => {
+          prevStates.set(ctrl, Boolean(ctrl.disabled));
+          ctrl.disabled = true;
+        });
+      }
+    } else if (prevStates) {
+      controls.forEach((ctrl) => {
+        if (prevStates.has(ctrl)) ctrl.disabled = prevStates.get(ctrl);
+        else ctrl.disabled = false;
+      });
+      prevStates = null;
+    }
+  };
+}
+
 export function openUnitQuickModal({
   initialName = "",
   existingUnits = [],
@@ -668,11 +690,13 @@ export function openUomGroupFormModal({
         errorBanner.hidden = false;
         return;
       }
+      const lockGroupForm = createFormLock(form);
       const setGroupBusy = (busy) => {
         submitting = busy;
         saveBtn.disabled = busy;
         if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = busy;
         saveBtn.textContent = busy ? "جاري الحفظ..." : submitLabel;
+        lockGroupForm(busy);
         baseUnitCombo.setDisabled(busy);
         addSubUnitBtn.disabled = busy;
         rowCombos.forEach((entry) => entry.combo?.setDisabled?.(busy));
@@ -1176,10 +1200,12 @@ export function openAccountQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const lockAccountForm = createFormLock(form);
       const setAccountBusy = (busy) => {
         submitting = busy;
         saveBtn.disabled = busy || (isSetRestricted && hasNoEligibleSets);
         saveBtn.textContent = busy ? "جاري الحفظ..." : "إضافة الحساب";
+        lockAccountForm(busy);
         accountSetCombo.setDisabled(busy || (isSetRestricted && eligibleSets.length === 0));
       };
       errorBanner.hidden = true;
@@ -1531,10 +1557,12 @@ export function openItemUnitQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const lockItemUnitForm = createFormLock(form);
       const setItemUnitBusy = (busy) => {
         submitting = busy;
         saveBtn.disabled = busy;
         saveBtn.textContent = busy ? "جاري الحفظ..." : (isAssigningBase ? "تعيين الوحدة الأساسية" : "ربط الوحدة بالصنف");
+        lockItemUnitForm(busy);
         unitCombo.setDisabled(busy);
       };
       errorBanner.hidden = true;
@@ -1884,10 +1912,12 @@ export function openOperationTypeQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const lockOpTypeForm = createFormLock(form);
       const setOpTypeBusy = (busy) => {
         submitting = busy;
         saveBtn.disabled = busy;
         saveBtn.textContent = busy ? "جاري الحفظ..." : "إضافة نوع العملية";
+        lockOpTypeForm(busy);
         fromSetsMulti.setDisabled(busy);
         toSetsMulti.setDisabled(busy);
         defaultFromCombo.setDisabled(busy);

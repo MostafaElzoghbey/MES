@@ -133,6 +133,8 @@ export const itemsService = {
     const cleanRelationFields = (src, { includeId = false, includeFactor = false, allowPartial = false } = {}) => {
       const out = {};
       if (includeId && hasOwn(src, "id") && src.id) out.id = normalizeText(src.id);
+      if (includeId && hasOwn(src, "expectedUnit")) out.expectedUnit = normalizeText(src.expectedUnit);
+      if (includeId && hasOwn(src, "expectedUpdated")) out.expectedUpdated = String(src.expectedUpdated || "");
       if (!allowPartial || hasOwn(src, "unit")) out.unit = normalizeText(src.unit);
       if (includeFactor && (!allowPartial || hasOwn(src, "conversion_factor"))) {
         out.conversion_factor = src.conversion_factor;

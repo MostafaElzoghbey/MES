@@ -2351,7 +2351,10 @@ export function createDataTable(config) {
               updateTriggerSummary();
             },
           });
-          if (linesModalActive) {
+          if (!host.isConnected) {
+            linesModalActive = false;
+            if (typeof cleanup === "function") cleanup();
+          } else if (linesModalActive) {
             inlineControlCleanups.push(cleanupLinesModal);
           }
         });

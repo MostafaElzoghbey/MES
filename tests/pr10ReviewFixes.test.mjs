@@ -319,14 +319,14 @@ test("itemsService.saveWithUnits forwards expectedSubUnitIds through pbClient.sa
       existingItemId: "it_1",
       item: { name: "صنف محدث" },
       baseUnit: { unit: "u_1" },
-      subUnits: [{ id: "rel_1" }],
+      subUnits: [{ id: "rel_1", expectedUnit: "u_box", expectedUpdated: "2026-12-30 01:00:00Z" }],
       expectedSubUnitIds: ["rel_1", "rel_2"],
     });
     assert.equal(capturedPath, "/api/items-with-units/it_1");
     assert.equal(capturedOpts.method, "PUT");
     const body = JSON.parse(capturedOpts.body);
     assert.deepEqual(body.expectedSubUnitIds, ["rel_1", "rel_2"]);
-    assert.deepEqual(body.subUnits, [{ id: "rel_1" }]);
+    assert.deepEqual(body.subUnits, [{ id: "rel_1", expectedUnit: "u_box", expectedUpdated: "2026-12-30 01:00:00Z" }]);
 
     // Omit expectedSubUnitIds when not supplied
     await itemsService.saveWithUnits({
