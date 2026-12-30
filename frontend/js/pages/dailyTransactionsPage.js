@@ -114,6 +114,7 @@ export function createDailyTransactionsPage(container) {
         ? evt.meta.relations
         : [];
     for (const rel of rels) pageUpsertById(state.itemUnitsRelations, rel);
+    syncOptions();
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {

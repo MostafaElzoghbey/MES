@@ -2764,18 +2764,32 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
 }
 
 .qe-subunits-row {
-  display: grid;
-  grid-template-columns: minmax(170px, 1.3fr) minmax(110px, 0.7fr) repeat(2, minmax(95px, 0.65fr)) auto;
-  gap: 0.45rem;
-  align-items: end;
-  padding: 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.65rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-muted);
 }
 
+.qe-subunits-row-top {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.4fr) minmax(115px, 0.85fr) minmax(145px, 1fr) auto;
+  gap: 0.45rem;
+  align-items: end;
+}
+
+.qe-subunits-row-prices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(105px, 1fr));
+  gap: 0.45rem;
+  align-items: end;
+}
+
 @media (max-width: 760px) {
-  .qe-subunits-row {
+  .qe-subunits-row-top,
+  .qe-subunits-row-prices {
     grid-template-columns: 1fr 1fr;
   }
 }

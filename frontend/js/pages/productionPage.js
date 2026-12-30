@@ -68,10 +68,13 @@ export function createProductionPage(container) {
       if (idx >= 0) arr[idx] = item;
       else arr.push(item);
     };
-    if (evt?.record?.id) {
-      const type = evt.type || evt.entity;
+    const type = evt?.type || evt?.entity;
+    const rec = evt?.record;
+    if (["unit", "item", "account", "accountSet", "itemUnitRelation"].includes(type)) {
+      cachedStockLookup = null;
+    }
+    if (rec?.id) {
       if (["unit", "item", "account"].includes(type)) cachedNameMaps = null;
-      const rec = evt.record;
       if (type === "unit") upsert(state.units, rec);
       if (type === "item") upsert(state.items, rec);
       if (type === "itemUnitRelation") upsert(state.itemUnitsRelations, rec);
@@ -80,12 +83,20 @@ export function createProductionPage(container) {
       if (type === "operationType") upsert(state.operationTypes, rec);
       if (type === "productionRecipe") upsert(state.recipes, rec);
     }
+    const deletedIds = Array.isArray(evt?.meta?.deletedRelationIds)
+      ? new Set(evt.meta.deletedRelationIds)
+      : null;
     const rels = Array.isArray(evt?.relations)
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) {
+        : null;
+    if (deletedIds && deletedIds.size > 0) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => !deletedIds.has(rel.id));
+    } else if (type === "item" && rec?.id && rels) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => rel.item !== rec.id);
+    }
+    for (const rel of rels || []) {
       upsert(state.itemUnitsRelations, rel);
     }
   }

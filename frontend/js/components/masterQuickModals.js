@@ -179,6 +179,10 @@ export function openItemSetQuickModal({
     input: nameInput,
     getExistingRecords: () => existingSets,
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("هذه الفئة معطلة.", "warning");
+        return;
+      }
       if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
@@ -292,6 +296,10 @@ export function openItemFamilyQuickModal({
     input: nameInput,
     getExistingRecords: () => existingFamilies,
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("هذه العائلة معطلة.", "warning");
+        return;
+      }
       if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
@@ -429,6 +437,10 @@ export function openUomGroupFormModal({
     excludeId: existingGroup?.id || null,
     onUseExisting: !isEdit && typeof onUseExisting === "function"
       ? (rec) => {
+          if (rec.is_active === false) {
+            showToast("هذا القالب معطل.", "warning");
+            return;
+          }
           if (!close()) return;
           onUseExisting(rec);
         }
@@ -830,6 +842,10 @@ export function openAccountSetQuickModal({
     input: nameInput,
     getExistingRecords: () => existingSets,
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("هذه الفئة معطلة.", "warning");
+        return;
+      }
       if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
@@ -1259,6 +1275,10 @@ export function openProductionLineQuickModal({
     input: nameInput,
     getExistingRecords: () => existingLines,
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("خط الإنتاج هذا معطل.", "warning");
+        return;
+      }
       if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },
@@ -1637,6 +1657,10 @@ export function openOperationTypeQuickModal({
     input: nameInput,
     getExistingRecords: () => existingOperationTypes,
     onUseExisting: (rec) => {
+      if (rec.is_active === false) {
+        showToast("نوع العملية هذا معطل.", "warning");
+        return;
+      }
       if (!close()) return;
       if (typeof onUseExisting === "function") onUseExisting(rec);
     },

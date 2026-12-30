@@ -465,12 +465,32 @@ export function openItemCardModal({
       },
     },
     onChange: (val) => {
-      if (normalizeText(val) !== initialBaseUnitId) {
-        baseUnitTouched.unit = true;
-      }
+      baseUnitTouched.unit = normalizeText(val) !== initialBaseUnitId;
       subCombos.forEach((entry) => entry.updatePreview());
     },
   });
+
+  const baseUnitUsageHint = el("div", {
+    className: "form-hint",
+    hidden: true,
+  });
+
+  function syncBaseUnitUsageLock() {
+    if (!isEdit || !initialBaseUnitId) return;
+    const reason = unitUsageReasons[initialBaseUnitId] || "";
+    const locked = Boolean(reason);
+    baseUnitCombo.setDisabled(locked);
+    if (locked) {
+      baseUnitUsageHint.textContent = `لا يمكن تغيير الوحدة الأساسية لأنها مرتبطة بـ ${reason}.`;
+      baseUnitUsageHint.hidden = false;
+      baseUnitCombo.element.title = baseUnitUsageHint.textContent;
+    } else {
+      baseUnitUsageHint.textContent = "";
+      baseUnitUsageHint.hidden = true;
+      baseUnitCombo.element.removeAttribute("title");
+    }
+  }
+  syncBaseUnitUsageLock();
 
   const basePriceInputs = {};
   for (const pf of PRICE_FIELD_META) {
@@ -887,6 +907,7 @@ export function openItemCardModal({
                 el("span", { className: "form-required", text: "*" }),
               ]),
               baseUnitCombo.element,
+              baseUnitUsageHint,
             ]),
           ]),
           el("div", { className: "form-row-2" }, [
@@ -985,6 +1006,7 @@ export function openItemCardModal({
               el("span", { className: "form-required", text: "*" }),
             ]),
             baseUnitCombo.element,
+            baseUnitUsageHint,
           ]),
         ]),
         el("div", { className: "form-row-4" }, PRICE_FIELD_META.map((pf) =>
@@ -1127,7 +1149,7 @@ export function openItemCardModal({
       const baseUnitId = baseUnitCombo.getValue();
       const baseUnitPayload = isEdit
         ? {
-            unit: baseUnitId,
+            ...(baseUnitTouched.unit ? { unit: baseUnitId } : {}),
             ...(baseUnitTouched.purchase_price ? { purchase_price: basePriceInputs.purchase_price.value } : {}),
             ...(baseUnitTouched.retail_price ? { retail_price: basePriceInputs.retail_price.value } : {}),
             ...(baseUnitTouched.wholesale_price ? { wholesale_price: basePriceInputs.wholesale_price.value } : {}),
@@ -1184,8 +1206,9 @@ export function openItemCardModal({
             ? {}
             : { is_active: inheritDuplicateActive ? duplicateFrom.is_active !== false : true }),
         },
-        baseUnit: baseUnitPayload,
+        ...(!isEdit || Object.keys(baseUnitPayload).length > 0 ? { baseUnit: baseUnitPayload } : {}),
         ...(isEdit && subUnitsPayload !== undefined ? { expectedSubUnitIds: sourceSubRels.map((r) => r.id) } : {}),
+        ...(isEdit && subUnitsPayload !== undefined ? { expectedBaseUnitId: initialBaseUnitId } : {}),
         ...(subUnitsPayload !== undefined ? { subUnits: subUnitsPayload } : {}),
       };
 
@@ -1296,8 +1319,11 @@ export function openItemCardModal({
             changed = true;
           }
         }
-        if (changed && currentMode === "full") {
-          renderSubUnits();
+        if (changed) {
+          syncBaseUnitUsageLock();
+          if (currentMode === "full") {
+            renderSubUnits();
+          }
         }
         return true;
       })

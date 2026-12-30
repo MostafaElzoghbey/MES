@@ -55,7 +55,7 @@ function stripLeadingAl(token) {
 }
 
 export function extractNumericTokens(value) {
-  const normalized = toWesternDigits(String(value ?? ""));
+  const normalized = toWesternDigits(String(value ?? "")).replace(/\u066b/g, ".");
   const matches = normalized.match(/\d+(?:\.\d+)?/g);
   if (!matches) return [];
   return matches.map((m) => {
@@ -66,9 +66,17 @@ export function extractNumericTokens(value) {
 }
 
 function tokenizeNormalized(value) {
-  return normalizeSearchText(value)
+  return normalizeText(value)
     .split(/[\s\-_/\\().,،]+/)
-    .map((t) => stripLeadingAl(t.trim()))
+    .map((rawTok) => {
+      const trimmed = rawTok.trim();
+      if (!trimmed) return "";
+      // Preserve hamza-initial lexical words (e.g. "ألبان") — only strip bare definite article "ال".
+      const hasBareAl = trimmed.length > 3 && trimmed.startsWith("ال");
+      const normTok = normalizeSearchText(trimmed);
+      if (!normTok) return "";
+      return hasBareAl ? stripLeadingAl(normTok) : normTok;
+    })
     .filter(Boolean);
 }
 
@@ -133,8 +141,8 @@ export function computeNameSimilarity(
     return { score: 1, matchType: "exact", reason: "مطابقة تامة" };
   }
 
-  const normA = normalizeSearchText(cleanA);
-  const normB = normalizeSearchText(cleanB);
+  const normA = normalizeSearchText(cleanA).replace(/\u066b/g, ".");
+  const normB = normalizeSearchText(cleanB).replace(/\u066b/g, ".");
   const compactA = normA.replace(/\s+/g, "");
   const compactB = normB.replace(/\s+/g, "");
 

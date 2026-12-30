@@ -431,9 +431,10 @@ export function openModal({
         const guardResult = currentTop.handleClose({ shouldRestoreFocus: false });
         if (guardResult && typeof guardResult.then === "function") {
           let cancelled = false;
+          let innerClose = null;
           guardResult.then((didClose) => {
             if (cancelled || didClose === false) return;
-            openModal({
+            innerClose = openModal({
               title,
               body,
               footer,
@@ -465,8 +466,12 @@ export function openModal({
               onSubmitShortcut,
             });
           });
-          return () => {
+          return (...args) => {
+            if (typeof innerClose === "function") {
+              return innerClose(...args);
+            }
             cancelled = true;
+            return true;
           };
         }
         if (guardResult === false) return () => {};

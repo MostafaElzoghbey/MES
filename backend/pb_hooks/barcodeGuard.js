@@ -51,20 +51,25 @@ function assertUniqueItemCode(appInstance, itemCode, excludeItemId) {
   }
   if (!itemsCol || !itemsCol.fields.getByName("item_code")) return code;
 
-  const matches = appInstance.findRecordsByFilter(
-    "items",
-    "item_code = {:code}",
-    "",
-    5,
-    0,
-    { code }
-  );
-  for (const rec of matches) {
-    if (rec.id !== excludeItemId) {
-      throw new BadRequestError(
-        `كود الصنف "${code}" مستخدم بالفعل للصنف "${rec.getString("name")}".`
-      );
+  try {
+    const matches = appInstance.findRecordsByFilter(
+      "items",
+      "item_code = {:code}",
+      "",
+      5,
+      0,
+      { code }
+    );
+    for (const rec of matches) {
+      if (rec.id !== excludeItemId) {
+        throw new BadRequestError(
+          `كود الصنف "${code}" مستخدم بالفعل للصنف "${rec.getString("name")}".`
+        );
+      }
     }
+  } catch (err) {
+    if (err instanceof BadRequestError) throw err;
+    throw new BadRequestError("تعذر التحقق من تفرد كود الصنف بسبب خطأ في قاعدة البيانات.");
   }
   return code;
 }

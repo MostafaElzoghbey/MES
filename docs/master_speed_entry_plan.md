@@ -71,16 +71,16 @@ flowchart TD
    - عزل دوال الخلفية المشتركة داخل `backend/pb_hooks/*.js` عبر `require(...)` لأن PocketBase Goja يعزل نطاق كل hook.
 3. **ممنوع الإنشاء الصامت بالكتابة الحرة:** لا يُنشأ أي صنف أو وحدة أو حساب في الخلفية بصمت دون تأكيد واضح من المستخدم؛ كل إنشاء فوري يمرّ عبر نافذة مصغّرة مؤكَّدة أو معالج مراجعة مع **كشف تشابه الأسماء العربية**.
 4. **صفر كسر للخلفية والاختبارات الحالية:** كل تعديلات قواعد البيانات **تراكمية واختيارية (Additive / Nullable)**، وكل المسارات القديمة (`POST /api/collections/items/records`، `dailyTransactionsPage.js`، إلخ) تبقى تعمل بنفس سلوكها السابق بالكامل.
-5. **مزامنة `importmap` في [index.html](file:///home/sasa/repos/MES/frontend/index.html):** كل وحدة JS جديدة أو معدّلة يُضاف لها مدخل في `importmap` مع تحديث رقم الإصدار `?v=` (بما فيها الوحدات الناقصة حالياً في `importmap` مثل `accountsPage.js`, `itemUnitsRelationsPage.js`, `itemFamiliesPage.js`, `reorderLevelsPage.js`, وخدماتها).
+5. **مزامنة `importmap` في [index.html](../frontend/index.html):** كل وحدة JS جديدة أو معدّلة يُضاف لها مدخل في `importmap` مع تحديث رقم الإصدار `?v=` (بما فيها الوحدات الناقصة حالياً في `importmap` مثل `accountsPage.js`, `itemUnitsRelationsPage.js`, `itemFamiliesPage.js`, `reorderLevelsPage.js`, وخدماتها).
 
 ---
 
 ## 2. طبقة الأساس المشتركة (المتطلب المسبق لكل الركائز)
 
 ### 2.1 ترقية نظام النوافذ إلى مكدّس متعدد الطبقات (`Modal Stack`)
-**المشكلة الحالية:** [modal.js](file:///home/sasa/repos/MES/frontend/js/components/modal.js) يمسح `#modal-root` عند كل `openModal` ويعمل على متغير وحيد (`activeModalId` / `activeModalTeardown`)، مما يدمّر بيانات النافذة الأب عند فتح أي نافذة فرعية فوقها.
+**المشكلة الحالية:** [modal.js](../frontend/js/components/modal.js) يمسح `#modal-root` عند كل `openModal` ويعمل على متغير وحيد (`activeModalId` / `activeModalTeardown`)، مما يدمّر بيانات النافذة الأب عند فتح أي نافذة فرعية فوقها.
 
-**التصميم الجديد في [modal.js](file:///home/sasa/repos/MES/frontend/js/components/modal.js) + [modals.css](file:///home/sasa/repos/MES/frontend/css/modals.css) + [dom.js](file:///home/sasa/repos/MES/frontend/js/utils/dom.js):**
+**التصميم الجديد في [modal.js](../frontend/js/components/modal.js) + [modals.css](../frontend/css/modals.css) + [dom.js](../frontend/js/utils/dom.js):**
 - استبدال `activeModalId` / `activeModalTeardown` بمصفوفة `modalStack = []`؛ كل طبقة تملك `{ id, backdrop, dialog, onClose, onBeforeClose, onSubmitShortcut, restoreEl, rowNav, cleanup }`.
 - **توزيع الطبقات (`z-index`):**
   - الطبقة الأساسية: `1000 + depth * 20` (مع تخفيف/تظليل تدريجي للطبقة السابقة بصرياً).
@@ -94,14 +94,14 @@ flowchart TD
   - عند إغلاق الطبقة العليا يعود التركيز مباشرةً إلى الزر/الحقل الذي فتحها في الطبقة الأب دون تمرير قسري (`preventScroll: true`) ودون فقدان أي مدخلات أو مواضع تمرير.
 - **حماية من التداخل المفرط/الدائري:** حد أقصى `maxDepth = 4`، وخاصية اختيارية `stackKey` لمنع فتح نفس نافذة الإنشاء مرتين فوق بعض (مثلاً: منع فتح «إنشاء صنف» داخل «إنشاء صنف»!).
 - **`syncOverlayLock()`:** تظل الصفحة مقفولة ما دام `modalStack.length > 0` أو قائمة الموبايل مفتوحة، وتُفتح فقط عند تفريغ المكدّس تماماً.
-- **توافق عكسي:** استدعاء `closeModal()` بدون معامل يغلق الطبقة العليا فقط (لا يمسح المكدّس)، مع إضافة `closeAllModals()` للحالات الاستثنائية فقط (مثل التنقل الإجباري بين الشاشات). إضافة خاصية اختيارية `replace: true` للمعاينات التي ترغب في استبدال النافذة الحالية (مثل تبديل التبويبات في `openLiveStylePreview` داخل [systemSettingsPage.js](file:///home/sasa/repos/MES/frontend/js/pages/systemSettingsPage.js)).
+- **توافق عكسي:** استدعاء `closeModal()` بدون معامل يغلق الطبقة العليا فقط (لا يمسح المكدّس)، مع إضافة `closeAllModals()` للحالات الاستثنائية فقط (مثل التنقل الإجباري بين الشاشات). إضافة خاصية اختيارية `replace: true` للمعاينات التي ترغب في استبدال النافذة الحالية (مثل تبديل التبويبات في `openLiveStylePreview` داخل [systemSettingsPage.js](../frontend/js/pages/systemSettingsPage.js)).
 - **تناسق مع الأنماط الـ 4 للنوافذ:** عند فتح نافذة إنشاء فوري متداخلة فوق نافذة `side-drawer` أو `split-receipt`، تُفتح النافذة المتداخلة تلقائياً بوضع مدمج واضح (`data-modal-depth="1+"` في `modals.css`) كحوار متمركز بظل مميّز لتفادي تراكب درجين فوق بعض بشكل مربك.
 
 ### 2.2 حارس تشابه الأسماء العربية (`fuzzyArabic.js` + `duplicateWarningBanner.js`)
 **الهدف:** منع كارثة تكرار الدليل في المصانع مثل: «كيلو جرام» / «كيلوجرام» / «كجم»، أو «شيكارة» / «شيكاره»، أو «لبن جاموسي» / «لبن جاموسى».
 
 - **ملف جديد:** `frontend/js/utils/fuzzyArabic.js` (دوال نقية قابلة للاختبار):
-  - `buildMatchKey(text)`: يستخدم `normalizeSearchText` من [format.js](file:///home/sasa/repos/MES/frontend/js/utils/format.js) + إزالة المسافات الزائدة + إزالة «ال» التعريف عند المقارنة الثانوية فقط.
+  - `buildMatchKey(text)`: يستخدم `normalizeSearchText` من [format.js](../frontend/js/utils/format.js) + إزالة المسافات الزائدة + إزالة «ال» التعريف عند المقارنة الثانوية فقط.
   - **مراعاة الأرقام والمقاسات بدقة المصانع:** استخراج الرموز الرقمية والوحدات (`extractNumericTokens`: مثل `"250"` في «جبن أبيض 250 جم» مقابل `"500"` في «جبن أبيض 500 جم»). إذا اختلفت الأرقام الجوهرية، يُخفَّض التقييم بشدة حتى لا تظهر تحذيرات كاذبة لأصناف أحجامها مختلفة!
   - حساب درجة التشابه (`computeSimilarity`: مزيج من Levenshtein المعياري + Token Jaccard).
   - خريطة اختصارات عربية شائعة لوحدات القياس (`UNIT_SYNONYM_GROUPS`: مثلاً `["كجم", "كيلو", "كيلوجرام", "كيلو جرام", "kg"]`، `["جم", "جرام", "غرام", "g"]`، `["كرتونة", "كرتونه", "كرتون", "علبة"]` — تُستخدم للاقتراح والتحذير فقط لا للدمج التلقائي!).
@@ -112,7 +112,7 @@ flowchart TD
   - **التطابق التام** (بعد التطبيع) يبقى خطأً مانعاً كما هو، بينما **التشابه** تحذير ناعم يسمح بالإنشاء إذا أكد المستخدم أنه مختلف فعلاً.
 
 ### 2.3 اختصارات لوحة المفاتيح الموحّدة
-إضافة الاختصارات التالية إلى [shortcuts.js](file:///home/sasa/repos/MES/frontend/js/utils/shortcuts.js) و[shortcutsModal.js](file:///home/sasa/repos/MES/frontend/js/components/shortcutsModal.js) (دون أي تعارض مع الاختصارات الحالية `B, M, T, ?, /, F, S, P, Alt+P, X, [, ], Alt+↑/↓`):
+إضافة الاختصارات التالية إلى [shortcuts.js](../frontend/js/utils/shortcuts.js) و[shortcutsModal.js](../frontend/js/components/shortcutsModal.js) (دون أي تعارض مع الاختصارات الحالية `B, M, T, ?, /, F, S, P, Alt+P, X, [, ], Alt+↑/↓`):
 
 | الاختصار | النطاق | الوظيفة |
 |---|---|---|
@@ -165,8 +165,8 @@ flowchart TD
 - `PUT /api/items-with-units/{id}` (تحديث الصنف + وحدته الأساسية + إضافة/تعديل/حذف الوحدات الفرعية في معاملة SQLite واحدة).
 
 **التفصيل الدقيق لتعاملنا مع `items.pb.js` و`itemUnitsRelations.pb.js` القائمين:**
-1. يوجد حالياً hook في [items.pb.js](file:///home/sasa/repos/MES/backend/pb_hooks/items.pb.js#L38-L69) (`onRecordAfterCreateSuccess`) ينشئ تلقائياً صف `itemUnitsRelations` أساسي بوحدة فارغة (`unit: ""`) عند حفظ صنف جديد.
-2. ويوجد في [itemUnitsRelations.pb.js](file:///home/sasa/repos/MES/backend/pb_hooks/itemUnitsRelations.pb.js#L7-L13) (`onRecordCreateRequest`) منع إنشاء `is_base: true` عبر REST API المباشر.
+1. يوجد حالياً hook في [items.pb.js](../backend/pb_hooks/items.pb.js#L38-L69) (`onRecordAfterCreateSuccess`) ينشئ تلقائياً صف `itemUnitsRelations` أساسي بوحدة فارغة (`unit: ""`) عند حفظ صنف جديد.
+2. ويوجد في [itemUnitsRelations.pb.js](../backend/pb_hooks/itemUnitsRelations.pb.js#L7-L13) (`onRecordCreateRequest`) منع إنشاء `is_base: true` عبر REST API المباشر.
 3. **الحل النظيف داخل `POST /api/items-with-units`:**
    - داخل `$app.runInTransaction((txApp) => { ... })`:
      1. إنشاء وحفظ `item` (يمر عبر `onRecordValidate` في `items.pb.js`، فكل قواعد التحقق تعمل).
@@ -226,7 +226,7 @@ flowchart TD
 
 ## 4. الركيزة الأولى: الإنشاء الفوري المضمّن (`Inline Quick-Create`) في **كل** الشاشات
 
-### 4.1 عقد المكون المشترك: ترقية [searchableSelect.js](file:///home/sasa/repos/MES/frontend/js/components/searchableSelect.js)
+### 4.1 عقد المكون المشترك: ترقية [searchableSelect.js](../frontend/js/components/searchableSelect.js)
 إضافة خاصية اختيارية موحّدة `inlineCreate` (لا تغيّر سلوك أي استخدام قديم لا يمررها):
 ```js
 inlineCreate: {
@@ -251,7 +251,7 @@ inlineCreate: {
    - **حالة الحساب غير المطابق لقواعد نوع العملية (`operationTypes`):** عند إنشاء حساب من داخل `من حساب` أو `إلى حساب` في حركة يومية/فاتورة/وصفة تصنيع، تُمرَّر `allowedSetIds` في `context`، فتُقيَّد قائمة «فئة الحساب» في نافذة الإنشاء السريع على الفئات المسموحة فقط (وإذا كانت فئة واحدة فقط تُختار آلياً!). وبذلك نضمن **100%** أن الحساب الجديد يظهر فعلاً داخل القائمة الأب ويقبل الحفظ!
    - **حالة الصنف الموجود لكن بلا وحدات قياس:** عند اختيار صنف بلا وحدات في `dailyTransactionsPage` أو `vouchersPage` أو `productionDetailsPage`، يظهر بجانب رسالة التنبيه زر مباشر **`تعيين وحدة لهذا الصنف الآن`** يفتح مودال تعيين الوحدة الأساسية (تحديث صف `is_base: true` الفارغ) ويعود ليختار الوحدة تلقائياً وينقل المؤشر للكمية!
    - **حالة إضافة وحدة إضافية لصنف له وحدة أساسية:** من زر `+` بجانب قائمة `الوحدة`، يفتح مودال ربط وحدة فرعية لهذا الصنف تحديداً (معامل التحويل + الأسعار + إمكانية إنشاء اسم وحدة جديدة بـ `Alt+C` فوقه!).
-   - **حالة `multiSelect.js`:** دعم اختياري خفيف لخاصية `inlineCreate` في [multiSelect.js](file:///home/sasa/repos/MES/frontend/js/components/multiSelect.js) (تُستخدم في `allowed_from_sets` و`allowed_to_sets` داخل [operationTypesPage.js](file:///home/sasa/repos/MES/frontend/js/pages/operationTypesPage.js)!) بحيث يمكن إضافة فئة حساب جديدة مباشرة من القائمة المتعددة.
+   - **حالة `multiSelect.js`:** دعم اختياري خفيف لخاصية `inlineCreate` في [multiSelect.js](../frontend/js/components/multiSelect.js) (تُستخدم في `allowed_from_sets` و`allowed_to_sets` داخل [operationTypesPage.js](../frontend/js/pages/operationTypesPage.js)!) بحيث يمكن إضافة فئة حساب جديدة مباشرة من القائمة المتعددة.
    - **حالة الحقول المعتمدة على `<select>` أصلي:** ترقية الحقول العلائقية داخل النماذج من `<select>` عادي إلى `createSearchableSelect` (مثل الصنف، الوحدة، فئة الصنف، عائلة الصنف، فئة الحساب، المخزن، نوع العملية) لتحقيق **بحث فوري + `Alt+C` موحّد** في جميع الشاشات!
 
 ### 4.2 سجل الإنشاء الفوري الموحّد (`frontend/js/services/inlineCreateRegistry.js`)
@@ -309,7 +309,7 @@ inlineCreate: {
 - شاشة `#daily-transactions` تبقى مرجعاً تحليلياً تفصيلياً (سطر بسطر + أرصدة المخازن + العكسيات)، مع زر بارز **`+ فاتورة متعددة البنود`** وإجراء صف **`فتح الفاتورة كاملة`** يفتحها مباشرة داخل `#vouchers`.
 
 ### 5.2 الخلفية الذرّية المضادة للتكرار (`transactionBatches.pb.js`)
-بنفس المعمارية المجربة والموثقة في [productionBatches.pb.js](file:///home/sasa/repos/MES/backend/pb_hooks/productionBatches.pb.js) و[productionBatchRetention.js](file:///home/sasa/repos/MES/backend/pb_hooks/productionBatchRetention.js):
+بنفس المعمارية المجربة والموثقة في [productionBatches.pb.js](../backend/pb_hooks/productionBatches.pb.js) و[productionBatchRetention.js](../backend/pb_hooks/productionBatchRetention.js):
 
 1. **Migration جدول داخلي: `voucherBatchRequests`** (`listRule/viewRule/createRule/updateRule/deleteRule = null`):
    - `idempotency_key` (text, unique, max 120)
@@ -390,7 +390,7 @@ inlineCreate: {
 3. **قاعدة أمان محاسبية صارمة:** كيانات القواعد الحساسة (`operationTypes` و`accountsSets` من نوع `is_stock_holding`) **لا تُنشأ أبداً بقيم افتراضية صامتة** — تُعرض للمستخدم مع إجباره على تحديد `فئات الحسابات المسموحة` أو `يحمل مخزوناً` صراحةً!
 
 ### 6.2 واجهة معالج إنشاء النواقص (`frontend/js/components/missingEntitiesWizardModal.js`)
-تُفتح كـ **نافذة متداخلة فوق** [quickEntryGridModal.js](file:///home/sasa/repos/MES/frontend/js/components/quickEntryGridModal.js) أو [excelModal.js](file:///home/sasa/repos/MES/frontend/js/components/excelModal.js) دون إغلاقهما أو ضياع أي صف:
+تُفتح كـ **نافذة متداخلة فوق** [quickEntryGridModal.js](../frontend/js/components/quickEntryGridModal.js) أو [excelModal.js](../frontend/js/components/excelModal.js) دون إغلاقهما أو ضياع أي صف:
 
 ```mermaid
 flowchart LR
@@ -408,7 +408,7 @@ flowchart LR
   - **دعم أداة «تطبيق الفئة/القالب على الكل»:** مثلاً إذا كان هناك 40 صنف خام جديد في ملف الإكسل، يختار المستخدم الفئة `خامات` والقالب `أوزان كجم/جم` ويضغط «تطبيق على المحدد» في ثانيتين!
   - **حفظ الجزئي بأمان:** لو نجح إنشاء 18 عنصراً وفشل 2 (بسبب تضارب أو خطأ)، تبقى الـ 18 مربوطة تلقائياً في المصفوفة وتُعرض الـ 2 فقط للمعالجة!
   - **حفظ خريطة التسميات اختيارياً للجلسة:** إذا ربط المستخدم `"كيلو"` → `"كيلوجرام"` تُطبَّق على كل صفوف اللصق دفعة واحدة.
-- **التعديلات المطلوبة على [quickEntryEngine.js](file:///home/sasa/repos/MES/frontend/js/utils/quickEntryEngine.js) و[quickEntryGridModal.js](file:///home/sasa/repos/MES/frontend/js/components/quickEntryGridModal.js) و[excelModal.js](file:///home/sasa/repos/MES/frontend/js/components/excelModal.js):**
+- **التعديلات المطلوبة على [quickEntryEngine.js](../frontend/js/utils/quickEntryEngine.js) و[quickEntryGridModal.js](../frontend/js/components/quickEntryGridModal.js) و[excelModal.js](../frontend/js/components/excelModal.js):**
   - في `applyQuickEntryPasteMatrix`: الاحتفاظ بقيمة النص الخام غير المطابق داخل `unmatched` بدلاً من رميه (مع إبقاء الحقل فارغاً في الكائن المنطقي حتى يُعالج، وحفظ النص الخام داخل `rowMeta` لإعادة الربط بعد المعالج!).
   - في `quickEntryGridModal.js`:
     1. زر **«إنشاء النواقص الآن (N)»** داخل شريط تنبيه اللصق أو الفتح التلقائي الاختياري للمعالج.
@@ -432,7 +432,7 @@ flowchart LR
     2. مطابقة تامة مع `items.barcode` أو `items.item_code` ← يعيد الصنف + الوحدة الافتراضية (الذاكرة الذكية أو الوحدة الأساسية).
     3. لا توجد مطابقة ← تنبيه لطيف (Toast + نغمة اختيارية خفيفة عبر Web Audio API بدون ملفات صوت خارجية) + زر **`إنشاء صنف بهذا الباركود`** يفتح `itemCardModal` (`compact`) والباركود مملوء مسبقاً!
   - **سياسة تكرار المسح:** إذا مسح المستخدم نفس الباركود (`item + unit`) وهو موجود مسبقاً في الفاتورة وكان إعداد `barcode_increment_existing_line = true`، تزداد الكمية `+1` مع وميض تأكيد خفيف على السطر بدلاً من إنشاء سطر مكرر!
-- **ترقية [searchableSelect.js](file:///home/sasa/repos/MES/frontend/js/components/searchableSelect.js):** إضافة دعم `searchText` (أو البحث في `label + subLabel + code + barcode`) بحيث لو كتب المحاسب الكود أو الباركود أو جزءاً من اسم الصنف داخل أي قائمة بحث، يجده فوراً!
+- **ترقية [searchableSelect.js](../frontend/js/components/searchableSelect.js):** إضافة دعم `searchText` (أو البحث في `label + subLabel + code + barcode`) بحيث لو كتب المحاسب الكود أو الباركود أو جزءاً من اسم الصنف داخل أي قائمة بحث، يجده فوراً!
 - **دعم الطباعة/التصدير:** إضافة `item_code` و`barcode` كأعمدة اختيارية (`hideByDefault: true` حتى لا تزدحم الجداول الحالية!) في `itemsPage.js` و`itemUnitsRelationsPage.js`.
 
 ### 7.2 قوالب الفواتير المتكررة (`voucherTemplates`) + تكرار آخر فاتورة للطرف
@@ -454,7 +454,7 @@ flowchart LR
   - زر **`تكرار آخر فاتورة لهذا الطرف`**: بمجرد اختيار `من حساب` أو `إلى حساب` في الفاتورة (مثل مورد أو عميل)، يظهر زر لطيف يجلب بنود آخر فاتورة غير ملغاة معه (دون إنشاء قالب أصلاً!).
 
 ### 7.3 الذاكرة الذكية (`frontend/js/services/entryMemoryService.js`)
-توسيع وتطوير نمط `TX_MRU_STORAGE_KEY` الموجود فعلياً في [dailyTransactionsService.js](file:///home/sasa/repos/MES/frontend/js/services/dailyTransactionsService.js) (باستخدام `resolveStorage()` الآمنة):
+توسيع وتطوير نمط `TX_MRU_STORAGE_KEY` الموجود فعلياً في [dailyTransactionsService.js](../frontend/js/services/dailyTransactionsService.js) (باستخدام `resolveStorage()` الآمنة):
 - **ما تحفظه الذاكرة (محلياً بسعة محدودة LRU — بحد أقصى 500 مدخل حتى لا يمتلئ `localStorage` أبداً):**
   1. آخر `(from_account, to_account)` لكل `transaction_type` *(موجود حالياً — يُنقل للخدمة الموحدة مع توافق كامل!)*.
   2. آخر `(unit, price_list, last_manual_price, updated_at)` لكل مفتاح `(transaction_type, counterpartyAccountId, itemId)`.

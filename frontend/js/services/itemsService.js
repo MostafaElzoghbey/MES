@@ -107,7 +107,14 @@ export const itemsService = {
     });
   },
 
-  async saveWithUnits({ existingItemId = null, item = {}, baseUnit = null, subUnits = undefined, expectedSubUnitIds } = {}) {
+  async saveWithUnits({
+    existingItemId = null,
+    item = {},
+    baseUnit = null,
+    subUnits = undefined,
+    expectedSubUnitIds,
+    expectedBaseUnitId,
+  } = {}) {
     const hasOwn = (obj, key) =>
       Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined);
     const isEdit = Boolean(existingItemId);
@@ -156,8 +163,10 @@ export const itemsService = {
       );
     }
 
-    const req = { existingItemId, item: cleanItem, baseUnit: cleanBase };
+    const req = { existingItemId, item: cleanItem };
+    if (cleanBase && Object.keys(cleanBase).length > 0) req.baseUnit = cleanBase;
     if (expectedSubUnitIds !== undefined) req.expectedSubUnitIds = expectedSubUnitIds;
+    if (expectedBaseUnitId !== undefined) req.expectedBaseUnitId = expectedBaseUnitId;
     if (cleanSubs !== undefined) req.subUnits = cleanSubs;
     return pbClient.saveItemWithUnits(req);
   },

@@ -67,6 +67,7 @@ function installDomShim() {
     }
     get className() { return this.classList.toString(); }
     set className(v) { this.classList._sync(v); }
+    get firstChild() { return this.children[0] || null; }
     setAttribute(k, v) {
       this.attributes[k] = String(v);
       if (k === "class") this.classList._sync(v);
@@ -537,14 +538,49 @@ test("openItemUnitQuickModal renders non-positive optional base prices as blank 
   closeAllModals();
 });
 
-test("Arabic similarity respects numeric boundaries, precision and repeated synonyms", async () => {
+test("Arabic similarity respects numeric boundaries, precision, Arabic decimal separator, hamza-initial words, and repeated synonyms", async () => {
   const { computeNameSimilarity, extractNumericTokens } = await import("../frontend/js/utils/fuzzyArabic.js");
   assert.deepEqual(extractNumericTokens("٠٠٢.٥٠٠"), ["2.5"]);
+  assert.deepEqual(extractNumericTokens("٠٫٥"), ["0.5"]);
+  assert.deepEqual(extractNumericTokens("٥٫٠"), ["5"]);
+  assert.equal(computeNameSimilarity("لبن ٠٫٥ لتر", "لبن 0.5 لتر").matchType, "normalized");
+  assert.equal(computeNameSimilarity("لبن ٠٫٥ لتر", "لبن ٥٫٠ لتر").matchType, "none");
   assert.equal(computeNameSimilarity("جبن 2 50 جم", "جبن 250 جم").matchType, "none");
   assert.equal(computeNameSimilarity("عبوة 12345678901234560", "عبوة 12345678901234561").matchType, "none");
+  assert.equal(computeNameSimilarity("ألبان", "بان").matchType, "none");
+  assert.equal(computeNameSimilarity("اللبن", "لبن").matchType, "similar");
   const a = "كرتونة علبة 12";
   const b = "كرتونة زجاجة 12";
   for (const [left, right] of [[a, b], [b, a]]) {
     assert.equal(computeNameSimilarity(left, right, { useUnitSynonyms: true }).matchType, "none");
   }
+});
+
+test("openModal replace:true delegates returned close handle after async onBeforeClose resolves", async () => {
+  const { modalRoot } = installDomShim();
+  const { openModal, closeAllModals, getModalStackDepth } = await import("../frontend/js/components/modal.js");
+  closeAllModals();
+
+  let resolveGuard;
+  openModal({
+    title: "أول",
+    body: "body1",
+    onBeforeClose: () => new Promise((resolve) => { resolveGuard = resolve; }),
+  });
+  assert.equal(getModalStackDepth(), 1);
+
+  const closeReplacement = openModal({
+    title: "بديل",
+    body: "body2",
+    replace: true,
+  });
+
+  resolveGuard(true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(getModalStackDepth(), 1);
+  assert.equal(modalRoot.querySelector(".modal-title")?.textContent, "بديل");
+
+  const didClose = closeReplacement();
+  assert.equal(didClose, true);
+  assert.equal(getModalStackDepth(), 0);
 });

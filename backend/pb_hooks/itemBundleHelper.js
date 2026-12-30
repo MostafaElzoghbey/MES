@@ -134,9 +134,13 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
       }
       const hasUnit = Boolean(normalizeText(row.unit));
       const hasFactor = row.conversion_factor !== null && row.conversion_factor !== undefined && String(row.conversion_factor).trim() !== "";
-      const hasAnyPrice = PRICE_KEYS.some(
-        (m) => row[m.key] !== null && row[m.key] !== undefined && String(row[m.key]).trim() !== "" && Number(row[m.key]) > 0
-      );
+      const hasAnyPrice = PRICE_KEYS.some((m) => {
+        const rawVal = row[m.key];
+        if (rawVal === null || rawVal === undefined) return false;
+        const cleaned = toWesternDigits(String(rawVal)).replace(/,/g, "").trim();
+        if (!cleaned) return false;
+        return Number(cleaned) !== 0;
+      });
       const hasBc = Boolean(normalizeBarcode(row.barcode));
       const hasId = Boolean(normalizeText(row.id));
       if (hasId || hasUnit || hasFactor || hasAnyPrice || hasBc) {
@@ -224,6 +228,12 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
         if (!Array.isArray(expected) || expected.length !== existingSubRels.length
             || existingSubRels.some((rel) => !expected.includes(rel.id))) {
           throw new BadRequestError("تغيرت وحدات الصنف. أعد تحميل البيانات قبل الحفظ.");
+        }
+      }
+      if (hasField(payload, "expectedBaseUnitId")) {
+        const currentBaseUnitId = baseRel ? normalizeText(baseRel.getString("unit")) : "";
+        if (normalizeText(payload.expectedBaseUnitId) !== currentBaseUnitId) {
+          throw new BadRequestError("تغيرت الوحدة الأساسية للصنف. أعد تحميل البيانات قبل الحفظ.");
         }
       }
 
@@ -432,6 +442,32 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
   };
 }
 
+function extractBadRequestMessage(err) {
+  if (!err) return "";
+  if (err instanceof BadRequestError) {
+    return String(err.message || "بيانات الطلب غير صالحة.");
+  }
+  const value = typeof err.value === "function" ? err.value() : err.value;
+  if (value && (value.status === 400 || value.Status === 400 || value.name === "BadRequestError")) {
+    const valMsg = String(value.message || "").trim();
+    const errMsg = String(err.message || "").trim();
+    const cleanErrMsg = errMsg.startsWith("GoError: ") ? errMsg.slice("GoError: ".length).trim() : errMsg;
+    if (valMsg && valMsg !== "Something went wrong while processing your request.") return valMsg;
+    if (cleanErrMsg && cleanErrMsg !== "Something went wrong while processing your request.") return cleanErrMsg;
+    return valMsg || cleanErrMsg || "بيانات الطلب غير صالحة.";
+  }
+  if (err.status === 400 || err.Status === 400 || err.name === "BadRequestError") {
+    return String(err.message || "بيانات الطلب غير صالحة.");
+  }
+  // Goja wraps hook-thrown BadRequestError inside *router.ApiError when crossing txApp.save().
+  const msg = String(err.message || "");
+  if (msg.startsWith("GoError: ") && !/sqlite|database|syntax|internal|no such|panic/i.test(msg)) {
+    return msg.slice("GoError: ".length).trim() || "بيانات الطلب غير صالحة.";
+  }
+  return "";
+}
+
 module.exports = {
+  extractBadRequestMessage,
   saveItemWithUnitsTransaction,
 };

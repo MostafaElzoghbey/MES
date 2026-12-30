@@ -158,10 +158,9 @@ export function createRecipeLinesSectionEditor({
 
   const getAllowedSetIdsForSide = (side = "from") => {
     const opId = normalizeText(selectedOperationTypeId);
-    if (!opId) return undefined;
-    const op = (dataCtx.operationTypes || []).find(
-      (o) => normalizeText(o.id) === opId
-    );
+    const op = opId
+      ? (dataCtx.operationTypes || []).find((o) => normalizeText(o.id) === opId) || null
+      : (resolveProductionOperationRoles(dataCtx.operationTypes)[role]?.operationType || null);
     if (!op) return [];
     const raw = side === "from" ? op.allowed_from_sets : op.allowed_to_sets;
     return Array.isArray(raw) ? raw.filter(Boolean) : [];
@@ -1444,6 +1443,7 @@ export function openRecipeFormModal({
     restoreFocus,
     initialRestoreFocus,
     onBeforeClose: () => {
+      if (saving) return false;
       if (!isFormDirty()) return true;
       const now = Date.now();
       if (now <= dirtyCloseArmedUntil) return true;

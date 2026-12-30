@@ -761,6 +761,7 @@ export function openQuickEntryGridModal({
       fields.forEach((field, colIdx) => {
         const val = rowData[field.key] ?? "";
         let inputEl;
+        let cellControlNode = null;
 
         if (field.type === "boolean") {
           let currentBool = Boolean(val);
@@ -859,7 +860,7 @@ export function openQuickEntryGridModal({
           inputEl.dataset.row = String(rowIdx);
           inputEl.dataset.col = String(colIdx);
           inputEl.__multiSelect = multi;
-          var cellControlNode = el("div", {
+          cellControlNode = el("div", {
             className: `qe-cell-input qe-cell-input--multi ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
           }, [multi.element]);
           inputEl.addEventListener("mes:field-commit", () => {
@@ -958,7 +959,7 @@ export function openQuickEntryGridModal({
           inputEl.dataset.row = String(rowIdx);
           inputEl.dataset.col = String(colIdx);
           inputEl.__combo = combo;
-          var cellControlNode = el("div", {
+          cellControlNode = el("div", {
             className: `qe-cell-input qe-cell-input--combo ${isRO ? "qe-cell-input--readonly" : ""}`.trim(),
           }, [combo.element]);
           inputEl.addEventListener("mes:field-commit", () => {
@@ -1164,7 +1165,7 @@ export function openQuickEntryGridModal({
           }
         });
 
-        const tdContent = (field.type === "enum" || field.type === "multi-enum") ? cellControlNode : inputEl;
+        const tdContent = cellControlNode || inputEl;
         const cellTd = el("td", {
           className: "qe-cell-td",
           dataset: { row: String(rowIdx), col: String(colIdx) },

@@ -1,11 +1,12 @@
 import { el } from "../utils/dom.js";
 import { createIcon } from "../utils/icons.js";
-import { formatDateTime, formatNumber, normalizeText } from "../utils/format.js";
+import { formatDateTime, formatNumber, normalizeText, toWesternDigits } from "../utils/format.js";
+import { normalizeBarcodeValue } from "../utils/fuzzyArabic.js";
 import { itemsSetsService } from "../services/itemsSetsService.js";
 import { itemFamiliesService } from "../services/itemFamiliesService.js";
 import { unitsService } from "../services/unitsService.js";
 import { parseSubUnits, uomGroupsService } from "../services/uomGroupsService.js";
-import { itemUnitsRelationsService } from "../services/itemUnitsRelationsService.js";
+import { itemUnitsRelationsService, parseOptionalPrice } from "../services/itemUnitsRelationsService.js";
 import { itemsService, parseNetWeight, validateItemPayload } from "../services/itemsService.js";
 import { openItemCardModal } from "../components/itemCardModal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
@@ -74,9 +75,20 @@ export function createItemsPage(container) {
       upsert(state.uomGroups, rec);
       syncUomGroupOptions();
     }
-    if (Array.isArray(evt?.relations)) {
-      for (const rel of evt.relations) upsert(state.relations, rel);
+    const deletedIds = Array.isArray(evt?.meta?.deletedRelationIds)
+      ? new Set(evt.meta.deletedRelationIds)
+      : null;
+    const rels = Array.isArray(evt?.relations)
+      ? evt.relations
+      : Array.isArray(evt?.meta?.relations)
+        ? evt.meta.relations
+        : null;
+    if (deletedIds && deletedIds.size > 0) {
+      state.relations = state.relations.filter((rel) => !deletedIds.has(rel.id));
+    } else if (type === "item" && rec?.id && rels) {
+      state.relations = state.relations.filter((rel) => rel.item !== rec.id);
     }
+    for (const rel of rels || []) upsert(state.relations, rel);
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {
@@ -725,6 +737,73 @@ export function createItemsPage(container) {
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: لبن جاموسي خام" },
         {
+          key: "item_set",
+          label: "فئة الصنف",
+          type: "enum",
+          required: false,
+          options: itemSetSelectOptions,
+          placeholder: "بدون فئة (اختياري)...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "itemSet",
+            label: "إضافة فئة صنف",
+            getContext: () => ({ itemSets: state.itemSets }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.itemSets.some((s) => s.id === record.id)) state.itemSets.push(record);
+              syncItemSetOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "item_family",
+          label: "عائلة الصنف",
+          type: "enum",
+          required: false,
+          options: itemFamilySelectOptions,
+          placeholder: "بدون عائلة...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "itemFamily",
+            label: "إضافة عائلة صنف",
+            getContext: () => ({ itemFamilies: state.itemFamilies }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.itemFamilies.some((f) => f.id === record.id)) state.itemFamilies.push(record);
+              syncItemFamilyOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
+        { key: "item_code", label: "كود الصنف (SKU)", type: "text", required: false, unique: true, maxLength: 60, placeholder: "اختياري" },
+        { key: "barcode", label: "الباركود الرئيسي", type: "text", required: false, unique: true, maxLength: 80, placeholder: "اختياري" },
+        {
+          key: "uom_group",
+          label: "قالب الوحدات",
+          type: "enum",
+          required: false,
+          options: uomGroupSelectOptions,
+          placeholder: "بدون قالب (اختياري)...",
+          carryOver: true,
+          inlineCreate: createInlineCreateConfig({
+            entity: "uomGroup",
+            label: "إنشاء قالب وحدات",
+            getContext: () => ({
+              uomGroups: state.uomGroups,
+              units: state.units,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              if (!state.uomGroups.some((g) => g.id === record.id)) state.uomGroups.push(record);
+              syncUomGroupOptions();
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
           key: "base_unit",
           label: "الوحدة الأساسية",
           type: "enum",
@@ -745,8 +824,10 @@ export function createItemsPage(container) {
           }),
         },
         { key: "purchase_price", label: "سعر الشراء", type: "number", required: false, placeholder: "اختياري" },
-        { key: "wholesale_price", label: "سعر جملة", type: "number", required: false, placeholder: "اختياري" },
-        { key: "retail_price", label: "سعر قطاعي", type: "number", required: false, placeholder: "اختياري" },
+        { key: "retail_price", label: "سعر البيع قطاعي", type: "number", required: false, placeholder: "اختياري" },
+        { key: "wholesale_price", label: "سعر البيع جملة", type: "number", required: false, placeholder: "اختياري" },
+        { key: "special_price", label: "سعر خاص", type: "number", required: false, placeholder: "اختياري" },
+        { key: "base_barcode", label: "باركود الوحدة الأساسية", type: "text", required: false, unique: true, maxLength: 80, placeholder: "اختياري" },
         {
           key: "sub_units",
           label: "وحدات فرعية",
@@ -758,22 +839,36 @@ export function createItemsPage(container) {
             return `${formatNumber(valid.length, 0)} وحدة فرعية`;
           },
           renderPopoverContent: ({ container: host, value, onUpdate }) => {
+            const priceToDraft = (v) => {
+              if (v === null || v === undefined || v === "") return "";
+              const num = Number(v);
+              return Number.isFinite(num) && num > 0 ? String(num) : (String(v).trim() && Number(v) !== 0 ? String(v) : "");
+            };
             const drafts = (Array.isArray(value) ? value : []).map((l) => ({
               unit: normalizeText(l?.unit || ""),
               conversion_factor: l?.conversion_factor !== undefined && l?.conversion_factor !== null ? String(l.conversion_factor) : "",
-              purchase_price: l?.purchase_price ? String(l.purchase_price) : "",
-              wholesale_price: l?.wholesale_price ? String(l.wholesale_price) : "",
+              purchase_price: priceToDraft(l?.purchase_price),
+              retail_price: priceToDraft(l?.retail_price),
+              wholesale_price: priceToDraft(l?.wholesale_price),
+              special_price: priceToDraft(l?.special_price),
+              barcode: l?.barcode ? String(l.barcode) : "",
             }));
             if (drafts.length === 0) {
-              drafts.push({ unit: "", conversion_factor: "", purchase_price: "", wholesale_price: "" });
+              drafts.push({
+                unit: "",
+                conversion_factor: "",
+                purchase_price: "",
+                retail_price: "",
+                wholesale_price: "",
+                special_price: "",
+                barcode: "",
+              });
             }
             const cleanups = [];
             const wrap = el("div", { className: "qe-subunits-popover" });
 
             const emit = () => {
-              onUpdate(
-                drafts.map((d) => ({ ...d }))
-              );
+              onUpdate(drafts.map((d) => ({ ...d })));
             };
 
             const paint = () => {
@@ -818,15 +913,38 @@ export function createItemsPage(container) {
                     emit();
                   },
                 });
+                const barcodeInput = el("input", {
+                  className: "input ltr-num",
+                  type: "text",
+                  maxLength: 80,
+                  placeholder: "باركود الوحدة (اختياري)",
+                  value: d.barcode,
+                  onInput: () => {
+                    d.barcode = barcodeInput.value;
+                    emit();
+                  },
+                });
                 const purchaseInput = el("input", {
                   className: "input ltr-num",
                   type: "number",
                   step: "any",
                   min: "0",
-                  placeholder: "شراء",
+                  placeholder: "اختياري",
                   value: d.purchase_price,
                   onInput: () => {
                     d.purchase_price = purchaseInput.value;
+                    emit();
+                  },
+                });
+                const retailInput = el("input", {
+                  className: "input ltr-num",
+                  type: "number",
+                  step: "any",
+                  min: "0",
+                  placeholder: "اختياري",
+                  value: d.retail_price,
+                  onInput: () => {
+                    d.retail_price = retailInput.value;
                     emit();
                   },
                 });
@@ -835,10 +953,22 @@ export function createItemsPage(container) {
                   type: "number",
                   step: "any",
                   min: "0",
-                  placeholder: "جملة",
+                  placeholder: "اختياري",
                   value: d.wholesale_price,
                   onInput: () => {
                     d.wholesale_price = wholesaleInput.value;
+                    emit();
+                  },
+                });
+                const specialInput = el("input", {
+                  className: "input ltr-num",
+                  type: "number",
+                  step: "any",
+                  min: "0",
+                  placeholder: "اختياري",
+                  value: d.special_price,
+                  onInput: () => {
+                    d.special_price = specialInput.value;
                     emit();
                   },
                 });
@@ -855,23 +985,39 @@ export function createItemsPage(container) {
 
                 wrap.appendChild(
                   el("div", { className: "qe-subunits-row" }, [
-                    el("div", { className: "form-field" }, [
-                      el("label", { className: "form-label", text: "الوحدة الفرعية" }),
-                      uCombo.element,
+                    el("div", { className: "qe-subunits-row-top" }, [
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "الوحدة الفرعية" }),
+                        uCombo.element,
+                      ]),
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "معامل التحويل" }),
+                        factorInput,
+                      ]),
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "باركود الوحدة" }),
+                        barcodeInput,
+                      ]),
+                      rmBtn,
                     ]),
-                    el("div", { className: "form-field" }, [
-                      el("label", { className: "form-label", text: "المعامل" }),
-                      factorInput,
+                    el("div", { className: "qe-subunits-row-prices" }, [
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "سعر الشراء" }),
+                        purchaseInput,
+                      ]),
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "سعر البيع قطاعي" }),
+                        retailInput,
+                      ]),
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "سعر البيع جملة" }),
+                        wholesaleInput,
+                      ]),
+                      el("div", { className: "form-field" }, [
+                        el("label", { className: "form-label", text: "سعر خاص" }),
+                        specialInput,
+                      ]),
                     ]),
-                    el("div", { className: "form-field" }, [
-                      el("label", { className: "form-label", text: "شراء" }),
-                      purchaseInput,
-                    ]),
-                    el("div", { className: "form-field" }, [
-                      el("label", { className: "form-label", text: "جملة" }),
-                      wholesaleInput,
-                    ]),
-                    rmBtn,
                   ])
                 );
               });
@@ -881,7 +1027,15 @@ export function createItemsPage(container) {
                   type: "button",
                   className: "btn btn-secondary btn-sm",
                   onClick: () => {
-                    drafts.push({ unit: "", conversion_factor: "", purchase_price: "", wholesale_price: "" });
+                    drafts.push({
+                      unit: "",
+                      conversion_factor: "",
+                      purchase_price: "",
+                      retail_price: "",
+                      wholesale_price: "",
+                      special_price: "",
+                      barcode: "",
+                    });
                     paint();
                   },
                 }, [createIcon("plus", { size: 14 }), el("span", { text: "إضافة وحدة فرعية" })])
@@ -895,74 +1049,17 @@ export function createItemsPage(container) {
             };
           },
         },
-        {
-          key: "item_set",
-          label: "فئة الصنف",
-          type: "enum",
-          required: false,
-          options: itemSetSelectOptions,
-          placeholder: "بدون فئة (اختياري)...",
-          carryOver: true,
-          inlineCreate: createInlineCreateConfig({
-            entity: "itemSet",
-            label: "إضافة فئة صنف",
-            getContext: () => ({ itemSets: state.itemSets }),
-            onCreated: ({ record, select }) => {
-              if (!record?.id) return;
-              if (!state.itemSets.some((s) => s.id === record.id)) state.itemSets.push(record);
-              syncItemSetOptions();
-              select?.setValue(record.id, { emit: true });
-            },
-          }),
-        },
-        {
-          key: "item_family",
-          label: "عائلة الصنف",
-          type: "enum",
-          required: false,
-          options: itemFamilySelectOptions,
-          placeholder: "بدون عائلة...",
-          carryOver: true,
-          inlineCreate: createInlineCreateConfig({
-            entity: "itemFamily",
-            label: "إضافة عائلة صنف",
-            getContext: () => ({ itemFamilies: state.itemFamilies }),
-            onCreated: ({ record, select }) => {
-              if (!record?.id) return;
-              if (!state.itemFamilies.some((f) => f.id === record.id)) state.itemFamilies.push(record);
-              syncItemFamilyOptions();
-              select?.setValue(record.id, { emit: true });
-            },
-          }),
-        },
-        {
-          key: "uom_group",
-          label: "قالب الوحدات",
-          type: "enum",
-          required: false,
-          options: uomGroupSelectOptions,
-          placeholder: "بدون قالب (اختياري)...",
-          carryOver: true,
-          inlineCreate: createInlineCreateConfig({
-            entity: "uomGroup",
-            label: "إنشاء قالب وحدات",
-            getContext: () => ({
-              uomGroups: state.uomGroups,
-              units: state.units,
-              onMasterDataChanged: handleMasterDataChanged,
-            }),
-            onCreated: ({ record, select }) => {
-              if (!record?.id) return;
-              if (!state.uomGroups.some((g) => g.id === record.id)) state.uomGroups.push(record);
-              syncUomGroupOptions();
-              select?.setValue(record.id, { emit: true });
-            },
-          }),
-        },
-        { key: "net_weight", label: "الوزن الصافي", type: "number", required: false, placeholder: "اختياري" },
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       onFieldChange: (draft, key) => {
+        if (key === "base_unit") {
+          const group = state.uomGroups.find((g) => g.id === draft.uom_group);
+          if (group && normalizeText(draft.base_unit) !== normalizeText(group.base_unit)) {
+            draft.uom_group = "";
+            draft.sub_units = [];
+          }
+          return;
+        }
         if (key !== "uom_group" && key !== null) return;
         const group = state.uomGroups.find((g) => g.id === draft.uom_group);
         if (!group) {
@@ -980,20 +1077,65 @@ export function createItemsPage(container) {
         if (baseErr) return baseErr;
         const baseUnitId = normalizeText(record.base_unit);
         if (!baseUnitId) return "الوحدة الأساسية للصنف مطلوبة.";
+
+        const priceFields = [
+          ["purchase_price", "سعر الشراء"],
+          ["retail_price", "سعر البيع قطاعي"],
+          ["wholesale_price", "سعر البيع جملة"],
+          ["special_price", "سعر خاص"],
+        ];
+        for (const [key, label] of priceFields) {
+          const parsed = parseOptionalPrice(record[key]);
+          if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
+            return `${label} للوحدة الأساسية يجب أن يكون رقماً موجباً أو صفراً.`;
+          }
+        }
+
+        const seenBarcodes = new Map();
+        const registerBc = (raw, label) => {
+          const bc = normalizeBarcodeValue(raw || "");
+          if (!bc) return null;
+          if (bc.length > 80) return `باركود ${label} يجب ألا يتجاوز 80 حرفاً.`;
+          if (seenBarcodes.has(bc)) {
+            return `الباركود "${bc}" مكرر بين "${seenBarcodes.get(bc)}" و"${label}".`;
+          }
+          seenBarcodes.set(bc, label);
+          return null;
+        };
+        const bcErr1 = registerBc(record.barcode, "الصنف الرئيسي");
+        if (bcErr1) return bcErr1;
+        const bcErr2 = registerBc(record.base_barcode, "الوحدة الأساسية");
+        if (bcErr2) return bcErr2;
+
         const subs = Array.isArray(record.sub_units) ? record.sub_units : [];
         const seen = new Set([baseUnitId]);
         for (let i = 0; i < subs.length; i++) {
           const s = subs[i] || {};
           const u = normalizeText(s.unit);
-          const fStr = String(s.conversion_factor ?? "").trim();
-          if (!u && !fStr) continue;
+          const fStr = toWesternDigits(String(s.conversion_factor ?? "")).replace(/,/g, "").trim();
+          const hasAnyPrice = priceFields.some(([k]) => {
+            const p = s[k];
+            if (p === null || p === undefined) return false;
+            const cleaned = toWesternDigits(String(p)).replace(/,/g, "").trim();
+            return cleaned !== "" && Number(cleaned) !== 0;
+          });
+          const hasBc = Boolean(normalizeBarcodeValue(s.barcode || ""));
+          if (!u && !fStr && !hasAnyPrice && !hasBc) continue;
           if (!u) return `يرجى اختيار الوحدة الفرعية رقم ${i + 1}.`;
           if (seen.has(u)) return `الوحدة الفرعية رقم ${i + 1} مكررة أو مطابقة للوحدة الأساسية.`;
           seen.add(u);
-          const fNum = Number(fStr.replace(/,/g, ""));
+          const fNum = Number(fStr);
           if (!fStr || !Number.isFinite(fNum) || fNum <= 0) {
             return `معامل التحويل للوحدة الفرعية رقم ${i + 1} يجب أن يكون موجباً.`;
           }
+          for (const [key, label] of priceFields) {
+            const parsed = parseOptionalPrice(s[key]);
+            if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
+              return `${label} للوحدة الفرعية رقم ${i + 1} يجب أن يكون رقماً موجباً أو صفراً.`;
+            }
+          }
+          const subBcErr = registerBc(s.barcode, `الوحدة الفرعية رقم ${i + 1}`);
+          if (subBcErr) return subBcErr;
         }
         return null;
       },
@@ -1004,7 +1146,10 @@ export function createItemsPage(container) {
             unit: normalizeText(s.unit),
             conversion_factor: s.conversion_factor,
             purchase_price: s.purchase_price || 0,
+            retail_price: s.retail_price || 0,
             wholesale_price: s.wholesale_price || 0,
+            special_price: s.special_price || 0,
+            barcode: s.barcode || "",
           }));
         return itemsService.saveWithUnits({
           item: {
@@ -1012,6 +1157,8 @@ export function createItemsPage(container) {
             item_set: record.item_set || "",
             item_family: record.item_family || "",
             uom_group: record.uom_group || "",
+            item_code: record.item_code || "",
+            barcode: record.barcode || "",
             net_weight: record.net_weight || 0,
             notes: record.notes || "",
             is_active: true,
@@ -1019,8 +1166,10 @@ export function createItemsPage(container) {
           baseUnit: {
             unit: normalizeText(record.base_unit),
             purchase_price: record.purchase_price || 0,
-            wholesale_price: record.wholesale_price || 0,
             retail_price: record.retail_price || 0,
+            wholesale_price: record.wholesale_price || 0,
+            special_price: record.special_price || 0,
+            barcode: record.base_barcode || "",
           },
           subUnits: subs,
         }).then((bundle) => bundle.item);
@@ -1076,6 +1225,7 @@ export function createItemsPage(container) {
       loadItems();
     },
     destroy() {
+      unsubEntityCreated();
       dataTable.destroy();
     },
   };

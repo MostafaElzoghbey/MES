@@ -58,12 +58,17 @@ async function ensureList(provided, loader) {
   return loader();
 }
 
+function isOriginAlive(isAlive) {
+  return typeof isAlive !== "function" ? true : Boolean(isAlive());
+}
+
 export const INLINE_CREATE_ENTITIES = {
   unit: {
     label: "إضافة وحدة جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const units = await ensureList(context.units, () => unitsService.list());
+      if (!isOriginAlive(isAlive)) return null;
       return openUnitQuickModal({
         initialName: query,
         existingUnits: units,
@@ -82,8 +87,9 @@ export const INLINE_CREATE_ENTITIES = {
   itemSet: {
     label: "إضافة فئة صنف جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const itemSets = await ensureList(context.itemSets, () => itemsSetsService.list());
+      if (!isOriginAlive(isAlive)) return null;
       return openItemSetQuickModal({
         initialName: query,
         existingSets: itemSets,
@@ -102,8 +108,9 @@ export const INLINE_CREATE_ENTITIES = {
   itemFamily: {
     label: "إضافة عائلة صنف جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const itemFamilies = await ensureList(context.itemFamilies, () => itemFamiliesService.list());
+      if (!isOriginAlive(isAlive)) return null;
       return openItemFamilyQuickModal({
         initialName: query,
         existingFamilies: itemFamilies,
@@ -122,11 +129,12 @@ export const INLINE_CREATE_ENTITIES = {
   uomGroup: {
     label: "إنشاء قالب وحدات جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [uomGroups, units] = await Promise.all([
         ensureList(context.uomGroups, () => uomGroupsService.list()),
         ensureList(context.units, () => unitsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openUomGroupFormModal({
         initialName: query,
         existingGroups: uomGroups,
@@ -150,7 +158,7 @@ export const INLINE_CREATE_ENTITIES = {
   item: {
     label: "إنشاء صنف جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [items, itemSets, itemFamilies, units, uomGroups, relations] = await Promise.all([
         ensureList(context.items, () => itemsService.list()),
         ensureList(context.itemSets, () => itemsSetsService.list()),
@@ -159,6 +167,7 @@ export const INLINE_CREATE_ENTITIES = {
         ensureList(context.uomGroups, () => uomGroupsService.list()),
         ensureList(context.relations, () => itemUnitsRelationsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openItemCardModal({
         existingItem: context.existingItem || null,
         mode: context.mode || (context.existingItem ? "full" : "compact"),
@@ -196,11 +205,12 @@ export const INLINE_CREATE_ENTITIES = {
   itemUnitRelation: {
     label: "إضافة / تعيين وحدة للصنف",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [units, relations] = await Promise.all([
         ensureList(context.units, () => unitsService.list()),
         ensureList(context.relations, () => itemUnitsRelationsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openItemUnitQuickModal({
         item: context.item || null,
         itemId: context.itemId || "",
@@ -224,8 +234,9 @@ export const INLINE_CREATE_ENTITIES = {
   accountSet: {
     label: "إضافة فئة حساب جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const accountSets = await ensureList(context.accountSets, () => accountsSetsService.list());
+      if (!isOriginAlive(isAlive)) return null;
       return openAccountSetQuickModal({
         initialName: query,
         existingSets: accountSets,
@@ -246,11 +257,12 @@ export const INLINE_CREATE_ENTITIES = {
   account: {
     label: "إضافة حساب جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [accounts, accountSets] = await Promise.all([
         ensureList(context.accounts, () => accountsService.list()),
         ensureList(context.accountSets, () => accountsSetsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openAccountQuickModal({
         initialName: query,
         existingAccounts: accounts,
@@ -277,8 +289,9 @@ export const INLINE_CREATE_ENTITIES = {
   productionLine: {
     label: "إضافة خط إنتاج جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const lines = await ensureList(context.productionLines, () => productionLinesService.list());
+      if (!isOriginAlive(isAlive)) return null;
       return openProductionLineQuickModal({
         initialName: query,
         existingLines: lines,
@@ -297,12 +310,13 @@ export const INLINE_CREATE_ENTITIES = {
   operationType: {
     label: "إضافة نوع عملية جديد",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [operationTypes, accountSets, accounts] = await Promise.all([
         ensureList(context.operationTypes, () => operationTypesService.list()),
         ensureList(context.accountSets, () => accountsSetsService.list()),
         ensureList(context.accounts, () => accountsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openOperationTypeQuickModal({
         initialName: query,
         existingOperationTypes: operationTypes,
@@ -332,7 +346,7 @@ export const INLINE_CREATE_ENTITIES = {
   productionRecipe: {
     label: "إنشاء وصفة تصنيع جديدة",
     shortcut: "Alt+C",
-    async open({ query = "", context = {}, initialRestoreFocus = null, onResult }) {
+    async open({ query = "", context = {}, initialRestoreFocus = null, isAlive = null, onResult }) {
       const [
         existingRecords,
         items,
@@ -356,6 +370,7 @@ export const INLINE_CREATE_ENTITIES = {
         ensureList(context.itemFamilies, () => itemFamiliesService.list()),
         ensureList(context.uomGroups, () => uomGroupsService.list()),
       ]);
+      if (!isOriginAlive(isAlive)) return null;
       return openRecipeFormModal({
         initialName: query,
         existingRecords,
@@ -428,10 +443,12 @@ export function createInlineCreateConfig({
     allowEditSelected: Boolean(allowEditSelected),
     onCreate: ({ query = "", select = null, addValue = null, trigger = null, rowData = null } = {}) => {
       const context = typeof getContext === "function" ? (getContext({ query, trigger, rowData }) || {}) : {};
+      const wasConnected = Boolean(trigger && trigger.isConnected);
       def.open({
         query,
         context,
         initialRestoreFocus: trigger || null,
+        isAlive: () => (!wasConnected || Boolean(trigger?.isConnected)),
         onResult: (result) => {
           if (typeof onCreated === "function") {
             onCreated({ ...result, select, addValue, trigger, rowData });

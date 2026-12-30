@@ -2245,6 +2245,8 @@ export function createDataTable(config) {
             values: Array.isArray(val) ? val : [],
           });
           node.__multiSelect.setDisabled(isRO);
+        } else if (f.type === "lines" && typeof node.__syncSummary === "function") {
+          node.__syncSummary();
         } else if (f.type === "enum") {
           const opts = getQuickEntryFieldOptions(f, draft);
           const ph = typeof f.getPlaceholder === "function"
@@ -2273,12 +2275,73 @@ export function createDataTable(config) {
     }
 
     quickEntryFields.forEach((field) => {
-      if (field.type === "lines") return;
       const idx = inlineActiveFields.length;
       inlineActiveFields.push(field);
       let inputEl;
       let wrapperEl;
-      if (field.type === "boolean") {
+      if (field.type === "lines") {
+        const summarySpan = el("span", { className: "qe-lines-trigger__label" });
+        const caretSpan = el("span", { className: "qe-lines-trigger__badge", text: "تعديل ▾" });
+        const updateTriggerSummary = () => {
+          const curVal = Array.isArray(draft[field.key]) ? draft[field.key] : [];
+          const txt = typeof field.renderSummary === "function"
+            ? field.renderSummary(curVal, draft)
+            : `${curVal.length} سطر`;
+          summarySpan.textContent = txt;
+        };
+        const isRO = isQuickEntryFieldReadOnly(field, draft);
+        inputEl = el("button", {
+          type: "button",
+          className: `input qe-inline-input qe-lines-trigger ${isRO ? "input-readonly-auto" : ""}`.trim(),
+          disabled: isRO,
+          "aria-label": field.label,
+        }, [summarySpan, caretSpan]);
+        inputEl.__syncSummary = updateTriggerSummary;
+        updateTriggerSummary();
+        inputEl.addEventListener("click", () => {
+          if (isQuickEntryFieldReadOnly(field, draft)) return;
+          if (typeof field.renderPopoverContent !== "function") {
+            openBatchQuickEntryGrid();
+            return;
+          }
+          const host = el("div", { className: "qe-inline-lines-modal-body" });
+          const cleanup = field.renderPopoverContent({
+            container: host,
+            value: Array.isArray(draft[field.key]) ? draft[field.key] : [],
+            rowData: draft,
+            onUpdate: (nextVal) => {
+              draft[field.key] = Array.isArray(nextVal) ? nextVal : [];
+              updateTriggerSummary();
+              if (!errorEl.hidden) errorEl.hidden = true;
+              if (typeof quickEntry.onFieldChange === "function") {
+                quickEntry.onFieldChange(draft, field.key);
+                syncInlineFieldsInDom(idx);
+              }
+            },
+          });
+          const doneBtn = el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "تم",
+            onClick: () => closeLinesModal(),
+          });
+          const closeLinesModal = openModal({
+            title: field.label || "تفاصيل السطور",
+            wide: true,
+            variant: "form",
+            stackKey: `qe-inline-lines:${field.key}`,
+            restoreFocus: true,
+            initialRestoreFocus: inputEl,
+            body: [host],
+            footerEnd: [doneBtn],
+            onClose: () => {
+              if (typeof cleanup === "function") cleanup();
+              updateTriggerSummary();
+            },
+          });
+        });
+        wrapperEl = inputEl;
+      } else if (field.type === "boolean") {
         let currentBool = Boolean(draft[field.key]);
         const trueLabel = field.trueLabel || "نعم";
         const falseLabel = field.falseLabel || "لا";
@@ -2528,6 +2591,16 @@ export function createDataTable(config) {
           e.preventDefault();
           carryToggleBtn.click();
           return;
+        }
+        if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (field.type === "enum" || field.type === "multi-enum")) {
+          if (inputEl.__combo || inputEl.__multiSelect) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (inputEl.getAttribute("aria-expanded") !== "true") {
+              inputEl.click();
+            }
+            return;
+          }
         }
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           const isRtl = getComputedStyle(bar).direction === "rtl";

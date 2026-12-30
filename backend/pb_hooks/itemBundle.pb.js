@@ -12,18 +12,20 @@
 routerAdd("POST", "/api/items-with-units", (e) => {
   const info = typeof e.requestInfo === "function" ? e.requestInfo() : e.requestInfo;
   const body = (info && info.body) || {};
+  const { saveItemWithUnitsTransaction, extractBadRequestMessage } = require(`${__hooks}/itemBundleHelper.js`);
 
   try {
-    const { saveItemWithUnitsTransaction } = require(`${__hooks}/itemBundleHelper.js`);
     const result = saveItemWithUnitsTransaction($app, {
       existingItemId: null,
       payload: body,
     });
     return e.json(200, result);
   } catch (err) {
-    const message =
-      err && err.message ? String(err.message) : "تعذر حفظ الصنف ووحداته بسبب خطأ في الخادم.";
-    return e.json(400, { message });
+    const badReqMsg = extractBadRequestMessage(err);
+    if (badReqMsg) {
+      return e.json(400, { message: badReqMsg });
+    }
+    return e.json(500, { message: "تعذر حفظ الصنف ووحداته بسبب خطأ غير متوقع في الخادم." });
   }
 });
 
@@ -36,17 +38,20 @@ routerAdd("PUT", "/api/items-with-units/{id}", (e) => {
     return e.json(400, { message: "معرّف الصنف مطلوب." });
   }
 
+  const { saveItemWithUnitsTransaction, extractBadRequestMessage } = require(`${__hooks}/itemBundleHelper.js`);
+
   try {
-    const { saveItemWithUnitsTransaction } = require(`${__hooks}/itemBundleHelper.js`);
     const result = saveItemWithUnitsTransaction($app, {
       existingItemId: itemId,
       payload: body,
     });
     return e.json(200, result);
   } catch (err) {
-    const message =
-      err && err.message ? String(err.message) : "تعذر تحديث الصنف ووحداته بسبب خطأ في الخادم.";
-    return e.json(400, { message });
+    const badReqMsg = extractBadRequestMessage(err);
+    if (badReqMsg) {
+      return e.json(400, { message: badReqMsg });
+    }
+    return e.json(500, { message: "تعذر تحديث الصنف ووحداته بسبب خطأ غير متوقع في الخادم." });
   }
 });
 

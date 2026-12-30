@@ -71,6 +71,7 @@ export function createItemUnitsRelationsPage(container) {
     }
     for (const rel of rels || []) upsert(state.relations, rel);
     syncSelectOptions();
+    if (slotsMounted) render();
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {

@@ -220,6 +220,7 @@ export class PocketBaseClient {
     baseUnit = null,
     subUnits = undefined,
     expectedSubUnitIds = undefined,
+    expectedBaseUnitId = undefined,
   } = {}) {
     const isEdit = Boolean(existingItemId);
     const path = isEdit
@@ -229,6 +230,7 @@ export class PocketBaseClient {
     if (baseUnit !== null && baseUnit !== undefined) body.baseUnit = baseUnit;
     if (subUnits !== undefined) body.subUnits = subUnits;
     if (expectedSubUnitIds !== undefined) body.expectedSubUnitIds = expectedSubUnitIds;
+    if (expectedBaseUnitId !== undefined) body.expectedBaseUnitId = expectedBaseUnitId;
     return this.request(path, {
       method: isEdit ? "PUT" : "POST",
       body: JSON.stringify(body),

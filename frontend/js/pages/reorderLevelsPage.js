@@ -52,7 +52,10 @@ export function createReorderLevelsPage(container) {
     const type = evt?.type || evt?.entity;
     const rec = evt?.record;
     if (rec?.id) {
-      if (type === "accountSet") upsertInList(state.accountSets, rec);
+      if (type === "accountSet") {
+        upsertInList(state.accountSets, rec);
+        state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+      }
       if (type === "account") {
         upsertInList(state.allAccounts, rec);
         state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
@@ -61,12 +64,21 @@ export function createReorderLevelsPage(container) {
       if (type === "unit") upsertInList(state.units, rec);
       if (type === "itemUnitRelation") upsertInList(state.itemUnitsRelations, rec);
     }
+    const deletedIds = Array.isArray(evt?.meta?.deletedRelationIds)
+      ? new Set(evt.meta.deletedRelationIds)
+      : null;
     const rels = Array.isArray(evt?.relations)
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) upsertInList(state.itemUnitsRelations, rel);
+        : null;
+    if (deletedIds && deletedIds.size > 0) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => !deletedIds.has(rel.id));
+    } else if (type === "item" && rec?.id && rels) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => rel.item !== rec.id);
+    }
+    for (const rel of rels || []) upsertInList(state.itemUnitsRelations, rel);
+    syncOptions();
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {
