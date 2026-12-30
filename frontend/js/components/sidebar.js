@@ -10,6 +10,7 @@ export const NAV_SECTIONS = [
     title: "العمليات اليومية والمخازن",
     items: [
       { id: "daily-transactions", label: "الحركات اليومية", icon: "swap", status: "live" },
+      { id: "vouchers", label: "الفواتير والمستندات", icon: "receipt", status: "live" },
       { id: "warehouses", label: "المخازن والجرد", icon: "warehouse", status: "soon" },
       { id: "reorder-levels", label: "حدود الطلب للمخازن", icon: "alert", status: "live" },
       { id: "treasury", label: "المقبوضات والمدفوعات", icon: "wallet", status: "soon" },

@@ -55,11 +55,12 @@ import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { PENDING_TX_FILTER_KEY, PENDING_VOUCHER_ACTION_KEY } from "../services/vouchersService.js";
 
 /**
  * شاشة إدارة الحركات اليومية (Daily Transactions Ledger & Stock Balances Screen).
  */
-export function createDailyTransactionsPage(container) {
+export function createDailyTransactionsPage(container, { navigate = null } = {}) {
   const state = {
     activeTab: "ledger", // "ledger" | "balances"
     records: [],
@@ -3165,6 +3166,25 @@ export function createDailyTransactionsPage(container) {
         });
       }
 
+      if (rec.transaction_number && typeof navigate === "function") {
+        actions.push({
+          id: "openFullVoucher",
+          label: "فتح الفاتورة كاملة",
+          icon: "receipt",
+          onSelect: () => {
+            try {
+              sessionStorage.setItem(
+                PENDING_VOUCHER_ACTION_KEY,
+                JSON.stringify({ transactionNumber: rec.transaction_number, mode: "view" })
+              );
+            } catch (_) {
+              // ignore storage errors
+            }
+            navigate("vouchers");
+          },
+        });
+      }
+
       if (rec.status === "معتمد") {
         if (!hasActiveReversal(rec.id)) {
           actions.push({
@@ -3940,6 +3960,21 @@ export function createDailyTransactionsPage(container) {
         el(
           "a",
           {
+            href: "#vouchers",
+            className: "btn btn-primary btn-sm",
+            title: "فتح شاشة الفواتير متعددة البنود فائقة السرعة",
+            onClick: (e) => {
+              if (typeof navigate === "function") {
+                e.preventDefault();
+                navigate("vouchers");
+              }
+            },
+          },
+          [createIcon("receipt", { size: 14 }), el("span", { text: "فاتورة متعددة البنود" })]
+        ),
+        el(
+          "a",
+          {
             href: "#operation-types",
             className: "btn btn-ghost btn-sm tx-presets-bar__manage",
             title: "تخصيص أنواع العمليات والحسابات الافتراضية والاختصارات السريعة",
@@ -4139,7 +4174,20 @@ export function createDailyTransactionsPage(container) {
   return {
     mount() {
       ensureSlots();
-      loadData();
+      loadData().then(() => {
+        try {
+          const pendingTx = sessionStorage.getItem(PENDING_TX_FILTER_KEY);
+          if (pendingTx) {
+            sessionStorage.removeItem(PENDING_TX_FILTER_KEY);
+            state.activeTab = "ledger";
+            dataTable.clearAllFilters();
+            dataTable.setSearch(pendingTx);
+            render();
+          }
+        } catch (_) {
+          // ignore storage errors
+        }
+      });
     },
     destroy() {
       dataTable.destroy();

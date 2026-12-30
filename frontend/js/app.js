@@ -18,6 +18,7 @@ import { PENDING_PRODUCTION_RECIPE_KEY, createProductionPage } from "./pages/pro
 import { createReorderLevelsPage } from "./pages/reorderLevelsPage.js";
 import { createSystemSettingsPage } from "./pages/systemSettingsPage.js";
 import { createUnitsPage } from "./pages/unitsPage.js";
+import { createVouchersPage } from "./pages/vouchersPage.js";
 import {
   applyKpisVisible,
   getStoredKpisVisible,
@@ -107,7 +108,12 @@ const ROUTES = {
   "daily-transactions": {
     title: "الحركات اليومية",
     subtitle: "دفتر الحركات اليومية الموحد لفواتير البيع والشراء وعمليات الإنتاج والنقل المخزني والتسويات",
-    createPage: createDailyTransactionsPage,
+    createPage: (el, ctx) => createDailyTransactionsPage(el, { navigate: ctx?.navigate }),
+  },
+  vouchers: {
+    title: "الفواتير والمستندات",
+    subtitle: "شاشة إدخال الفواتير متعددة البنود فائقة السرعة والترحيل الذرّي إلى دفتر الحركات اليومية",
+    createPage: (el, ctx) => createVouchersPage(el, { navigate: ctx?.navigate }),
   },
   "operation-types": {
     title: "أنواع العمليات وقواعد التوجيه",

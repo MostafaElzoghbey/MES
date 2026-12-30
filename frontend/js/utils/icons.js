@@ -328,6 +328,12 @@ const ICON_PATHS = {
     ["path", { d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" }],
     ["path", { d: "M7 3v4a1 1 0 0 0 1 1h7" }],
   ],
+  receipt: [
+    ["path", { d: "M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" }],
+    ["path", { d: "M8 7h8" }],
+    ["path", { d: "M8 11h8" }],
+    ["path", { d: "M8 15h5" }],
+  ],
 };
 
 export function createIcon(name, { size = 18, className = "" } = {}) {
