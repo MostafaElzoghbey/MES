@@ -54,16 +54,6 @@ export function createSearchableSelect({
   const valueLabelEl = el("span", {
     className: "searchable-select__label",
   });
-  const clearBtn = el(
-    "button",
-    {
-      type: "button",
-      className: "searchable-select__clear",
-      tabIndex: -1,
-      "aria-label": "مسح الاختيار",
-    },
-    [createIcon("close", { size: 13 })]
-  );
   const arrowEl = el(
     "span",
     { className: "searchable-select__arrow", "aria-hidden": "true" },
@@ -81,7 +71,7 @@ export function createSearchableSelect({
       "aria-required": required ? "true" : "false",
       "aria-label": ariaLabel || currentPlaceholder,
     },
-    [valueLabelEl, clearBtn, arrowEl]
+    [valueLabelEl, arrowEl]
   );
 
   const hiddenInput = el("input", {
@@ -255,7 +245,6 @@ export function createSearchableSelect({
     trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
     hiddenInput.disabled = isDisabled;
     hiddenInput.value = currentValue;
-    clearBtn.hidden = isDisabled || required || !hasVal;
   }
 
   function positionPopover() {
@@ -319,6 +308,26 @@ export function createSearchableSelect({
       const hay = normalizeSearchKey(`${opt.label} ${opt.subLabel} ${opt.searchText}`);
       return hay.includes(query);
     });
+
+    if (!required && !isDisabled && currentValue && !query && !normalizedOptions.some((o) => o.value === "")) {
+      const clearRow = el(
+        "button",
+        {
+          type: "button",
+          role: "option",
+          "aria-selected": "false",
+          className: "searchable-select__option searchable-select__option--clear",
+          onClick: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            selectValue("", { emit: true });
+            close({ restoreFocus: true });
+          },
+        },
+        [el("span", { className: "searchable-select__option-main", text: "— إلغاء الاختيار —" })]
+      );
+      listEl.appendChild(clearRow);
+    }
 
     syncCreateFooter(rawQuery);
 
@@ -495,13 +504,6 @@ export function createSearchableSelect({
       onChange(currentValue, findOption(currentValue));
     }
   }
-
-  clearBtn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    selectValue("", { emit: true });
-    if (isOpen) renderOptionsList();
-  });
 
   trigger.addEventListener("click", (e) => {
     e.preventDefault();

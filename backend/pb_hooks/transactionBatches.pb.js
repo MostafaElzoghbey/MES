@@ -66,6 +66,7 @@ routerAdd("POST", "/api/transaction-batches", (e) => {
 
   let replayResult = null;
   const created = [];
+  let warnings = [];
   let assignedTxNumber = requestedTxNumber;
 
   try {
@@ -149,6 +150,9 @@ routerAdd("POST", "/api/transaction-batches", (e) => {
         created.push(rec.publicExport());
       }
 
+      const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
+      warnings = collectBatchNegativeStockWarnings(txApp, created);
+
       if (idempotencyKey) {
         const reqCol = txApp.findCollectionByNameOrId("voucherBatchRequests");
         if (!reqCol) {
@@ -192,6 +196,7 @@ routerAdd("POST", "/api/transaction-batches", (e) => {
     createdRecords: created,
     transactionNumber: assignedTxNumber,
     lineCount: created.length,
+    warnings,
     idempotencyKey: idempotencyKey || undefined,
     replayed: false,
   });
@@ -232,6 +237,7 @@ routerAdd("PUT", "/api/transaction-batches/{transactionNumber}", (e) => {
 
   let savedRecords = [];
   let deletedIds = [];
+  let warnings = [];
 
   try {
     $app.runInTransaction((txApp) => {
@@ -359,6 +365,10 @@ routerAdd("PUT", "/api/transaction-batches/{transactionNumber}", (e) => {
         const rec = savedByPayloadIndex.get(i);
         if (rec) savedRecords.push(rec.publicExport());
       }
+      if (targetStatus === "معتمد") {
+        const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
+        warnings = collectBatchNegativeStockWarnings(txApp, savedRecords);
+      }
     });
   } catch (err) {
     const status = (err && err.status) || 400;
@@ -378,6 +388,7 @@ routerAdd("PUT", "/api/transaction-batches/{transactionNumber}", (e) => {
     transactionNumber: txNo,
     lineCount: savedRecords.length,
     status: targetStatus,
+    warnings,
   });
 });
 
@@ -393,6 +404,7 @@ routerAdd("POST", "/api/transaction-batches/{transactionNumber}/approve", (e) =>
   const expectedUpdatedMap = body.expectedUpdatedMap || null;
 
   let approvedRecords = [];
+  let warnings = [];
 
   try {
     $app.runInTransaction((txApp) => {
@@ -432,6 +444,8 @@ routerAdd("POST", "/api/transaction-batches/{transactionNumber}/approve", (e) =>
         }
         approvedRecords.push(rec.publicExport());
       }
+      const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
+      warnings = collectBatchNegativeStockWarnings(txApp, approvedRecords);
     });
   } catch (err) {
     const status = (err && err.status) || 400;
@@ -449,6 +463,7 @@ routerAdd("POST", "/api/transaction-batches/{transactionNumber}/approve", (e) =>
     records: approvedRecords,
     transactionNumber: txNo,
     approvedCount: approvedRecords.length,
+    warnings,
   });
 });
 

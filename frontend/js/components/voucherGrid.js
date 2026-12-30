@@ -33,7 +33,6 @@ export function createVoucherGrid({
   getMasterData,
   getEditingTxNumber = () => "",
   showNotesColumn = false,
-  skipSingleUnit = true,
   onMutated = null,
   onMasterDataChanged = null,
   onShowToast = null,
@@ -46,7 +45,6 @@ export function createVoucherGrid({
   let rowErrorsByIndex = new Map();
   let stockResult = { showStockColumn: false, mode: "none", lineStock: [], shortageCount: 0 };
   let notesVisible = Boolean(showNotesColumn);
-  let skipSingle = Boolean(skipSingleUnit);
   let itemOptionsCache = { ref: null, len: -1, options: [] };
   let rowNodeRefs = []; // [{ tr, cells, errorRow }]
 
@@ -204,8 +202,9 @@ export function createVoucherGrid({
         }),
         info.isShort
           ? el("span", {
-              className: "vg-stock-rem ltr-num",
-              text: `عجز: ${formatNumber(Math.abs(info.remaining), 3)}`,
+              className: "vg-stock-rem",
+              title: "سيُسمح بالحفظ مع تنبيه برصيد سالب",
+              text: `سيصبح سالباً (${formatNumber(info.remaining, 3)})`,
             })
           : null,
       ]);
@@ -240,7 +239,12 @@ export function createVoucherGrid({
           ])
         );
       } else {
-        td.appendChild(el("span", { className: "vg-placeholder", text: "اختر أو ابحث عن صنف... (Alt+C)" }));
+        td.appendChild(
+          el("span", { className: "vg-placeholder" }, [
+            el("span", { text: "اختر أو ابحث عن صنف..." }),
+            el("span", { className: "shortcut-hint", text: " (Alt+C)" }),
+          ])
+        );
       }
       return;
     }
@@ -470,7 +474,7 @@ export function createVoucherGrid({
       activateCell(rowIdx, "unit");
       return;
     }
-    if (skipSingle && linked.length === 1) {
+    if (linked.length === 1) {
       activateCell(rowIdx, "quantity");
       return;
     }
@@ -654,7 +658,7 @@ export function createVoucherGrid({
       const sel = createSearchableSelect({
         options: unitOpts,
         value: line.unit || "",
-        placeholder: unitOpts.length === 0 ? "بلا وحدة — Alt+C للتعيين" : "اختر الوحدة...",
+        placeholder: unitOpts.length === 0 ? "بلا وحدة — اختر أو أضف وحدة" : "اختر الوحدة...",
         searchPlaceholder: "ابحث عن الوحدة...",
         gridMode: true,
         minPopoverWidth: 230,
@@ -1113,9 +1117,6 @@ export function createVoucherGrid({
     setNotesVisible: (next) => {
       notesVisible = Boolean(next);
       renderAllRows();
-    },
-    setSkipSingleUnit: (next) => {
-      skipSingle = Boolean(next);
     },
     invalidateMasterData: () => {
       invalidateItemOptionsCache();

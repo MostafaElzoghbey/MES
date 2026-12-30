@@ -136,6 +136,7 @@ export function createProductionPage(container) {
   let activeDateControl = null;
   let footerRefs = null;
   let workbenchErrorEl = null;
+  let stockWarningBannerEl = null;
 
   // Inline changes invalidate the maps; loadData replaces the arrays.
   let cachedNameMaps = null;
@@ -297,6 +298,7 @@ export function createProductionPage(container) {
     activeDateControl = null;
     footerRefs = null;
     workbenchErrorEl = null;
+    stockWarningBannerEl = null;
   }
 
   function createStockStatusNode(stockLookup, line) {
@@ -312,17 +314,41 @@ export function createProductionPage(container) {
         text: `${formatNumber(available, 3)} ${getUnitName(line.unit)}`,
       }),
       isShort
-        ? el("span", { className: "prod-stock-short-tag", text: "تجاوز الرصيد" })
+        ? el("span", {
+            className: "prod-stock-short-tag",
+            title: "سيُسمح بالترحيل مع تنبيه برصيد سالب",
+            text: "سيصبح سالباً",
+          })
         : null,
     ]);
   }
 
   function refreshLiveStockIndicators() {
     const stockLookup = getStockLookup();
+    let shortCount = 0;
 
     for (const binding of [...inputDomBindings, ...packagingDomBindings]) {
       const nextNode = createStockStatusNode(stockLookup, binding.line);
       binding.stockSlot.replaceChildren(nextNode);
+      if (batch.status === "معتمد" && stockLookup && stockLookup.isWarehouseAccount(binding.line.from_account)) {
+        const available = stockLookup.getAvailableInUnit(binding.line.from_account, binding.line.item, binding.line.unit);
+        const qty = Number(binding.line.quantity) || 0;
+        if (qty > available + 1e-6) shortCount += 1;
+      }
+    }
+
+    if (stockWarningBannerEl) {
+      if (shortCount > 0) {
+        stockWarningBannerEl.hidden = false;
+        stockWarningBannerEl.replaceChildren(
+          createIcon("alert", { size: 16 }),
+          el("span", {
+            text: `تنبيه رصيد سالب: يوجد (${formatNumber(shortCount, 0)}) بند خامات/تعبئة كميته المطلوبة تتجاوز الرصيد المتاح حالياً. سيُسمح بترحيل عملية الإنتاج مع تسجيل رصيد سالب للمراجعة.`,
+          })
+        );
+      } else {
+        stockWarningBannerEl.hidden = true;
+      }
     }
   }
 
@@ -938,6 +964,10 @@ export function createProductionPage(container) {
       }),
     ]);
 
+    stockWarningBannerEl = el("div", { className: "stock-warning-banner", role: "status", hidden: true });
+    hostEl.appendChild(stockWarningBannerEl);
+    refreshLiveStockIndicators();
+
     hostEl.appendChild(
       el("section", { className: "prod-workbench-footer" }, [
         el("div", { className: "prod-summary-pills" }, [
@@ -1005,16 +1035,6 @@ export function createProductionPage(container) {
       workbenchErrorEl.hidden = true;
     }
 
-    if (Array.isArray(validation.warnings) && validation.warnings.length > 0) {
-      showToast(
-        validation.warnings.length === 1
-          ? validation.warnings[0]
-          : `تنبيهات رصيد (${formatNumber(validation.warnings.length, 0)}): ${validation.warnings[0]}`,
-        "warning",
-        6000
-      );
-    }
-
     state.submitting = true;
     const saveBtnLabelEl = saveBtn?.querySelector("span") || null;
     if (saveBtn) saveBtn.disabled = true;
@@ -1056,6 +1076,21 @@ export function createProductionPage(container) {
         "success",
         4500
       );
+
+      const serverWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
+      const fallbackWarnings = Array.isArray(validation?.warnings) ? validation.warnings : [];
+      const combinedWarnings = serverWarnings.length > 0
+        ? serverWarnings.map((w) => w?.message || String(w))
+        : fallbackWarnings;
+      if (combinedWarnings.length > 0) {
+        showToast(
+          combinedWarnings.length === 1
+            ? combinedWarnings[0]
+            : `${combinedWarnings[0]} (+${formatNumber(combinedWarnings.length - 1, 0)} تنبيهات أخرى)`,
+          "warning",
+          6500
+        );
+      }
 
       const draftWasEditedDuringSubmit = batch.draftGeneration !== submittedGeneration;
       if (!draftWasEditedDuringSubmit) {

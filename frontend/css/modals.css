@@ -2743,10 +2743,6 @@ html[data-modal-style="split-receipt"] .modal-dialog--stylable.modal-dialog--nes
   box-shadow: inset 0 0 0 2px var(--color-primary);
 }
 
-.qe-cell-input--combo .searchable-select__clear {
-  display: none;
-}
-
 .searchable-select.qe-inline-input {
   height: 38px;
 }

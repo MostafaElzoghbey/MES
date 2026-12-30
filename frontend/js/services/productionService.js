@@ -561,11 +561,10 @@ export function validateProductionBatchLines({
         const currentBase = stockLookup.getBaseBalance(txBody.from_account, txBody.item);
         if (currentBase + 1e-6 < neededBase) {
           const availableInUnit = stockLookup.getAvailableInUnit(txBody.from_account, txBody.item, txBody.unit);
-          // Warning only: the server replays the chronological ledger and
-          // is the sole stock authority (same rule as daily transactions).
-          // A current-balance hard gate here misjudges backdated batches.
+          // Warning only: negative stock balances are allowed system-wide
+          // with clear non-blocking warnings surfaced to the user.
           warnings.push(
-            `${rowLabel} (${itemName}): تنبيه رصيد حالي (${availableInUnit}) أقل من المطلوب (${qty})؛ سيتحقق الخادم من رصيد تاريخ العملية عند الحفظ.`
+            `${rowLabel} (${itemName}): تنبيه رصيد سالب — المتاح حالياً (${availableInUnit}) أقل من المطلوب (${qty}). سيُسمح بالترحيل وسيصبح الرصيد سالباً.`
           );
         }
       }

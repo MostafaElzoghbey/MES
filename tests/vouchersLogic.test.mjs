@@ -404,3 +404,40 @@ test("buildVoucherPrintHtml escapes XSS payloads and renders official RTL A4 lay
   assert.doesNotMatch(html, /<img src=x/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
 });
+
+test("Phase 3 UI polish: no global X clear button, clean voucher controls, and shortcut-hint compliance", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+
+  const ss = read("frontend/js/components/searchableSelect.js");
+  assert.doesNotMatch(ss, /searchable-select__clear/);
+  const compCss = read("frontend/css/components.css");
+  assert.doesNotMatch(compCss, /\.searchable-select__clear/);
+  const modalsCss = read("frontend/css/modals.css");
+  assert.doesNotMatch(modalsCss, /\.searchable-select__clear/);
+
+  const vp = read("frontend/js/pages/vouchersPage.js");
+  assert.doesNotMatch(vp, /ملاحظات عامة للفاتورة/);
+  assert.doesNotMatch(vp, /صنف جديد \(F2\)/);
+  assert.doesNotMatch(vp, /تخطي الوحدة المفردة/);
+  assert.doesNotMatch(vp, /تكرار السطر \(Ctrl\+D\)/);
+  assert.doesNotMatch(vp, /btn btn-ghost btn-sm[\s\S]{0,180}اعتماد وطباعة/);
+  assert.match(vp, /إضافة ملاحظات/);
+  assert.match(vp, /voucher-grid-add-bar__hints shortcut-hint/);
+  assert.match(vp, /modal-kbd/);
+  assert.match(vp, /تنبيه رصيد سالب/);
+
+  const vg = read("frontend/js/components/voucherGrid.js");
+  assert.doesNotMatch(vg, /skipSingleUnit/);
+  assert.doesNotMatch(vg, /setSkipSingleUnit/);
+  assert.match(vg, /shortcut-hint/);
+  assert.match(vg, /سيصبح سالباً/);
+
+  const vcss = read("frontend/css/vouchers.css");
+  assert.doesNotMatch(vcss, /nth-child\(4n \+ 3\)/);
+  assert.match(vcss, /td\.vg-cell\.is-editing \.searchable-select__trigger/);
+  assert.match(vcss, /\.voucher-footer-actions \.btn/);
+});

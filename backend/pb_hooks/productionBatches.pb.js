@@ -125,6 +125,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
 
   const created = [];
   const transactionNumbers = [];
+  let warnings = [];
   let replayResult = null;
 
   try {
@@ -181,6 +182,9 @@ routerAdd("POST", "/api/production-batches", (e) => {
         created.push(rec.publicExport());
       }
 
+      const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
+      warnings = collectBatchNegativeStockWarnings(txApp, created);
+
       if (idempotencyKey) {
         const reqCol = txApp.findCollectionByNameOrId("productionBatchRequests");
         if (!reqCol) {
@@ -221,6 +225,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
     createdRecords: created,
     transactionNumbers,
     groupCount: transactionNumbers.length,
+    warnings,
     idempotencyKey: idempotencyKey || undefined,
     replayed: false,
   });

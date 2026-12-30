@@ -222,7 +222,7 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
   assert.equal(badTenJson.field, "item");
   assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), 10);
 
-  // 5. Cumulative stock check across lines of the SAME voucher (stock = 10, sell 6 then 6 -> fails on line 2 & rolls back line 1!)
+  // 5. Negative stock is ALLOWED with non-blocking structured warnings (stock = 10, sell 6 then 6 -> balance = -2 + warning!)
   const oversellRes = await fetch(BATCH_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -235,11 +235,25 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
       ],
     }),
   });
-  assert.equal(oversellRes.status, 400);
+  assert.equal(oversellRes.status, 200, await oversellRes.clone().text());
   const oversellJson = await oversellRes.json();
-  assert.equal(oversellJson.lineIndex, 1);
-  assert.equal(oversellJson.lineNumber, 2);
-  assert.equal(oversellJson.field, "quantity");
+  assert.equal(oversellJson.lineCount, 2);
+  assert.ok(Array.isArray(oversellJson.warnings) && oversellJson.warnings.length >= 1);
+  assert.equal(oversellJson.warnings[0].code, "NEGATIVE_STOCK");
+  assert.equal(oversellJson.warnings[0].balance, -2);
+  assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), -2);
+
+  // Replenish +12 via atomic buy so stock is back at 10 for subsequent assertions
+  const replenishRes = await fetch(BATCH_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: "create",
+      header: buyHeader,
+      lines: [{ item: item.id, unit: unit.id, quantity: 12, price_list: "يدوي", unit_price: 10 }],
+    }),
+  });
+  assert.equal(replenishRes.status, 200);
   assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), 10);
 
   // 6. Append mode adds line to live voucher; approved voucher rejects edit & cancel
@@ -327,7 +341,7 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
   assert.ok(editedJson.records.some((r) => r.id === d2.id));
   assert.equal(editedJson.records[0].transaction_type, "بيع");
 
-  // Atomic save + approve with targetStatus: "معتمد" -> rolls back header edit if oversold!
+  // Atomic save + approve with targetStatus: "معتمد" -> rolls back header edit if any line fails hard validation (e.g. invalid item)!
   const updatedMap2 = Object.fromEntries(editedJson.records.map((r) => [r.id, r.updated]));
   const failApproveEdit = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}`, {
     method: "PUT",
@@ -337,7 +351,8 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
       expectedUpdatedMap: updatedMap2,
       targetStatus: "معتمد",
       lines: [
-        { id: d2.id, item: item.id, unit: unit.id, quantity: 100, price_list: "يدوي", unit_price: 15 },
+        { id: d2.id, item: item.id, unit: unit.id, quantity: 3, price_list: "يدوي", unit_price: 15 },
+        { item: "nonexistent_item", unit: unit.id, quantity: 1, price_list: "يدوي", unit_price: 15 },
       ],
     }),
   });

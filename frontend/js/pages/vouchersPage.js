@@ -37,6 +37,7 @@ import {
   buildExpectedUpdatedMap,
   buildVoucherPayloadLines,
   clearVoucherAutosave,
+  computeVoucherLiveStock,
   computeVoucherSummary,
   createEmptyVoucherLine,
   generateVoucherIdempotencyKey,
@@ -103,7 +104,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   };
 
   let showNotesCol = false;
-  let skipSingleUnit = true;
   let autosaveTimer = null;
   let autosaveCandidate = null;
   let gridCtrl = null;
@@ -123,7 +123,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
       if (!container.isConnected) return;
-      const hasContent = draft.lines.some((l) => !isVoucherLineEmpty(l)) || Boolean(normalizeText(draft.header.notes));
+      const hasContent = draft.lines.some((l) => !isVoucherLineEmpty(l));
       if (hasContent && draft.dirty) {
         writeVoucherAutosave({
           mode: draft.mode,
@@ -280,7 +280,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
 
     if (stockRes.shortageCount > 0) {
       footerRefs.warnBtn.hidden = false;
-      footerRefs.warnText.textContent = `${formatNumber(stockRes.shortageCount, 0)} تنبيه رصيد`;
+      footerRefs.warnText.textContent = `تنبيه رصيد سالب (${formatNumber(stockRes.shortageCount, 0)})`;
     } else {
       footerRefs.warnBtn.hidden = true;
     }
@@ -369,11 +369,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     draft.editingTxNumber = voucher.transaction_number;
     draft.originalVoucherLines = voucher.lines.map((r) => ({ ...r }));
 
-    const distinctNotes = [...new Set(voucher.lines.map((l) => normalizeText(l.notes)).filter(Boolean))];
-    const sharedNote = distinctNotes.length === 1 && voucher.lines.every((l) => normalizeText(l.notes) === distinctNotes[0])
-      ? distinctNotes[0]
-      : "";
-
     draft.header = {
       transaction_date: voucher.transaction_date || getTodayIsoDate(),
       transaction_type: voucher.transaction_type,
@@ -381,8 +376,11 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       status: "مسودة",
       from_account: voucher.from_account,
       to_account: voucher.to_account,
-      notes: sharedNote,
+      notes: "",
     };
+
+    const hasAnyLineNote = voucher.lines.some((r) => Boolean(normalizeText(r.notes)));
+    if (hasAnyLineNote) showNotesCol = true;
 
     draft.lines = voucher.lines.map((r) =>
       createEmptyVoucherLine({
@@ -395,7 +393,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         conversion_factor: r.conversion_factor,
         total_quantity: r.total_quantity,
         total_price: r.total_price,
-        notes: sharedNote ? "" : (r.notes || ""),
+        notes: r.notes || "",
         updated: r.updated,
         created: r.created,
         original_item: r.item,
@@ -451,10 +449,11 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       status: "مسودة",
       from_account: voucher.from_account,
       to_account: voucher.to_account,
-      notes: voucher.notes || "",
+      notes: "",
     };
-    draft.lines = voucher.lines
-      .filter((r) => normalizeText(r.status) !== "ملغى")
+    const copiedLines = voucher.lines.filter((r) => normalizeText(r.status) !== "ملغى");
+    if (copiedLines.some((r) => Boolean(normalizeText(r.notes)))) showNotesCol = true;
+    draft.lines = copiedLines
       .map((r) => {
         const l = createEmptyVoucherLine({
           item: r.item,
@@ -556,42 +555,46 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       return;
     }
 
-    const payloadLines = buildVoucherPayloadLines(check.validEntries, draft.header, targetStatus);
+    const payloadLines = buildVoucherPayloadLines(check.validEntries, { ...draft.header, notes: "" }, targetStatus);
     state.submitting = true;
     setFooterSubmitting(true);
 
     try {
       let savedTxNo = "";
       let savedRecords = [];
+      let serverWarnings = [];
 
       if (draft.mode === "edit") {
         const expectedUpdatedMap = buildExpectedUpdatedMap(draft.originalVoucherLines);
         const res = await vouchersService.updateDraftBatch({
           transactionNumber: draft.editingTxNumber,
-          header: { ...draft.header, status: targetStatus },
+          header: { ...draft.header, notes: "", status: targetStatus },
           lines: payloadLines,
           expectedUpdatedMap,
           targetStatus,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.records || [];
+        serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
       } else if (draft.mode === "append") {
         const res = await vouchersService.appendBatch({
           transactionNumber: draft.editingTxNumber,
-          header: { ...draft.header, status: targetStatus },
+          header: { ...draft.header, notes: "", status: targetStatus },
           lines: payloadLines,
           idempotencyKey: draft.idempotencyKey,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.createdRecords || [];
+        serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
       } else {
         const res = await vouchersService.createBatch({
-          header: { ...draft.header, status: targetStatus },
+          header: { ...draft.header, notes: "", status: targetStatus },
           lines: payloadLines,
           idempotencyKey: draft.idempotencyKey,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.createdRecords || [];
+        serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
       }
 
       if (draft.header.transaction_type && draft.header.from_account && draft.header.to_account) {
@@ -611,6 +614,17 @@ export function createVouchersPage(container, { navigate = null } = {}) {
             ? targetStatus === "معتمد" ? "تم إلحاق واعتماد البنود في" : "تم إلحاق البنود كمسودة في"
             : targetStatus === "معتمد" ? "تم اعتماد الفاتورة" : "تم حفظ مسودة الفاتورة";
       showToast(`${actionWord} ${savedTxNo} (${formatNumber(savedRecords.length, 0)} بنود).`, "success", 3800);
+
+      if (serverWarnings.length > 0) {
+        const firstMsg = serverWarnings[0]?.message || "أصبحت بعض الأرصدة سالبة.";
+        showToast(
+          serverWarnings.length === 1
+            ? firstMsg
+            : `${firstMsg} (+${formatNumber(serverWarnings.length - 1, 0)} تنبيهات أخرى)`,
+          "warning",
+          6500
+        );
+      }
 
       await loadData({ silent: true });
 
@@ -662,19 +676,44 @@ export function createVouchersPage(container, { navigate = null } = {}) {
 
   async function handleApproveVoucher(voucher) {
     if (!voucher?.can_approve) return;
+    const draftLines = (voucher.lines || []).filter((l) => normalizeText(l.status) === "مسودة");
+    const stockCheck = computeVoucherLiveStock(draftLines, {
+      fromAccountId: voucher.from_account,
+      toAccountId: voucher.to_account,
+      status: "معتمد",
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      dailyTransactions: state.records,
+      relations: state.itemUnitsRelations,
+      editingTxNumber: voucher.transaction_number,
+    });
+    const negNote = stockCheck.shortageCount > 0
+      ? `\nتنبيه: سيصبح الرصيد سالباً لعدد (${formatNumber(stockCheck.shortageCount, 0)}) بند بعد الاعتماد.`
+      : "";
     const ok = await confirmDialog({
       title: `اعتماد الفاتورة ${voucher.transaction_number}`,
-      message: `سيتم اعتماد ${formatNumber(voucher.draft_count, 0)} بند مسودة دفعة واحدة وتحديث الأرصدة المخزنية ذرّياً. هل تريد المتابعة؟`,
-      confirmLabel: "اعتماد الفاتورة",
+      message: `سيتم اعتماد ${formatNumber(voucher.draft_count, 0)} بند مسودة دفعة واحدة وتحديث الأرصدة المخزنية ذرّياً.${negNote} هل تريد المتابعة؟`,
+      confirmText: "اعتماد الفاتورة",
     });
     if (!ok) return;
     try {
       const expectedUpdatedMap = buildExpectedUpdatedMap(voucher.lines, { onlyStatus: "مسودة" });
-      await vouchersService.approveBatch({
+      const res = await vouchersService.approveBatch({
         transactionNumber: voucher.transaction_number,
         expectedUpdatedMap,
       });
       showToast(`تم اعتماد الفاتورة ${voucher.transaction_number} بنجاح.`, "success");
+      const serverWarnings = Array.isArray(res?.warnings) ? res.warnings : [];
+      if (serverWarnings.length > 0) {
+        const firstMsg = serverWarnings[0]?.message || "أصبحت بعض الأرصدة سالبة.";
+        showToast(
+          serverWarnings.length === 1
+            ? firstMsg
+            : `${firstMsg} (+${formatNumber(serverWarnings.length - 1, 0)} تنبيهات أخرى)`,
+          "warning",
+          6500
+        );
+      }
       await loadData();
     } catch (err) {
       showToast(err?.message || "تعذر اعتماد الفاتورة.", "error", 5000);
@@ -1173,45 +1212,18 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       },
     }, [createIcon("swap", { size: 16 })]);
 
-    const notesInput = el("input", {
-      type: "text",
-      className: "input",
-      maxLength: 500,
-      value: draft.header.notes,
-      placeholder: "ملاحظات عامة تُطبَّق على البنود التي ليس لها ملاحظة مستقلة...",
-      onInput: () => {
-        draft.header.notes = notesInput.value;
-        scheduleAutosave();
-      },
-    });
-
     const toggleNotesBtn = el("button", {
       type: "button",
-      className: `voucher-toggle-pill ${showNotesCol ? "is-active" : ""}`,
+      className: `btn btn-secondary btn-sm voucher-notes-toggle-btn${showNotesCol ? " is-active" : ""}`,
+      "aria-pressed": String(showNotesCol),
+      title: "إظهار أو إخفاء عمود الملاحظات للسطور",
       onClick: () => {
         showNotesCol = !showNotesCol;
         toggleNotesBtn.classList.toggle("is-active", showNotesCol);
+        toggleNotesBtn.setAttribute("aria-pressed", String(showNotesCol));
         gridCtrl?.setNotesVisible?.(showNotesCol);
       },
-    }, [createIcon("fileText", { size: 13 }), el("span", { text: "ملاحظة السطر" })]);
-
-    const toggleSkipBtn = el("button", {
-      type: "button",
-      className: `voucher-toggle-pill ${skipSingleUnit ? "is-active" : ""}`,
-      title: "عند اختيار صنف يملك وحدة واحدة فقط يقفز المؤشر مباشرةً إلى الكمية",
-      onClick: () => {
-        skipSingleUnit = !skipSingleUnit;
-        toggleSkipBtn.classList.toggle("is-active", skipSingleUnit);
-        gridCtrl?.setSkipSingleUnit?.(skipSingleUnit);
-      },
-    }, [createIcon("spark", { size: 13 }), el("span", { text: "تخطي الوحدة المفردة" })]);
-
-    const quickFocusBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary btn-sm",
-      title: "القفز الفوري لخانة الصنف (F2)",
-      onClick: () => gridCtrl?.focusQuickItem?.(),
-    }, [createIcon("search", { size: 14 }), el("span", { text: "صنف جديد (F2)" })]);
+    }, [createIcon("fileText", { size: 14 }), el("span", { text: "إضافة ملاحظات" })]);
 
     const headerCard = el("section", { className: "voucher-header-card" }, [
       el("div", { className: "voucher-header-row" }, [
@@ -1255,17 +1267,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           toSelect.element,
         ]),
       ]),
-      el("div", { className: "voucher-header-footer-row" }, [
-        el("div", { className: "form-field voucher-header-notes" }, [
-          el("label", { className: "form-label", text: "ملاحظات عامة للفاتورة" }),
-          notesInput,
-        ]),
-        el("div", { className: "voucher-helper-bar" }, [
-          quickFocusBtn,
-          toggleNotesBtn,
-          toggleSkipBtn,
-        ]),
-      ]),
     ]);
 
     headerErrorEl = el("div", { className: "voucher-inline-error", role: "alert", hidden: true });
@@ -1288,7 +1289,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       }),
       getEditingTxNumber: () => draft.editingTxNumber,
       showNotesColumn: showNotesCol,
-      skipSingleUnit,
       onMutated: () => {
         refreshFooterSummary();
         scheduleAutosave();
@@ -1298,23 +1298,25 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     });
 
     const addBar = el("div", { className: "voucher-grid-add-bar" }, [
-      el("div", { style: "display:flex;gap:0.45rem;flex-wrap:wrap;" }, [
+      el("div", { className: "voucher-grid-add-bar__actions" }, [
         el("button", {
           type: "button",
           className: "btn btn-secondary btn-sm",
           onClick: () => gridCtrl?.appendRow({ focusItem: true }),
-        }, [createIcon("plus", { size: 14 }), el("span", { text: "إضافة بند (Alt+Insert)" })]),
-        el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-sm",
-          onClick: () => gridCtrl?.duplicateActiveRow?.(),
-        }, [createIcon("copy", { size: 14 }), el("span", { text: "تكرار السطر (Ctrl+D)" })]),
+        }, [
+          createIcon("plus", { size: 14 }),
+          el("span", { text: "إضافة بند" }),
+          el("kbd", { className: "modal-kbd", dir: "ltr", text: "Alt+Insert" }),
+        ]),
+        toggleNotesBtn,
       ]),
-      el("span", {
-        className: "muted-cell",
-        style: "font-size:0.78rem;",
-        text: "Enter للتنقل السريع • Alt+C إنشاء فوري • Alt+E تعديل وحدات الصنف",
-      }),
+      el("div", { className: "voucher-grid-add-bar__hints shortcut-hint" }, [
+        el("span", {}, [el("kbd", { className: "modal-kbd", dir: "ltr", text: "F2" }), document.createTextNode(" صنف جديد")]),
+        el("span", {}, [el("kbd", { className: "modal-kbd", dir: "ltr", text: "Enter" }), document.createTextNode(" تنقل سريع")]),
+        el("span", {}, [el("kbd", { className: "modal-kbd", dir: "ltr", text: "Alt+C" }), document.createTextNode(" إنشاء فوري")]),
+        el("span", {}, [el("kbd", { className: "modal-kbd", dir: "ltr", text: "Alt+E" }), document.createTextNode(" وحدات الصنف")]),
+        el("span", {}, [el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+D" }), document.createTextNode(" تكرار السطر")]),
+      ]),
     ]);
     gridCtrl.element.appendChild(addBar);
 
@@ -1326,6 +1328,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     const warnBtn = el("button", {
       type: "button",
       className: "voucher-footer-warn-btn",
+      title: "الانتقال إلى أول بند سيؤدي لرصيد سالب (مسموح مع تنبيه)",
       hidden: true,
       onClick: () => {
         const res = gridCtrl?.getStockResult?.();
@@ -1340,7 +1343,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       onClick: () => submitVoucher({ targetStatus: "مسودة" }),
     }, [
       createIcon("save", { size: 15 }),
-      el("span", { text: draft.mode === "append" ? "إلحاق كمسودة (Ctrl+S)" : "حفظ كمسودة (Ctrl+S)" }),
+      el("span", { text: draft.mode === "append" ? "إلحاق كمسودة" : "حفظ كمسودة" }),
+      el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+S" }),
     ]);
 
     const approveBtn = el("button", {
@@ -1349,7 +1353,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       onClick: () => submitVoucher({ targetStatus: "معتمد" }),
     }, [
       createIcon("checkCircle", { size: 16 }),
-      el("span", { text: draft.mode === "append" ? "إلحاق واعتماد (Ctrl+Enter)" : "اعتماد الفاتورة (Ctrl+Enter)" }),
+      el("span", { text: draft.mode === "append" ? "إلحاق واعتماد" : "اعتماد الفاتورة" }),
+      el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+↵" }),
     ]);
 
     const approveNewBtn = el("button", {
@@ -1359,14 +1364,18 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }, [
       createIcon("plus", { size: 15 }),
       el("span", { text: "اعتماد وجديدة" }),
+      el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+⇧+↵" }),
     ]);
 
     const printBtn = el("button", {
       type: "button",
-      className: "btn btn-ghost btn-sm",
+      className: "btn btn-secondary",
       title: "اعتماد الفاتورة وفتح معاينة طباعة A4",
       onClick: () => submitVoucher({ targetStatus: "معتمد", printAfter: true }),
-    }, [createIcon("printer", { size: 15 }), el("span", { text: "اعتماد وطباعة" })]);
+    }, [
+      createIcon("printer", { size: 15 }),
+      el("span", { text: "اعتماد وطباعة" }),
+    ]);
 
     footerRefs = { lineCountEl, qtySummaryEl, totalAmountEl, warnBtn, warnText, draftBtn, approveBtn, approveNewBtn, printBtn };
 
