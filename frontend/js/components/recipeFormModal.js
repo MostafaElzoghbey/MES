@@ -450,6 +450,7 @@ export function createRecipeLinesSectionEditor({
       const syncUnitComboForItem = (combo, itemId, preferredUnitId = "", { useDefault = true } = {}) => {
         const unitOpts = getLinkedUnitOptionsForItem(itemId, preferredUnitId);
         if (!itemId) {
+          line.unit = "";
           combo.setOptions([], { value: "", placeholder: "اختر الصنف أولاً..." });
           combo.setDisabled(true);
           assignUnitBtn.hidden = true;

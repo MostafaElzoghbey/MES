@@ -2327,7 +2327,14 @@ export function createDataTable(config) {
             text: "تم",
             onClick: () => closeLinesModal(),
           });
-          const closeLinesModal = openModal({
+          let linesModalActive = true;
+          let closeLinesModal = null;
+          const cleanupLinesModal = () => {
+            if (linesModalActive && typeof closeLinesModal === "function") {
+              closeLinesModal();
+            }
+          };
+          closeLinesModal = openModal({
             title: field.label || "تفاصيل السطور",
             wide: true,
             variant: "form",
@@ -2337,10 +2344,16 @@ export function createDataTable(config) {
             body: [host],
             footerEnd: [doneBtn],
             onClose: () => {
+              linesModalActive = false;
+              const ci = inlineControlCleanups.indexOf(cleanupLinesModal);
+              if (ci >= 0) inlineControlCleanups.splice(ci, 1);
               if (typeof cleanup === "function") cleanup();
               updateTriggerSummary();
             },
           });
+          if (linesModalActive) {
+            inlineControlCleanups.push(cleanupLinesModal);
+          }
         });
         wrapperEl = inputEl;
       } else if (field.type === "boolean") {

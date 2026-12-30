@@ -543,7 +543,11 @@ test("Arabic similarity respects numeric boundaries, precision, Arabic decimal s
   assert.deepEqual(extractNumericTokens("٠٠٢.٥٠٠"), ["2.5"]);
   assert.deepEqual(extractNumericTokens("٠٫٥"), ["0.5"]);
   assert.deepEqual(extractNumericTokens("٥٫٠"), ["5"]);
+  assert.deepEqual(extractNumericTokens(".5"), ["0.5"]);
   assert.equal(computeNameSimilarity("لبن ٠٫٥ لتر", "لبن 0.5 لتر").matchType, "normalized");
+  assert.equal(computeNameSimilarity("لبن .5 لتر", "لبن 0.5 لتر").matchType, "normalized");
+  assert.equal(computeNameSimilarity("لبن .5 لتر", "لبن 5 لتر").matchType, "none");
+  assert.equal(computeNameSimilarity("جبن 2 قطعة 500 جم", "جبن 500 قطعة 2 جم").matchType, "none");
   assert.equal(computeNameSimilarity("لبن ٠٫٥ لتر", "لبن ٥٫٠ لتر").matchType, "none");
   assert.equal(computeNameSimilarity("جبن 2 50 جم", "جبن 250 جم").matchType, "none");
   assert.equal(computeNameSimilarity("عبوة 12345678901234560", "عبوة 12345678901234561").matchType, "none");

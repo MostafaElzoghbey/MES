@@ -283,6 +283,13 @@ function saveItemWithUnitsTransaction(appInstance, { existingItemId = null, payl
             throw new BadRequestError("معرف الوحدة الفرعية غير صالح أو مكرر.");
           }
           if (sid) {
+            const prev = existingSubById.get(sid);
+            if (hasField(sub, "expectedUnit") && normalizeText(sub.expectedUnit) !== normalizeText(prev.getString("unit"))) {
+              throw new BadRequestError("تغيرت بيانات إحدى الوحدات الفرعية. أعد تحميل البيانات قبل الحفظ.");
+            }
+            if (hasField(sub, "expectedUpdated") && String(sub.expectedUpdated || "") !== String(prev.getString("updated") || "")) {
+              throw new BadRequestError("تغيرت بيانات إحدى الوحدات الفرعية. أعد تحميل البيانات قبل الحفظ.");
+            }
             keptIds.add(sid);
           }
         }

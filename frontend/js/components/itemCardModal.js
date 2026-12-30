@@ -195,6 +195,8 @@ export function openItemCardModal({
 
   const subUnitDrafts = sourceSubRels.map((rel) => ({
     id: isEdit ? rel.id : "",
+    initialUnit: isEdit ? normalizeText(rel.unit || "") : "",
+    initialUpdated: isEdit ? String(rel.updated || "") : "",
     unit: normalizeText(rel.unit || ""),
     conversion_factor: rel.conversion_factor !== undefined && rel.conversion_factor !== null
       ? String(rel.conversion_factor)
@@ -208,6 +210,20 @@ export function openItemCardModal({
     fromTemplate: false,
     touched: {},
   }));
+
+  const hasSubUnitContent = (sub) => {
+    if (!sub) return false;
+    if (normalizeText(sub.id)) return true;
+    if (normalizeText(sub.unit)) return true;
+    if (String(sub.conversion_factor ?? "").trim() !== "") return true;
+    if (normalizeBarcodeValue(sub.barcode || "")) return true;
+    return PRICE_FIELD_META.some((pf) => {
+      const raw = sub[pf.key];
+      if (raw === null || raw === undefined) return false;
+      const cleaned = toWesternDigits(String(raw)).replace(/,/g, "").trim();
+      return cleaned !== "" && Number(cleaned) !== 0;
+    });
+  };
 
   let subUnitsMutated = false;
   const baseUnitTouched = {
@@ -1074,7 +1090,7 @@ export function openItemCardModal({
 
     for (let i = 0; i < subUnitDrafts.length; i++) {
       const sub = subUnitDrafts[i];
-      if (!sub.unit && !String(sub.conversion_factor || "").trim()) continue;
+      if (!hasSubUnitContent(sub)) continue;
       if (!sub.unit) return `يرجى اختيار الوحدة في السطر الفرعي رقم ${i + 1}.`;
       if (seenUnits.has(sub.unit)) {
         return sub.unit === baseUnitId
@@ -1165,13 +1181,15 @@ export function openItemCardModal({
             barcode: baseUnitBarcodeInput.value,
           };
 
-      const activeSubRows = subUnitDrafts.filter((r) => r.unit || String(r.conversion_factor || "").trim());
+      const activeSubRows = subUnitDrafts.filter((r) => hasSubUnitContent(r));
       const subUnitsPayload = isEdit && !subUnitsMutated
         ? undefined
         : activeSubRows.map((r) => {
             if (isEdit && r.id) {
               const t = r.touched || {};
               const out = { id: r.id };
+              if (r.initialUnit) out.expectedUnit = r.initialUnit;
+              if (r.initialUpdated) out.expectedUpdated = r.initialUpdated;
               if (t.unit) out.unit = r.unit;
               if (t.conversion_factor) out.conversion_factor = r.conversion_factor;
               for (const pf of PRICE_FIELD_META) {
@@ -1208,7 +1226,7 @@ export function openItemCardModal({
         },
         ...(!isEdit || Object.keys(baseUnitPayload).length > 0 ? { baseUnit: baseUnitPayload } : {}),
         ...(isEdit && subUnitsPayload !== undefined ? { expectedSubUnitIds: sourceSubRels.map((r) => r.id) } : {}),
-        ...(isEdit && (subUnitsPayload !== undefined || baseUnitTouched.unit)
+        ...(isEdit && (subUnitsPayload !== undefined || Object.keys(baseUnitPayload).length > 0)
           ? { expectedBaseUnitId: initialBaseUnitId }
           : {}),
         ...(subUnitsPayload !== undefined ? { subUnits: subUnitsPayload } : {}),

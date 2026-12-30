@@ -18,7 +18,7 @@ import {
   validateQuickEntryBatch,
 } from "../utils/quickEntryEngine.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
-import { getTopOverlayZIndex, openModal } from "./modal.js";
+import { getTopOverlayZIndex, isElementInTopModal, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
 import { createSearchableSelect } from "./searchableSelect.js";
 import { setTooltip } from "./tooltip.js";
@@ -522,6 +522,7 @@ export function openQuickEntryGridModal({
 
     const onOutsidePointerDown = (e) => {
       if (!popoverEl.isConnected) return;
+      if (!isElementInTopModal(triggerEl)) return;
       if (popoverEl.contains(e.target) || triggerEl.contains(e.target)) return;
       if (e.target.closest?.(".searchable-select__popover, .multi-select__popover")) return;
       closeActiveLinesPopover({ restoreFocus: false });
@@ -529,6 +530,7 @@ export function openQuickEntryGridModal({
 
     const onKeyDown = (e) => {
       if (e.key !== "Escape") return;
+      if (!isElementInTopModal(triggerEl)) return;
       if (document.querySelector(".searchable-select__popover, .multi-select__popover")) {
         return;
       }

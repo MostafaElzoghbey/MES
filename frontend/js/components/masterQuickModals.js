@@ -668,11 +668,18 @@ export function openUomGroupFormModal({
         errorBanner.hidden = false;
         return;
       }
+      const setGroupBusy = (busy) => {
+        submitting = busy;
+        saveBtn.disabled = busy;
+        if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = busy;
+        saveBtn.textContent = busy ? "جاري الحفظ..." : submitLabel;
+        baseUnitCombo.setDisabled(busy);
+        addSubUnitBtn.disabled = busy;
+        rowCombos.forEach((entry) => entry.combo?.setDisabled?.(busy));
+        subRowsContainer.querySelectorAll("button").forEach((btn) => { btn.disabled = busy; });
+      };
       errorBanner.hidden = true;
-      submitting = true;
-      saveBtn.disabled = true;
-      if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = true;
-      saveBtn.textContent = "جاري الحفظ...";
+      setGroupBusy(true);
 
       try {
         if (isEdit) {
@@ -686,10 +693,7 @@ export function openUomGroupFormModal({
           showToast(`تم إنشاء قالب "${created.name}" بنجاح.`, "success");
           if (keepOpenAfterSave) {
             keepOpenAfterSave = false;
-            submitting = false;
-            saveBtn.disabled = false;
-            if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
-            saveBtn.textContent = submitLabel;
+            setGroupBusy(false);
             nameInput.value = "";
             notesInput.value = "";
             subUnitRows.length = 0;
@@ -706,10 +710,7 @@ export function openUomGroupFormModal({
         keepOpenAfterSave = false;
         errorBanner.textContent = err.message || "تعذر حفظ قالب الوحدات.";
         errorBanner.hidden = false;
-        submitting = false;
-        saveBtn.disabled = false;
-        if (saveAndAnotherBtn) saveAndAnotherBtn.disabled = false;
-        saveBtn.textContent = submitLabel;
+        setGroupBusy(false);
       }
     },
   }, [
@@ -1175,10 +1176,14 @@ export function openAccountQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const setAccountBusy = (busy) => {
+        submitting = busy;
+        saveBtn.disabled = busy || (isSetRestricted && hasNoEligibleSets);
+        saveBtn.textContent = busy ? "جاري الحفظ..." : "إضافة الحساب";
+        accountSetCombo.setDisabled(busy || (isSetRestricted && eligibleSets.length === 0));
+      };
       errorBanner.hidden = true;
-      submitting = true;
-      saveBtn.disabled = true;
-      saveBtn.textContent = "جاري الحفظ...";
+      setAccountBusy(true);
       try {
         const created = await accountsService.create(payload);
         const setObj = localSets.find((s) => s.id === created.account_set);
@@ -1192,9 +1197,7 @@ export function openAccountQuickModal({
       } catch (err) {
         errorBanner.textContent = err.message || "تعذر إضافة الحساب.";
         errorBanner.hidden = false;
-        submitting = false;
-        saveBtn.disabled = false;
-        saveBtn.textContent = "إضافة الحساب";
+        setAccountBusy(false);
       }
     },
   }, [
@@ -1528,10 +1531,14 @@ export function openItemUnitQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const setItemUnitBusy = (busy) => {
+        submitting = busy;
+        saveBtn.disabled = busy;
+        saveBtn.textContent = busy ? "جاري الحفظ..." : (isAssigningBase ? "تعيين الوحدة الأساسية" : "ربط الوحدة بالصنف");
+        unitCombo.setDisabled(busy);
+      };
       errorBanner.hidden = true;
-      submitting = true;
-      saveBtn.disabled = true;
-      saveBtn.textContent = "جاري الحفظ...";
+      setItemUnitBusy(true);
       try {
         const saved = isAssigningBase
           ? await itemUnitsRelationsService.update(emptyBaseRel.id, payload)
@@ -1552,9 +1559,7 @@ export function openItemUnitQuickModal({
       } catch (err) {
         errorBanner.textContent = err.message || "تعذر حفظ علاقة الوحدة.";
         errorBanner.hidden = false;
-        submitting = false;
-        saveBtn.disabled = false;
-        saveBtn.textContent = isAssigningBase ? "تعيين الوحدة الأساسية" : "ربط الوحدة بالصنف";
+        setItemUnitBusy(false);
       }
     },
   }, [
@@ -1879,10 +1884,17 @@ export function openOperationTypeQuickModal({
         errorBanner.hidden = false;
         return;
       }
+      const setOpTypeBusy = (busy) => {
+        submitting = busy;
+        saveBtn.disabled = busy;
+        saveBtn.textContent = busy ? "جاري الحفظ..." : "إضافة نوع العملية";
+        fromSetsMulti.setDisabled(busy);
+        toSetsMulti.setDisabled(busy);
+        defaultFromCombo.setDisabled(busy);
+        defaultToCombo.setDisabled(busy);
+      };
       errorBanner.hidden = true;
-      submitting = true;
-      saveBtn.disabled = true;
-      saveBtn.textContent = "جاري الحفظ...";
+      setOpTypeBusy(true);
       try {
         const created = await operationTypesService.create(payload);
         showToast(`تمت إضافة نوع العملية "${created.name}" بنجاح.`, "success");
@@ -1892,9 +1904,7 @@ export function openOperationTypeQuickModal({
       } catch (err) {
         errorBanner.textContent = err.message || "تعذر إضافة نوع العملية.";
         errorBanner.hidden = false;
-        submitting = false;
-        saveBtn.disabled = false;
-        saveBtn.textContent = "إضافة نوع العملية";
+        setOpTypeBusy(false);
       }
     },
   }, [

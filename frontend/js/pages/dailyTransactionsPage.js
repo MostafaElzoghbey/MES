@@ -112,8 +112,15 @@ export function createDailyTransactionsPage(container) {
       ? evt.relations
       : Array.isArray(evt?.meta?.relations)
         ? evt.meta.relations
-        : [];
-    for (const rel of rels) pageUpsertById(state.itemUnitsRelations, rel);
+        : null;
+    if (type === "item" && rec?.id && rels) {
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((rel) => rel.item !== rec.id);
+    }
+    if (Array.isArray(evt?.meta?.deletedRelationIds) && evt.meta.deletedRelationIds.length > 0) {
+      const delSet = new Set(evt.meta.deletedRelationIds);
+      state.itemUnitsRelations = state.itemUnitsRelations.filter((r) => !delSet.has(r.id));
+    }
+    for (const rel of rels || []) pageUpsertById(state.itemUnitsRelations, rel);
     syncOptions();
   }
 
@@ -734,6 +741,9 @@ export function createDailyTransactionsPage(container) {
     const mergeItemBundle = (record, meta) => {
       if (record?.id) mergeMasterById(state.items, record);
       if (Array.isArray(meta?.relations)) {
+        if (record?.id) {
+          state.itemUnitsRelations = state.itemUnitsRelations.filter((r) => r.item !== record.id);
+        }
         for (const r of meta.relations) mergeMasterById(state.itemUnitsRelations, r);
       }
       if (Array.isArray(meta?.deletedRelationIds)) {

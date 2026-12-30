@@ -1052,6 +1052,9 @@ export function createItemsPage(container) {
         { key: "notes", label: "الملاحظات", type: "text", maxLength: 500, placeholder: "ملاحظات اختيارية", carryOver: true },
       ],
       onFieldChange: (draft, key) => {
+        if (key === null && Array.isArray(draft.sub_units) && draft.sub_units.length > 0) {
+          draft.sub_units = draft.sub_units.map((row) => ({ ...row, barcode: "" }));
+        }
         if (key === "base_unit") {
           const group = state.uomGroups.find((g) => g.id === draft.uom_group);
           if (group && normalizeText(draft.base_unit) !== normalizeText(group.base_unit)) {

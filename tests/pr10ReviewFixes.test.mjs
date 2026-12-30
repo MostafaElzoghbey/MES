@@ -380,9 +380,17 @@ test("itemsPage quickEntry clears copied base_unit and sub_units when uom_group 
   assert.deepEqual(JSON.parse(JSON.stringify(draft.sub_units)), []);
 
   // Initial carry-over pass (key === null) with no group preserves manually carried-over base_unit
-  const manualDraft = { uom_group: "", base_unit: "u_piece", sub_units: [] };
+  const manualDraft = {
+    uom_group: "",
+    base_unit: "u_piece",
+    sub_units: [{ unit: "u_box", conversion_factor: 12, purchase_price: 50, barcode: "BC-OLD-1" }],
+  };
   handler(manualDraft, null);
   assert.equal(manualDraft.base_unit, "u_piece");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(manualDraft.sub_units)),
+    [{ unit: "u_box", conversion_factor: 12, purchase_price: 50, barcode: "" }]
+  );
 });
 
 test("itemsPage quickEntry exposes full item, base-unit, and sub-unit fields including special_price and barcodes", () => {
@@ -490,5 +498,33 @@ test("itemBundleHelper treats Arabic-digit price-only rows as content and valida
       },
     }),
     /تغيرت الوحدة الأساسية للصنف/
+  );
+
+  const staleSub = makeMockApp({
+    items: [{ id: "it_2", name: "صنف فرعي", item_set: "", notes: "" }],
+    relations: [
+      { id: "rel_base2", item: "it_2", unit: "u_kg", is_base: true, conversion_factor: 1 },
+      { id: "rel_sub2", item: "it_2", unit: "u_box", is_base: false, conversion_factor: 12, updated: "2026-12-30 01:00:00Z" },
+    ],
+  });
+  assert.throws(
+    () => staleSub.helper.exports.saveItemWithUnitsTransaction(staleSub.app, {
+      existingItemId: "it_2",
+      payload: {
+        item: { name: "صنف فرعي" },
+        subUnits: [{ id: "rel_sub2", expectedUnit: "u_other", purchase_price: 99 }],
+      },
+    }),
+    /تغيرت بيانات إحدى الوحدات الفرعية/
+  );
+  assert.throws(
+    () => staleSub.helper.exports.saveItemWithUnitsTransaction(staleSub.app, {
+      existingItemId: "it_2",
+      payload: {
+        item: { name: "صنف فرعي" },
+        subUnits: [{ id: "rel_sub2", expectedUpdated: "2026-12-29 00:00:00Z", purchase_price: 99 }],
+      },
+    }),
+    /تغيرت بيانات إحدى الوحدات الفرعية/
   );
 });

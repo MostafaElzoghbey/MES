@@ -56,10 +56,11 @@ function stripLeadingAl(token) {
 
 export function extractNumericTokens(value) {
   const normalized = toWesternDigits(String(value ?? "")).replace(/\u066b/g, ".");
-  const matches = normalized.match(/\d+(?:\.\d+)?/g);
+  const matches = normalized.match(/(?:\d+(?:\.\d+)?|\.\d+)/g);
   if (!matches) return [];
   return matches.map((m) => {
-    const [whole, fraction = ""] = m.split(".");
+    const withZero = m.startsWith(".") ? `0${m}` : m;
+    const [whole, fraction = ""] = withZero.split(".");
     const decimal = fraction.replace(/0+$/, "");
     return whole.replace(/^0+(?=\d)/, "") + (decimal ? "." + decimal : "");
   });
@@ -109,9 +110,7 @@ export function levenshteinDistance(a, b) {
 function sameNumericSignature(numsA, numsB) {
   if (numsA.length !== numsB.length) return false;
   if (numsA.length === 0) return true;
-  const sortedA = [...numsA].sort();
-  const sortedB = [...numsB].sort();
-  return sortedA.every((val, idx) => val === sortedB[idx]);
+  return numsA.every((val, idx) => val === numsB[idx]);
 }
 
 function tokenJaccardSimilarity(tokensA, tokensB) {
@@ -141,8 +140,8 @@ export function computeNameSimilarity(
     return { score: 1, matchType: "exact", reason: "مطابقة تامة" };
   }
 
-  const normA = normalizeSearchText(cleanA).replace(/\u066b/g, ".");
-  const normB = normalizeSearchText(cleanB).replace(/\u066b/g, ".");
+  const normA = normalizeSearchText(cleanA).replace(/\u066b/g, ".").replace(/(^|[^\d.])\.(\d+)/g, "$10.$2");
+  const normB = normalizeSearchText(cleanB).replace(/\u066b/g, ".").replace(/(^|[^\d.])\.(\d+)/g, "$10.$2");
   const compactA = normA.replace(/\s+/g, "");
   const compactB = normB.replace(/\s+/g, "");
 

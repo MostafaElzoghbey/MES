@@ -232,7 +232,7 @@ export function createSearchableSelect({
     if (!inlineCreateConfig || typeof inlineCreateConfig.onEditSelected !== "function") return;
     if (!currentValue) return;
     const selected = findOption(currentValue);
-    close({ restoreFocus: false });
+    close({ restoreFocus: true });
     inlineCreateConfig.onEditSelected({
       value: currentValue,
       option: selected,

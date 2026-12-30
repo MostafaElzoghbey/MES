@@ -54,6 +54,12 @@ export function getTopOverlayZIndex() {
   return topZ + 10;
 }
 
+export function isElementInTopModal(targetEl) {
+  if (!targetEl || modalStack.length === 0) return false;
+  const top = modalStack[modalStack.length - 1];
+  return Boolean(top?.backdrop && top.backdrop.contains(targetEl));
+}
+
 function getTopLayer() {
   return modalStack.length > 0 ? modalStack[modalStack.length - 1] : null;
 }
