@@ -713,7 +713,16 @@ export function readVoucherAutosave(storage = undefined) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.lines)) return null;
     const nonEmptyCount = parsed.lines.filter((l) => !isVoucherLineEmpty(l)).length;
-    if (nonEmptyCount === 0 && !normalizeText(parsed.header?.notes)) return null;
+    const hasPendingSubmission = Boolean(
+      parsed.pendingSubmission
+      && typeof parsed.pendingSubmission === "object"
+      && normalizeText(parsed.pendingSubmission.idempotencyKey)
+      && Array.isArray(parsed.pendingSubmission.lines)
+      && parsed.pendingSubmission.lines.length > 0
+    );
+    if (nonEmptyCount === 0 && !normalizeText(parsed.header?.notes) && !hasPendingSubmission) {
+      return null;
+    }
     return { ...parsed, nonEmptyCount };
   } catch (_) {
     return null;

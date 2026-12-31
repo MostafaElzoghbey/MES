@@ -379,11 +379,28 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     showHeaderError("");
   }
 
-  function loadVoucherForEdit(voucher) {
-    if (state.submitting) return;
+  async function confirmReplaceDraft(actionLabel = "استبدال المسودة الحالية") {
+    if (destroyed || state.submitting) return false;
+    if (!draft.dirty && !draft.unresolvedSubmission) return true;
+    const ok = await confirmDialog({
+      title: draft.unresolvedSubmission ? "تجاهل محاولة الإرسال المعلّقة" : "تجاهل التعديلات غير المحفوظة",
+      message: draft.unresolvedSubmission
+        ? "توجد محاولة إرسال معلّقة لم تُؤكَّد نتيجتها بعد. قد تكون الفاتورة السابقة قد سُجّلت فعلاً في الخادم. هل تريد تجاهلها والمتابعة؟"
+        : `توجد تعديلات غير محفوظة في الفاتورة الحالية. هل تريد تجاهلها و${actionLabel}؟`,
+      confirmText: "نعم، تجاهل وتابع",
+      cancelText: "تراجع",
+    });
+    return Boolean(ok && !destroyed && !state.submitting && container.isConnected);
+  }
+
+  async function loadVoucherForEdit(voucher) {
+    if (destroyed || state.submitting) return false;
     if (!voucher?.can_edit_draft) {
       showToast("التعديل الكامل متاح للمسودات النقية فقط؛ يمكنك إلحاق بنود جديدة للفواتير القائمة.", "warning");
-      return;
+      return false;
+    }
+    if (!(await confirmReplaceDraft(`فتح مسودة الفاتورة ${voucher.transaction_number} للتعديل`))) {
+      return false;
     }
     cancelPendingAutosave();
     draft.mode = "edit";
@@ -431,13 +448,17 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     state.activeTab = "workbench";
     render();
     showToast(`تم فتح مسودة الفاتورة ${voucher.transaction_number} للتعديل.`, "info", 2600);
+    return true;
   }
 
-  function loadVoucherForAppend(voucher) {
-    if (state.submitting) return;
+  async function loadVoucherForAppend(voucher) {
+    if (destroyed || state.submitting) return false;
     if (!voucher?.can_append) {
       showToast("لا يمكن إلحاق بنود بفاتورة ملغاة بالكامل.", "warning");
-      return;
+      return false;
+    }
+    if (!(await confirmReplaceDraft(`الإلحاق بالفاتورة ${voucher.transaction_number}`))) {
+      return false;
     }
     cancelPendingAutosave();
     draft.mode = "append";
@@ -460,11 +481,15 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     state.activeTab = "workbench";
     render();
     requestAnimationFrame(() => gridCtrl?.focusQuickItem?.());
+    return true;
   }
 
-  function duplicateVoucherAsNewDraft(voucher) {
-    if (state.submitting) return;
-    if (!voucher || !Array.isArray(voucher.lines) || voucher.lines.length === 0) return;
+  async function duplicateVoucherAsNewDraft(voucher) {
+    if (destroyed || state.submitting) return false;
+    if (!voucher || !Array.isArray(voucher.lines) || voucher.lines.length === 0) return false;
+    if (!(await confirmReplaceDraft(`نسخ الفاتورة ${voucher.transaction_number} كمسودة جديدة`))) {
+      return false;
+    }
     cancelPendingAutosave();
     draft.mode = "create";
     draft.editingTxNumber = "";
@@ -505,6 +530,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     state.activeTab = "workbench";
     render();
     showToast(`تم نسخ بنود الفاتورة ${voucher.transaction_number} كمسودة جديدة بتاريخ اليوم.`, "info", 3200);
+    return true;
   }
 
   function consumePendingVoucherAction() {
@@ -613,6 +639,19 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }
 
     cancelPendingAutosave();
+    // Persist pendingSubmission BEFORE sending POST so reload/destroy mid-flight
+    // still preserves the exact attempted payload and idempotency key for replay.
+    if (requestMode === "create" || requestMode === "append") {
+      draft.pendingSubmission = {
+        mode: requestMode,
+        editingTxNumber: requestTxNumber,
+        header: requestHeader,
+        lines: requestLines,
+        idempotencyKey: requestKey,
+      };
+      draft.idempotencyKey = requestKey;
+      persistAutosaveNow();
+    }
     state.submitting = true;
     setFooterSubmitting(true);
 
@@ -727,6 +766,12 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         draft.pendingSubmission = null;
         if (errStatus === 409 && errData.code === "IDEMPOTENCY_KEY_MISMATCH") {
           rotateIdempotencyKey();
+        }
+        const hasContent = draft.lines.some((l) => !isVoucherLineEmpty(l));
+        if (hasContent && draft.dirty) {
+          persistAutosaveNow();
+        } else {
+          clearVoucherAutosave();
         }
       }
 
@@ -1027,12 +1072,18 @@ export function createVouchersPage(container, { navigate = null } = {}) {
 
     // Autosave recovery banner
     if (autosaveCandidate && draft.mode === "create" && !draft.dirty) {
+      const pendingLinesCount = Array.isArray(autosaveCandidate.pendingSubmission?.lines)
+        ? autosaveCandidate.pendingSubmission.lines.length
+        : 0;
+      const recoveryText = autosaveCandidate.pendingSubmission && pendingLinesCount > 0
+        ? `توجد محاولة إرسال فاتورة معلّقة (${formatNumber(pendingLinesCount, 0)} بنود) — هل تريد استعادتها لإعادة المحاولة بأمان؟`
+        : `توجد فاتورة غير محفوظة (${formatNumber(autosaveCandidate.nonEmptyCount, 0)} بنود) — هل تريد استعادتها؟`;
       wrap.appendChild(
         el("div", { className: "voucher-banner voucher-banner--autosave", role: "alert" }, [
           el("div", { className: "voucher-banner__main" }, [
             createIcon("clock", { size: 16 }),
             el("span", {
-              text: `توجد فاتورة غير محفوظة (${formatNumber(autosaveCandidate.nonEmptyCount, 0)} بنود) — هل تريد استعادتها؟`,
+              text: recoveryText,
             }),
           ]),
           el("div", { className: "voucher-banner__actions" }, [
@@ -1053,10 +1104,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
                 draft.lines = (snap.lines || []).map((l) => createEmptyVoucherLine(l));
                 if (draft.lines.length === 0) draft.lines = [createEmptyVoucherLine()];
                 draft.idempotencyKey = snap.idempotencyKey || generateVoucherIdempotencyKey();
-                draft.pendingSubmission = snap.pendingSubmission && typeof snap.pendingSubmission === "object"
-                  ? snap.pendingSubmission
-                  : null;
-                draft.unresolvedSubmission = Boolean(draft.pendingSubmission);
+                const validPending =
+                  snap.pendingSubmission
+                  && typeof snap.pendingSubmission === "object"
+                  && normalizeText(snap.pendingSubmission.idempotencyKey)
+                  && Array.isArray(snap.pendingSubmission.lines)
+                  && snap.pendingSubmission.lines.length > 0
+                    ? snap.pendingSubmission
+                    : null;
+                draft.pendingSubmission = validPending;
+                draft.unresolvedSubmission = Boolean(validPending);
                 draft.dirty = true;
                 render();
               },
@@ -1137,13 +1194,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       );
     }
 
+    // While an ambiguous POST is awaiting replay, lock header & grid editors
+    // so post-failure edits can never be silently discarded on replay success.
+    const isReplayLocked = Boolean(draft.unresolvedSubmission && draft.pendingSubmission);
+
     // Quick operation presets bar
     const presets = (state.operationTypes || [])
       .filter((op) => op.is_active !== false && Boolean(op.is_quick_preset))
       .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ar"));
     if (presets.length > 0 && draft.mode !== "append") {
-      wrap.appendChild(
-        el("section", { className: "tx-presets-bar", "aria-label": "اختصارات نوع المستند" }, [
+      const presetsSection = el("section", { className: "tx-presets-bar", "aria-label": "اختصارات نوع المستند" }, [
           el("span", { className: "tx-presets-bar__label" }, [
             createIcon("spark", { size: 15 }),
             el("span", { text: "نوع المستند السريع:" }),
@@ -1159,8 +1219,9 @@ export function createVouchersPage(container, { navigate = null } = {}) {
               el("span", { text: op.preset_label || op.name }),
             ]);
           })),
-        ])
-      );
+        ]);
+      if (isReplayLocked) presetsSection.inert = true;
+      wrap.appendChild(presetsSection);
     }
 
     // Header controls
@@ -1225,16 +1286,27 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       searchPlaceholder: "ابحث برقم فاتورة قائمة للإلحاق...",
       disabled: draft.mode === "edit",
       ariaLabel: "رقم الفاتورة",
-      onChange: (txNo) => {
+      onChange: async (txNo) => {
         if (!txNo) {
           if (draft.mode === "append") {
+            const ok = await confirmReplaceDraft("بدء فاتورة جديدة");
+            if (!ok) {
+              txNoSelect.setValue(draft.editingTxNumber, { emit: false });
+              return;
+            }
             resetDraft();
             render();
           }
           return;
         }
+        if (draft.mode === "append" && txNo === draft.editingTxNumber) return;
         const found = state.vouchers.find((v) => v.transaction_number === txNo);
-        if (found) loadVoucherForAppend(found);
+        if (found) {
+          const applied = await loadVoucherForAppend(found);
+          if (!applied) {
+            txNoSelect.setValue(draft.mode === "append" ? draft.editingTxNumber : "", { emit: false });
+          }
+        }
       },
     });
     headerCleanups.push(() => txNoSelect.destroy());
@@ -1537,6 +1609,11 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       ]),
     ]);
 
+    if (isReplayLocked) {
+      headerCard.inert = true;
+      gridCtrl.element.inert = true;
+    }
+
     wrap.append(headerCard, headerErrorEl, gridCtrl.element, footerBar);
     host.appendChild(wrap);
     refreshFooterSummary();
@@ -1638,12 +1715,21 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       },
     ],
     onRowClick: (v) => openVoucherDetailModal(v),
-    onAddClick: () => {
-      if (state.submitting) return;
-      resetDraft();
-      state.activeTab = "workbench";
-      render();
-      requestAnimationFrame(() => gridCtrl?.focusQuickItem?.());
+    primaryAction: {
+      label: "فاتورة جديدة",
+      icon: "plus",
+      onClick: async () => {
+        if (destroyed || state.submitting) return;
+        if (draft.dirty || draft.unresolvedSubmission) {
+          const ok = await confirmReplaceDraft("بدء فاتورة جديدة");
+          if (!ok) return;
+        }
+        if (destroyed || state.submitting || !container.isConnected) return;
+        resetDraft();
+        state.activeTab = "workbench";
+        render();
+        requestAnimationFrame(() => gridCtrl?.focusQuickItem?.());
+      },
     },
     onRefresh: () => loadData(),
     getRowActions: (v) => {
@@ -1833,6 +1919,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     if (document.body.classList.contains("has-overlay-open")) return;
 
     if (matchesShortcutEvent(e, "F2")) {
+      if (draft.unresolvedSubmission && draft.pendingSubmission) return;
       e.preventDefault();
       gridCtrl?.focusQuickItem?.();
       return;

@@ -321,15 +321,9 @@ export function createProductionPage(container) {
   }
 
   function refreshLiveStockIndicators() {
-    // Use a fresh simulation following the exact submission order
-    // (inputs -> outputs -> packaging) so combined consumption and output
-    // credits before packaging match validation and backend checks.
-    const simLookup = buildStockAvailabilityLookup({
-      accounts: state.accounts,
-      accountSets: state.accountSets,
-      dailyTransactions: state.dailyTransactions,
-      itemUnitsRelations: state.itemUnitsRelations,
-    });
+    // Clone the cached baseline maps instead of rescanning the full ledger on
+    // every keystroke; apply batch movements strictly to the simulation copy.
+    const simLookup = getStockLookup().clone();
     const isApproved = batch.status === "معتمد";
     let shortCount = 0;
 
@@ -1109,11 +1103,9 @@ export function createProductionPage(container) {
         4500
       );
 
-      const serverWarnings = Array.isArray(result?.warnings) ? result.warnings : [];
-      const fallbackWarnings = Array.isArray(validation?.warnings) ? validation.warnings : [];
-      const combinedWarnings = serverWarnings.length > 0
-        ? serverWarnings.map((w) => w?.message || String(w))
-        : fallbackWarnings;
+      const combinedWarnings = Array.isArray(result?.warnings)
+        ? result.warnings.map((w) => w?.message || String(w))
+        : (Array.isArray(validation?.warnings) ? validation.warnings : []);
       if (combinedWarnings.length > 0) {
         showToast(
           combinedWarnings.length === 1

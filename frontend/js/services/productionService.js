@@ -361,18 +361,18 @@ export function buildStockAvailabilityLookup({
     (Array.isArray(accounts) ? accounts : []).map((acc) => [normalizeText(acc?.id), acc])
   );
 
-  const adjustBalance = (accountId, itemId, unitId, deltaQty, explicitBaseDelta = null) => {
+  const applyDelta = (baseMap, unitMap, accountId, itemId, unitId, deltaQty, explicitBaseDelta = null) => {
     if (!accountId || !itemId || !Number.isFinite(deltaQty)) return;
     const factor = resolveConversionFactor(itemUnitsRelations, itemId, unitId);
     const baseDelta = explicitBaseDelta !== null && Number.isFinite(explicitBaseDelta)
       ? explicitBaseDelta
       : deltaQty * factor;
     const baseKey = `${accountId}::${itemId}`;
-    baseBalances.set(baseKey, roundMetric((baseBalances.get(baseKey) || 0) + baseDelta, 6));
+    baseMap.set(baseKey, roundMetric((baseMap.get(baseKey) || 0) + baseDelta, 6));
 
     if (unitId) {
       const unitKey = `${accountId}::${itemId}::${unitId}`;
-      unitBalances.set(unitKey, roundMetric((unitBalances.get(unitKey) || 0) + deltaQty, 6));
+      unitMap.set(unitKey, roundMetric((unitMap.get(unitKey) || 0) + deltaQty, 6));
     }
   };
 
@@ -389,30 +389,30 @@ export function buildStockAvailabilityLookup({
     const effectiveQty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : (hasExplicitBase ? totalQty : 0);
     if (effectiveQty <= 0 && !hasExplicitBase) continue;
 
-    if (fromId) adjustBalance(fromId, itemId, unitId, -effectiveQty, hasExplicitBase ? -totalQty : null);
-    if (toId) adjustBalance(toId, itemId, unitId, effectiveQty, hasExplicitBase ? totalQty : null);
+    if (fromId) applyDelta(baseBalances, unitBalances, fromId, itemId, unitId, -effectiveQty, hasExplicitBase ? -totalQty : null);
+    if (toId) applyDelta(baseBalances, unitBalances, toId, itemId, unitId, effectiveQty, hasExplicitBase ? totalQty : null);
   }
 
-  return {
+  const createLookupView = (baseMap, unitMap) => ({
     getBaseBalance(accountId, itemId) {
-      return roundMetric(baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 6);
+      return roundMetric(baseMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 6);
     },
     getAvailableInUnit(accountId, itemId, unitId) {
-      const baseBal = baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0;
+      const baseBal = baseMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0;
       const factor = resolveConversionFactor(itemUnitsRelations, itemId, unitId);
       if (factor <= 0) {
         return roundMetric(
-          unitBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}::${normalizeText(unitId)}`) || 0,
+          unitMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}::${normalizeText(unitId)}`) || 0,
           4
         );
       }
       return roundMetric(baseBal / factor, 6);
     },
     consumeSimulated(accountId, itemId, unitId, qty) {
-      adjustBalance(normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), -qty);
+      applyDelta(baseMap, unitMap, normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), -qty);
     },
     creditSimulated(accountId, itemId, unitId, qty) {
-      adjustBalance(normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), qty);
+      applyDelta(baseMap, unitMap, normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), qty);
     },
     isWarehouseAccount(accountId) {
       const acc = accountsMap.get(normalizeText(accountId));
@@ -420,7 +420,12 @@ export function buildStockAvailabilityLookup({
       const accSet = setById.get(normalizeText(acc.account_set)) || acc.expand?.account_set || null;
       return isStockHoldingAccountSet(accSet);
     },
-  };
+    clone() {
+      return createLookupView(new Map(baseMap), new Map(unitMap));
+    },
+  });
+
+  return createLookupView(baseBalances, unitBalances);
 }
 
 export function validateProductionBatchLines({

@@ -16,6 +16,7 @@ import {
 import {
   computeDatedStockWarning,
 } from "../frontend/js/services/dailyTransactionsService.js";
+import { buildStockAvailabilityLookup } from "../frontend/js/services/productionService.js";
 import { buildVoucherPrintHtml } from "../frontend/js/utils/voucherPrintHelper.js";
 
 function createMemoryStorage() {
@@ -477,6 +478,57 @@ test("local autosave round-trips cleanly and resists corrupted JSON", () => {
 
   store.setItem("mes_voucher_autosave", "{bad-json");
   assert.equal(readVoucherAutosave(store), null);
+
+  // Empty visible lines + empty notes MUST still restore a valid pendingSubmission with its retry key
+  writeVoucherAutosave(
+    {
+      mode: "create",
+      idempotencyKey: "retry-empty-editor-001",
+      pendingSubmission: {
+        mode: "create",
+        editingTxNumber: "",
+        idempotencyKey: "retry-empty-editor-001",
+        header: { transaction_type: "شراء", status: "معتمد" },
+        lines: [{ item: "it_milk", unit: "u_kg", quantity: 3, unit_price: 20 }],
+      },
+      header: { transaction_type: "", notes: "" },
+      lines: [createEmptyVoucherLine()],
+    },
+    store
+  );
+  const restoredPending = readVoucherAutosave(store);
+  assert.ok(restoredPending, "empty editor with valid pendingSubmission must be restored");
+  assert.equal(restoredPending.nonEmptyCount, 0);
+  assert.equal(restoredPending.idempotencyKey, "retry-empty-editor-001");
+  assert.equal(restoredPending.pendingSubmission.idempotencyKey, "retry-empty-editor-001");
+  assert.equal(restoredPending.pendingSubmission.lines.length, 1);
+
+  // Empty snapshot without a valid pendingSubmission must still return null
+  writeVoucherAutosave(
+    {
+      mode: "create",
+      pendingSubmission: { idempotencyKey: "", lines: [] },
+      header: { notes: "" },
+      lines: [createEmptyVoucherLine()],
+    },
+    store
+  );
+  assert.equal(readVoucherAutosave(store), null);
+});
+
+test("buildStockAvailabilityLookup.clone isolates simulation mutations from baseline", () => {
+  const baseline = buildStockAvailabilityLookup({
+    accounts: sampleAccounts,
+    accountSets: sampleAccountSets,
+    dailyTransactions: [
+      { id: "d1", status: "معتمد", item: "it_milk", unit: "u_kg", from_account: "acc_sup", to_account: "acc_wh", quantity: 10, total_quantity: 10 },
+    ],
+    itemUnitsRelations: sampleRelations,
+  });
+  const sim = baseline.clone();
+  sim.consumeSimulated("acc_wh", "it_milk", "u_kg", 6);
+  assert.equal(sim.getBaseBalance("acc_wh", "it_milk"), 4);
+  assert.equal(baseline.getBaseBalance("acc_wh", "it_milk"), 10);
 });
 
 test("buildVoucherPrintHtml escapes XSS payloads and renders official RTL A4 layout", () => {
@@ -538,6 +590,10 @@ test("Phase 3 UI polish: no global X clear button, clean voucher controls, and s
   assert.doesNotMatch(vp, /اعتماد وجديدة/);
   assert.doesNotMatch(vp, /approveNewBtn/);
   assert.doesNotMatch(vp, /Ctrl\+Shift\+Enter/);
+  assert.doesNotMatch(vp, /\bonAddClick\s*:/);
+  assert.match(vp, /\bprimaryAction\s*:\s*\{/);
+  assert.match(vp, /confirmReplaceDraft/);
+  assert.match(vp, /isReplayLocked/);
   assert.match(vp, /إضافة ملاحظات/);
   assert.match(vp, /voucher-grid-add-bar__hints shortcut-hint/);
   assert.match(vp, /modal-kbd/);
