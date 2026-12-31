@@ -731,6 +731,9 @@ export function readVoucherAutosave(storage = undefined, { now = Date.now() } = 
       if (!Number.isFinite(stamp) || stamp <= 0 || now - stamp > PENDING_RECOVERY_TTL_MS) {
         pendingSubmission = null;
         pendingSubmissionExpired = true;
+      } else {
+        // Carry the resolved original timestamp forward so retries never extend the deadline.
+        pendingSubmission = { ...rawPending, createdAt: stamp };
       }
     }
     if (

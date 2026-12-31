@@ -352,10 +352,12 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }
   }
 
-  function resetDraft({ keepTypeAndAccounts = false, force = false } = {}) {
+  function resetDraft({ keepTypeAndAccounts = false, force = false, clearStorage = true } = {}) {
     if (!force && state.submitting) return;
     cancelPendingAutosave();
-    clearVoucherAutosave();
+    if (clearStorage) {
+      clearVoucherAutosave();
+    }
     autosaveCandidate = null;
     const prevType = draft.header.transaction_type;
     const prevFrom = draft.header.from_account;
@@ -384,12 +386,21 @@ export function createVouchersPage(container, { navigate = null } = {}) {
 
   async function confirmReplaceDraft(actionLabel = "استبدال المسودة الحالية") {
     if (destroyed || state.submitting) return false;
-    if (!draft.dirty && !draft.unresolvedSubmission) return true;
+    const hasPendingUnrecovered = Boolean(autosaveCandidate?.pendingSubmission);
+    const hasCandidate = Boolean(autosaveCandidate);
+    if (!draft.dirty && !draft.unresolvedSubmission && !hasCandidate) return true;
+    const isUnresolved = draft.unresolvedSubmission || hasPendingUnrecovered;
     const ok = await confirmDialog({
-      title: draft.unresolvedSubmission ? "تجاهل محاولة الإرسال المعلّقة" : "تجاهل التعديلات غير المحفوظة",
-      message: draft.unresolvedSubmission
+      title: isUnresolved
+        ? "تجاهل محاولة الإرسال المعلّقة"
+        : hasCandidate && !draft.dirty
+          ? "تجاهل المسودة المحفوظة غير المستعادة"
+          : "تجاهل التعديلات غير المحفوظة",
+      message: isUnresolved
         ? "توجد محاولة إرسال معلّقة لم تُؤكَّد نتيجتها بعد. قد تكون الفاتورة السابقة قد سُجّلت فعلاً في الخادم. هل تريد تجاهلها والمتابعة؟"
-        : `توجد تعديلات غير محفوظة في الفاتورة الحالية. هل تريد تجاهلها و${actionLabel}؟`,
+        : hasCandidate && !draft.dirty
+          ? `توجد مسودة محفوظة لم تتم استعادتها بعد. هل تريد تجاهلها و${actionLabel}؟`
+          : `توجد تعديلات غير محفوظة في الفاتورة الحالية. هل تريد تجاهلها و${actionLabel}؟`,
       confirmText: "نعم، تجاهل وتابع",
       cancelText: "تراجع",
     });
@@ -648,8 +659,14 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }
 
     cancelPendingAutosave();
+    const attemptCreatedAt =
+      isReplayRetry
+      && Number.isFinite(Number(pending.createdAt))
+      && Number(pending.createdAt) > 0
+        ? Number(pending.createdAt)
+        : Date.now();
     // Persist pendingSubmission BEFORE sending POST so reload/destroy mid-flight
-    // still preserves the exact attempted payload and idempotency key for replay.
+    // still preserves the exact attempted payload, key, and original deadline.
     if (requestMode === "create" || requestMode === "append") {
       draft.pendingSubmission = {
         mode: requestMode,
@@ -657,6 +674,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         header: requestHeader,
         lines: requestLines,
         idempotencyKey: requestKey,
+        createdAt: attemptCreatedAt,
       };
       draft.idempotencyKey = requestKey;
       persistAutosaveNow();
@@ -748,7 +766,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       const freshVoucher = refreshResult?.ok
         ? (state.vouchers.find((v) => v.transaction_number === savedTxNo) || null)
         : null;
-      resetDraft({ force: true });
+      resetDraft({ force: true, clearStorage: false });
       render();
 
       if (printAfter) {
@@ -783,7 +801,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           header: requestHeader,
           lines: requestLines,
           idempotencyKey: requestKey,
-          createdAt: draft.pendingSubmission?.createdAt || Date.now(),
+          createdAt: attemptCreatedAt,
         };
         draft.idempotencyKey = requestKey;
         persistAutosaveNow();
@@ -1193,7 +1211,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
                 });
                 if (!ok || destroyed || state.submitting) return;
                 clearVoucherAutosave();
-                resetDraft({ force: true });
+                resetDraft({ force: true, clearStorage: false });
                 render();
               },
             }),
@@ -1219,7 +1237,10 @@ export function createVouchersPage(container, { navigate = null } = {}) {
               type: "button",
               className: "btn btn-secondary btn-sm",
               text: "إلغاء وبدء فاتورة جديدة",
-              onClick: () => {
+              onClick: async () => {
+                if (state.submitting) return;
+                const ok = await confirmReplaceDraft("بدء فاتورة جديدة");
+                if (!ok) return;
                 resetDraft();
                 render();
               },
@@ -1766,7 +1787,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       icon: "plus",
       onClick: async () => {
         if (destroyed || state.submitting) return;
-        if (draft.dirty || draft.unresolvedSubmission) {
+        if (draft.dirty || draft.unresolvedSubmission || autosaveCandidate) {
           const ok = await confirmReplaceDraft("بدء فاتورة جديدة");
           if (!ok) return;
         }

@@ -269,6 +269,67 @@ test("syncVoucherLineFields & computeVoucherSummary handle indicative prices and
   assert.equal(summary.totalAmount, 75);
   assert.equal(summary.quantitySummaryText, "3 كيلوجرام");
 
+  // Duplicating a saved line with changedKey "unit_price" must refresh both
+  // conversion factor and named-list pricing from current master data while
+  // leaving the source line and manual prices unchanged.
+  const savedSource = createEmptyVoucherLine({
+    id: "tx_saved_1",
+    item: "it_milk",
+    unit: "u_ctn",
+    quantity: "2",
+    price_list: "سعر شراء",
+    unit_price: "5",
+    conversion_factor: "10",
+    total_quantity: 20,
+    total_price: 10,
+    original_item: "it_milk",
+    original_unit: "u_ctn",
+    original_price_list: "سعر شراء",
+    original_unit_price: 5,
+    original_conversion_factor: 10,
+  });
+  const updatedRelations = sampleRelations.map((r) =>
+    r.id === "r2" ? { ...r, conversion_factor: 12, purchase_price: 7 } : r
+  );
+  const dupNamed = createEmptyVoucherLine({
+    item: savedSource.item,
+    unit: savedSource.unit,
+    quantity: savedSource.quantity,
+    price_list: savedSource.price_list,
+    unit_price: savedSource.unit_price,
+    notes: savedSource.notes,
+  });
+  syncVoucherLineFields(dupNamed, "unit_price", {
+    relations: updatedRelations,
+    transactionType: "شراء",
+    operationTypes: sampleOpTypes,
+  });
+  assert.equal(dupNamed.conversion_factor, "12");
+  assert.equal(dupNamed.unit_price, "7");
+  assert.equal(dupNamed.total_quantity, 24);
+  assert.equal(dupNamed.total_price, 14);
+  assert.equal(savedSource.conversion_factor, "10");
+  assert.equal(savedSource.unit_price, "5");
+  assert.equal(savedSource.total_quantity, 20);
+  assert.equal(savedSource.total_price, 10);
+
+  const dupManual = createEmptyVoucherLine({
+    item: "it_milk",
+    unit: "u_ctn",
+    quantity: "2",
+    price_list: "يدوي",
+    unit_price: "99",
+  });
+  syncVoucherLineFields(dupManual, "unit_price", {
+    relations: updatedRelations,
+    transactionType: "شراء",
+    operationTypes: sampleOpTypes,
+  });
+  assert.equal(dupManual.conversion_factor, "12");
+  assert.equal(dupManual.unit_price, "99");
+  assert.equal(dupManual.total_quantity, 24);
+  assert.equal(dupManual.total_price, 198);
+
   const cheeseLine = createEmptyVoucherLine({
     item: "it_cheese",
     unit: "u_pcs",
@@ -681,7 +742,9 @@ test("Phase 3 UI polish: no global X clear button, clean voucher controls, and s
   assert.match(vp, /confirmReplaceDraft/);
   assert.match(vp, /isReplayLocked/);
   assert.match(vp, /clearVoucherAutosaveIfMatching/);
-  assert.match(vp, /can_approve.*filterable|key:\s*"can_approve"/s);
+  assert.match(vp, /\{\s*key:\s*"can_approve",[^}]*\bfilterable:\s*true\b[^}]*\}/);
+  assert.match(vp, /resetDraft\(\{\s*force:\s*true,\s*clearStorage:\s*false\s*\}\)/);
+  assert.match(vp, /const attemptCreatedAt =/);
   assert.match(vp, /إضافة ملاحظات/);
   assert.match(vp, /voucher-grid-add-bar__hints shortcut-hint/);
   assert.match(vp, /modal-kbd/);
