@@ -41,6 +41,7 @@ export function createSearchableSelect({
   inlineCreate = null,
   gridMode = false,
   onChange = null,
+  onSearchKeydown = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
   let currentValue = String(value ?? "");
@@ -49,21 +50,14 @@ export function createSearchableSelect({
   let isOpen = false;
   let activeIndex = -1;
   let filteredOptions = [...normalizedOptions];
+  // Unified index map matching the rendered list order: optional clear row,
+  // filtered options, and optional inline-create footer button.
+  let selectableRows = [];
   let inlineCreateConfig = inlineCreate;
 
   const valueLabelEl = el("span", {
     className: "searchable-select__label",
   });
-  const clearBtn = el(
-    "button",
-    {
-      type: "button",
-      className: "searchable-select__clear",
-      tabIndex: -1,
-      "aria-label": "مسح الاختيار",
-    },
-    [createIcon("close", { size: 13 })]
-  );
   const arrowEl = el(
     "span",
     { className: "searchable-select__arrow", "aria-hidden": "true" },
@@ -81,7 +75,7 @@ export function createSearchableSelect({
       "aria-required": required ? "true" : "false",
       "aria-label": ariaLabel || currentPlaceholder,
     },
-    [valueLabelEl, clearBtn, arrowEl]
+    [valueLabelEl, arrowEl]
   );
 
   const hiddenInput = el("input", {
@@ -120,8 +114,11 @@ export function createSearchableSelect({
       hidden: true,
       onMouseEnter: () => {
         if (!hasCreateAction()) return;
-        activeIndex = filteredOptions.length;
-        updateHighlight();
+        const createIdx = selectableRows.findIndex((entry) => entry.kind === "create");
+        if (createIdx >= 0) {
+          activeIndex = createIdx;
+          updateHighlight();
+        }
       },
       onClick: (e) => {
         e.preventDefault();
@@ -255,7 +252,6 @@ export function createSearchableSelect({
     trigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
     hiddenInput.disabled = isDisabled;
     hiddenInput.value = currentValue;
-    clearBtn.hidden = isDisabled || required || !hasVal;
   }
 
   function positionPopover() {
@@ -312,6 +308,7 @@ export function createSearchableSelect({
 
   function renderOptionsList() {
     clearChildren(listEl);
+    selectableRows = [];
     const rawQuery = searchInput.value;
     const query = normalizeSearchKey(rawQuery);
     filteredOptions = normalizedOptions.filter((opt) => {
@@ -320,10 +317,42 @@ export function createSearchableSelect({
       return hay.includes(query);
     });
 
+    const showClearRow =
+      !required
+      && !isDisabled
+      && Boolean(currentValue)
+      && !query
+      && !normalizedOptions.some((o) => o.value === "");
+
     syncCreateFooter(rawQuery);
 
+    if (showClearRow) {
+      const clearRowIdx = selectableRows.length;
+      selectableRows.push({ kind: "clear", disabled: false });
+      const clearRow = el(
+        "button",
+        {
+          type: "button",
+          role: "option",
+          "aria-selected": "false",
+          className: "searchable-select__option searchable-select__option--clear",
+          onMouseEnter: () => {
+            activeIndex = clearRowIdx;
+            updateHighlight();
+          },
+          onClick: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            selectValue("", { emit: true });
+            close({ restoreFocus: true });
+          },
+        },
+        [el("span", { className: "searchable-select__option-main", text: "— إلغاء الاختيار —" })]
+      );
+      listEl.appendChild(clearRow);
+    }
+
     if (filteredOptions.length === 0) {
-      activeIndex = hasCreateAction() ? 0 : -1;
       const shortcutText = inlineCreateConfig?.shortcut || "Alt+C";
       listEl.appendChild(
         el("div", { className: "searchable-select__empty" }, [
@@ -336,19 +365,28 @@ export function createSearchableSelect({
             : null,
         ])
       );
+      if (hasCreateAction()) {
+        selectableRows.push({ kind: "create", disabled: false });
+      }
+      if (activeIndex < 0 || activeIndex >= selectableRows.length) {
+        activeIndex = selectableRows.length > 0 ? selectableRows.length - 1 : -1;
+      }
       updateHighlight();
       return;
     }
 
-    const totalSelectable = filteredOptions.length + (hasCreateAction() ? 1 : 0);
+    const offsetForClear = showClearRow ? 1 : 0;
+    const totalSelectable = offsetForClear + filteredOptions.length + (hasCreateAction() ? 1 : 0);
     if (activeIndex < 0 || activeIndex >= totalSelectable) {
       const selectedIdx = filteredOptions.findIndex((o) => o.value === currentValue);
-      activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
+      activeIndex = selectedIdx >= 0 ? offsetForClear + selectedIdx : offsetForClear;
     }
 
-    filteredOptions.forEach((opt, idx) => {
+    filteredOptions.forEach((opt) => {
+      const rowIdx = selectableRows.length;
+      selectableRows.push({ kind: "option", option: opt, disabled: Boolean(opt.disabled) });
       const isSelected = opt.value === currentValue;
-      const isActive = idx === activeIndex;
+      const isActive = rowIdx === activeIndex;
       const itemEl = el(
         "button",
         {
@@ -358,7 +396,7 @@ export function createSearchableSelect({
           disabled: opt.disabled,
           className: `searchable-select__option${isSelected ? " is-selected" : ""}${isActive ? " is-highlighted" : ""}`,
           onMouseEnter: () => {
-            activeIndex = idx;
+            activeIndex = rowIdx;
             updateHighlight();
           },
           onClick: (e) => {
@@ -379,6 +417,10 @@ export function createSearchableSelect({
       listEl.appendChild(itemEl);
     });
 
+    if (hasCreateAction()) {
+      selectableRows.push({ kind: "create", disabled: false });
+    }
+
     updateHighlight();
     scrollActiveIntoView();
   }
@@ -388,16 +430,23 @@ export function createSearchableSelect({
     items.forEach((item, idx) => {
       item.classList.toggle("is-highlighted", idx === activeIndex);
     });
-    createActionBtn.classList.toggle(
-      "is-highlighted",
-      hasCreateAction() && activeIndex === filteredOptions.length
-    );
-    if (hasCreateAction() && activeIndex === filteredOptions.length && typeof createActionBtn.scrollIntoView === "function") {
+    const createIdx = selectableRows.findIndex((entry) => entry.kind === "create");
+    const isCreateActive = createIdx >= 0 && activeIndex === createIdx;
+    createActionBtn.classList.toggle("is-highlighted", isCreateActive);
+    if (isCreateActive && typeof createActionBtn.scrollIntoView === "function") {
       createActionBtn.scrollIntoView({ block: "nearest" });
     }
   }
 
   function scrollActiveIntoView() {
+    const activeEntry = selectableRows[activeIndex];
+    if (!activeEntry) return;
+    if (activeEntry.kind === "create") {
+      if (typeof createActionBtn.scrollIntoView === "function") {
+        createActionBtn.scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
     const items = listEl.querySelectorAll(".searchable-select__option");
     const activeEl = items[activeIndex];
     if (activeEl && typeof activeEl.scrollIntoView === "function") {
@@ -496,13 +545,6 @@ export function createSearchableSelect({
     }
   }
 
-  clearBtn.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    selectValue("", { emit: true });
-    if (isOpen) renderOptionsList();
-  });
-
   trigger.addEventListener("click", (e) => {
     e.preventDefault();
     if (isOpen) {
@@ -558,6 +600,9 @@ export function createSearchableSelect({
   });
 
   searchInput.addEventListener("keydown", (e) => {
+    if (typeof onSearchKeydown === "function" && onSearchKeydown(e) === true) {
+      return;
+    }
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();
@@ -572,7 +617,7 @@ export function createSearchableSelect({
       invokeInlineEdit();
       return;
     }
-    const totalCount = filteredOptions.length + (hasCreateAction() ? 1 : 0);
+    const totalCount = selectableRows.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
@@ -592,11 +637,19 @@ export function createSearchableSelect({
     } else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      if (hasCreateAction() && activeIndex === filteredOptions.length) {
+      const entry = selectableRows[activeIndex];
+      if (!entry) return;
+      if (entry.kind === "create") {
         invokeInlineCreate(searchInput.value);
         return;
       }
-      const chosen = filteredOptions[activeIndex];
+      if (entry.kind === "clear") {
+        selectValue("", { emit: true });
+        close({ restoreFocus: true });
+        trigger.dispatchEvent(new CustomEvent("mes:field-commit", { bubbles: true, cancelable: true }));
+        return;
+      }
+      const chosen = entry.option;
       if (chosen && !chosen.disabled) {
         selectValue(chosen.value, { emit: true });
         close({ restoreFocus: true });

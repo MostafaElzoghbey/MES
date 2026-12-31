@@ -652,7 +652,8 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   );
 
   // 9. Over-issuing beyond the available balance (140 - 160) is rejected
-  // and leaves stock untouched at 140
+  // Over-issue is now ALLOWED system-wide with negative stock accurately
+  // persisted in reorderLevels.current_stock (140 - 160 = -20)
   const overIssueRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -670,12 +671,37 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       status: "معتمد",
     }),
   });
-  assert.equal(overIssueRes.status, 400);
-  assert.match((await overIssueRes.json()).message, /لا يكفي/);
+  assert.equal(overIssueRes.status, 200);
+  const overIssueRec = await overIssueRes.json();
   const rlAfterOverIssue = await (
     await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
   ).json();
-  assert.equal(rlAfterOverIssue.items[0].current_stock, 140);
+  assert.equal(rlAfterOverIssue.items[0].current_stock, -20);
+  // Restore balance to 140 via a documented reversal of the over-issue so later assertions stay deterministic
+  const reverseOverIssueRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-17",
+      transaction_number: "AUTO",
+      transaction_type: "بيع",
+      from_account: customerAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 40,
+      price_list: "يدوي",
+      unit_price: overIssueRec.unit_price,
+      status: "معتمد",
+      reversed_transaction: overIssueRec.id,
+      notes: "عكس اختبار السماح بالرصيد السالب",
+    }),
+  });
+  assert.equal(reverseOverIssueRes.status, 200, await reverseOverIssueRes.clone().text());
+  const rlRestored = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.equal(rlRestored.items[0].current_stock, 140);
 
   // Future-dated movements are rejected (derived +30 days so the case
   // stays in the future on any run date)
@@ -1108,6 +1134,7 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
   assert.equal(renameSetRes.status, 200);
   assert.equal((await renameSetRes.json()).is_stock_holding, true);
 
+  // Renamed stock-holding set still allows over-issue while tracking exact negative stock
   const renamedOverIssueRes = await fetch(TX_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1124,8 +1151,33 @@ test("PocketBase dailyTransactions API, audit trail, stock sync, and static fron
       status: "معتمد",
     }),
   });
-  assert.equal(renamedOverIssueRes.status, 400);
-  assert.match((await renamedOverIssueRes.json()).message, /لا يكفي/);
+  assert.equal(renamedOverIssueRes.status, 200);
+  const renamedOverRec = await renamedOverIssueRes.json();
+  const rlAfterRenamed = await (
+    await fetch(`${REORDER_URL}?filter=(warehouse='${mainWarehouse.id}'%26%26item='${rawMilk.id}')`)
+  ).json();
+  assert.ok(rlAfterRenamed.items[0].current_stock < 0);
+  // Reverse so later tests keep expected balances
+  const revRenamed = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transaction_date: "2026-01-21",
+      transaction_number: "AUTO",
+      transaction_type: "بيع",
+      from_account: customerAcc.id,
+      to_account: mainWarehouse.id,
+      item: rawMilk.id,
+      unit: qistUnit.id,
+      quantity: 99999,
+      price_list: "يدوي",
+      unit_price: renamedOverRec.unit_price,
+      status: "معتمد",
+      reversed_transaction: renamedOverRec.id,
+      notes: "عكس اختبار الفئة المعاد تسميتها",
+    }),
+  });
+  assert.equal(revRenamed.status, 200);
 
   const restoreSetRes = await fetch(`${BASE_URL}/api/collections/accountsSets/records/${warehouseSet.id}`, {
     method: "PATCH",

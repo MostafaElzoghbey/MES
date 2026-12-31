@@ -415,6 +415,50 @@ test("PocketBase production flow posts zero-price movements from productionDetai
   const stockAfterBadBatchRow = await (await fetch(`${REORDER_URL}/${milkReorderBefore.id}`)).json();
   assert.equal(Number(stockAfterBadBatchRow.current_stock), stockAfterFirstIdemp - 1);
 
+  // 5f. Idempotent replay preserves original NEGATIVE_STOCK warnings even after ledger recovers positive
+  const warnIdempKey = "test-prod-warn-replay-001";
+  const overdrawPkg = {
+    ...orderedPkg,
+    quantity: 50,
+    notes: "[اختبار تحذير إعادة]",
+  };
+  const firstWarnRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": warnIdempKey },
+    body: JSON.stringify({ idempotencyKey: warnIdempKey, lines: [overdrawPkg] }),
+  });
+  assert.equal(firstWarnRes.status, 200);
+  const firstWarnJson = await firstWarnRes.json();
+  assert.equal(firstWarnJson.replayed, false);
+  assert.equal(firstWarnJson.warnings.length, 1);
+  assert.equal(firstWarnJson.warnings[0].code, "NEGATIVE_STOCK");
+  assert.equal(Number(firstWarnJson.warnings[0].balance), -50);
+  assert.equal(firstWarnJson.warnings[0].minDate, firstWarnJson.warnings[0].date);
+
+  const replenishProdRes = await fetch(TX_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...orderedOutput,
+      item: newItem.id,
+      quantity: 100,
+      notes: "[اختبار تغطية عجز إعادة]",
+    }),
+  });
+  assert.equal(replenishProdRes.status, 200);
+
+  const replayWarnRes = await fetch(batchUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": warnIdempKey },
+    body: JSON.stringify({ idempotencyKey: warnIdempKey, lines: [overdrawPkg] }),
+  });
+  assert.equal(replayWarnRes.status, 200);
+  const replayWarnJson = await replayWarnRes.json();
+  assert.equal(replayWarnJson.replayed, true);
+  assert.equal(replayWarnJson.warnings.length, 1);
+  assert.equal(replayWarnJson.warnings[0].code, "NEGATIVE_STOCK");
+  assert.equal(Number(replayWarnJson.warnings[0].balance), -50);
+
   // 6. Retention cleanup on bootstrap: snapshots >7d are compacted to [],
   // receipts >30d are deleted completely, and fresh receipts stay intact.
   const pbStop = new Promise((resolve) => pb.once("exit", resolve));

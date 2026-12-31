@@ -1,0 +1,735 @@
+/* ==========================================================================
+   شاشة الفواتير والمستندات الموحّدة (#vouchers)
+   تعتمد كلياً على متغيرات tokens.css لتوافق تام مع جميع الثيمات الـ 7 و RTL.
+   ========================================================================== */
+
+.voucher-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.voucher-page .tx-presets-bar {
+  margin-bottom: 0;
+}
+
+.voucher-page .tx-preset-btn.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  box-shadow: 0 0 0 2px var(--color-primary-ring);
+}
+
+.voucher-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding-bottom: 1.5rem;
+}
+
+/* Recovery / Mode Banners */
+.voucher-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.voucher-banner--autosave {
+  border-color: color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.voucher-banner--edit {
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--color-border));
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+}
+
+.voucher-banner--append {
+  border-color: color-mix(in srgb, var(--color-accent) 36%, var(--color-border));
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.voucher-banner__main {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.voucher-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+/* Header Card */
+.voucher-header-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 1rem 1.1rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.voucher-header-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.9fr) minmax(200px, 1.3fr) minmax(195px, 1.15fr) minmax(150px, 0.85fr);
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.voucher-header-row > .form-field,
+.voucher-route-box > .form-field {
+  min-width: 0;
+}
+
+.voucher-header-row .input,
+.voucher-header-row .select,
+.voucher-header-row .searchable-select__trigger,
+.voucher-route-box .searchable-select__trigger {
+  min-height: 2.38rem;
+}
+
+.voucher-route-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  min-width: 0;
+}
+
+.voucher-swap-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-primary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform var(--transition), background-color var(--transition), border-color var(--transition);
+}
+
+.voucher-swap-btn:hover:not(:disabled) {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+  transform: rotate(180deg);
+}
+
+.voucher-swap-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voucher-inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.7rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  font-size: 0.87rem;
+  font-weight: 600;
+}
+
+.voucher-inline-error[hidden] {
+  display: none;
+}
+
+.voucher-inline-error__main {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+/* Shared Non-Blocking Negative Stock Warning Banner (Daily Tx & Production) */
+.stock-warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.72rem 0.95rem;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 36%, var(--color-border));
+  border-inline-start: 4px solid var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.stock-warning-banner[hidden] {
+  display: none;
+}
+
+.stock-warning-banner .icon {
+  flex-shrink: 0;
+  margin-top: 0.15rem;
+}
+
+/* High-Performance Single-Editor Grid */
+.voucher-grid-shell {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.voucher-grid-scroll {
+  overflow: auto;
+  max-height: min(62vh, 640px);
+  -webkit-overflow-scrolling: touch;
+}
+
+.voucher-grid-table {
+  width: 100%;
+  min-width: 820px;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+
+.voucher-grid-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-weight: 700;
+  font-size: 0.79rem;
+  padding: 0.68rem 0.6rem;
+  border-bottom: 1.5px solid var(--color-border-strong);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.voucher-grid-table tbody tr.voucher-row {
+  background: var(--color-surface);
+  transition: background-color 120ms ease;
+}
+
+.voucher-grid-table tbody tr.voucher-row:nth-child(even) {
+  background: color-mix(in srgb, var(--color-surface-muted) 48%, var(--color-surface));
+}
+
+.voucher-grid-table tbody tr.voucher-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.voucher-grid-table tbody tr.voucher-row--active {
+  background: color-mix(in srgb, var(--color-primary-soft) 30%, var(--color-surface)) !important;
+}
+
+.voucher-grid-table tbody tr.voucher-row--short {
+  background: color-mix(in srgb, var(--color-warning-soft) 45%, var(--color-surface)) !important;
+}
+
+.voucher-grid-table tbody tr.voucher-row--error {
+  background: color-mix(in srgb, var(--color-danger-soft) 55%, var(--color-surface)) !important;
+}
+
+.voucher-grid-table td {
+  padding: 0.36rem 0.5rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  vertical-align: middle;
+}
+
+.voucher-grid-table td.vg-cell {
+  cursor: text;
+  height: 44px;
+}
+
+.voucher-grid-table td.vg-cell.is-editing {
+  padding: 0;
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+
+/* Seamless borderless active editors inside cells (prevents double-border visual clutter) */
+.voucher-grid-table td.vg-cell.is-editing .searchable-select,
+.voucher-grid-table td.vg-cell.is-editing .searchable-select__trigger,
+.voucher-grid-table td.vg-cell.is-editing .vg-cell-input,
+.voucher-grid-table td.vg-cell.is-editing .vg-cell-select {
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0.55rem;
+}
+
+.voucher-grid-table td.vg-cell.is-editing .searchable-select__trigger:focus-visible,
+.voucher-grid-table td.vg-cell.is-editing .vg-cell-input:focus,
+.voucher-grid-table td.vg-cell.is-editing .vg-cell-select:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.voucher-grid-table td.vg-cell.is-locked {
+  cursor: not-allowed;
+  background: color-mix(in srgb, var(--color-surface-muted) 75%, transparent);
+}
+
+.voucher-grid-table td.vg-cell.is-short {
+  color: var(--color-warning);
+  font-weight: 700;
+}
+
+.vg-col-idx {
+  width: 40px;
+  text-align: center !important;
+  color: var(--color-text-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.vg-col-item { min-width: 230px; width: 28%; }
+.vg-col-stock { min-width: 132px; width: 13%; text-align: center !important; }
+.vg-col-unit { min-width: 115px; width: 12%; }
+.vg-col-qty { min-width: 90px; width: 9%; text-align: center !important; }
+.vg-col-plist { min-width: 108px; width: 11%; text-align: center !important; }
+.vg-col-price { min-width: 100px; width: 10%; text-align: center !important; }
+.vg-col-total { min-width: 110px; width: 10%; text-align: center !important; }
+.vg-col-notes { min-width: 155px; width: 14%; }
+.vg-col-actions { width: 72px; text-align: center !important; }
+
+.vg-val-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  line-height: 1.3;
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.vg-val-sub {
+  font-size: 0.71rem;
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.vg-placeholder {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  opacity: 0.78;
+}
+
+.vg-muted {
+  color: var(--color-text-muted);
+}
+
+.vg-num-val {
+  display: inline-block;
+  font-weight: 600;
+}
+
+.vg-total-val {
+  color: var(--color-text);
+  font-size: 0.87rem;
+}
+
+.vg-note-val {
+  display: block;
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.vg-cell-input,
+.vg-cell-select {
+  font-size: 0.86rem;
+}
+
+.vg-plist-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.18rem 0.56rem;
+  border-radius: var(--radius-full);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.vg-plist-chip.is-locked {
+  background: var(--color-primary-soft);
+  color: var(--color-primary-text);
+}
+
+.vg-plist-chip.is-manual {
+  background: var(--color-chip-bg);
+  color: var(--color-chip-text);
+  border: 1px solid var(--color-chip-border);
+}
+
+.vg-stock-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.14rem;
+}
+
+.vg-stock-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.16rem 0.5rem;
+  border-radius: var(--radius-full);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.vg-stock-pill.is-ok {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.vg-stock-pill.is-info {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+/* Amber warning (negative stock is allowed with warning, not blocked) */
+.vg-stock-pill.is-short {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 34%, transparent);
+}
+
+.vg-stock-rem {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--color-warning);
+  white-space: nowrap;
+}
+
+.vg-assign-unit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.24rem 0.58rem;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 42%, transparent);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vg-assign-unit-btn:hover {
+  filter: brightness(0.96);
+}
+
+.vg-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+}
+
+.vg-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vg-icon-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.vg-icon-btn.is-danger:hover {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+}
+
+.voucher-row-error-tr td.voucher-row-error-cell {
+  background: var(--color-danger-soft);
+  color: var(--color-danger-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.34rem 0.8rem;
+  border-bottom: 1px solid var(--color-danger-border);
+}
+
+.voucher-row-error-cell svg {
+  vertical-align: middle;
+  margin-inline-end: 0.35rem;
+}
+
+/* Grid Bottom Bar */
+.voucher-grid-add-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.62rem 0.9rem;
+  background: var(--color-surface-muted);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.voucher-grid-add-bar__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.voucher-notes-toggle-btn.is-active {
+  background: var(--color-primary-soft);
+  border-color: color-mix(in srgb, var(--color-primary) 50%, transparent);
+  color: var(--color-primary-text);
+}
+
+.voucher-grid-add-bar__hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.85rem;
+  font-size: 0.76rem;
+  color: var(--color-text-muted);
+}
+
+.voucher-grid-add-bar__hints > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+/* Sticky Summary Footer */
+.voucher-sticky-footer {
+  position: sticky;
+  bottom: 0.65rem;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 0.85rem 1.05rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-strong);
+  background: color-mix(in srgb, var(--color-surface-elevated) 96%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-md);
+}
+
+.voucher-footer-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.15rem;
+}
+
+.voucher-stat-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.voucher-stat-chip + .voucher-stat-chip {
+  padding-inline-start: 1.05rem;
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.voucher-stat-chip__label {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  font-weight: 600;
+}
+
+.voucher-stat-chip__val {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--color-text);
+  line-height: 1.25;
+}
+
+.voucher-stat-chip--total .voucher-stat-chip__val {
+  font-size: 1.24rem;
+  font-weight: 800;
+  color: var(--color-primary-text);
+}
+
+.voucher-footer-warn-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.36rem 0.75rem;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 38%, transparent);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.voucher-footer-warn-btn:hover {
+  filter: brightness(0.96);
+}
+
+.voucher-footer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.voucher-footer-actions .btn {
+  min-height: 40px;
+}
+
+/* Mixed Status Pill (reuses tx-status-pill conventions) */
+.tx-status-pill--mixed {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+/* Detail Modal Lines Table */
+.voucher-detail-lines-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.voucher-detail-lines-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.voucher-detail-lines-table th,
+.voucher-detail-lines-table td {
+  padding: 0.62rem 0.72rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  text-align: right;
+  vertical-align: middle;
+}
+
+.voucher-detail-lines-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.voucher-detail-lines-table th {
+  background: var(--color-surface-muted);
+  color: var(--color-text-secondary);
+  font-weight: 700;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.voucher-detail-lines-table th.vd-col-center,
+.voucher-detail-lines-table td.vd-col-center {
+  text-align: center;
+}
+
+.voucher-detail-lines-table td.vd-col-nowrap {
+  white-space: nowrap;
+}
+
+.voucher-detail-lines-table tr.is-cancelled td {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+  background: color-mix(in srgb, var(--color-danger-soft) 28%, transparent);
+}
+
+.voucher-print-canvas {
+  min-height: 360px;
+}
+
+/* Responsive */
+@media (max-width: 1024px) {
+  .voucher-header-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .voucher-header-row {
+    grid-template-columns: 1fr;
+  }
+
+  /* Keep From <- To on ONE single row on mobile per architecture contract */
+  .voucher-route-box {
+    gap: 0.4rem;
+    padding: 0.6rem 0.55rem;
+  }
+
+  .voucher-swap-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .voucher-stat-chip + .voucher-stat-chip {
+    padding-inline-start: 0.65rem;
+  }
+
+  .voucher-sticky-footer {
+    position: static;
+    padding: 0.85rem;
+  }
+
+  .voucher-footer-actions {
+    width: 100%;
+  }
+
+  .voucher-footer-actions .btn {
+    flex: 1 1 calc(50% - 0.25rem);
+  }
+}
+
+/* Dark-mode polish */
+[data-theme="midnight-dark"] .voucher-grid-table td.vg-cell.is-editing,
+[data-theme="obsidian-amber"] .voucher-grid-table td.vg-cell.is-editing {
+  background: var(--color-surface-elevated);
+}
+
+[data-theme="midnight-dark"] .voucher-page .tx-preset-btn.is-active,
+[data-theme="obsidian-amber"] .voucher-page .tx-preset-btn.is-active {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+  color: var(--color-primary-text);
+}

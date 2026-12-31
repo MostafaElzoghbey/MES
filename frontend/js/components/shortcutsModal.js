@@ -32,6 +32,17 @@ const BUILTIN_CONTEXT_SHORTCUTS = [
       { label: "التنقل بين الخلايا كجدول بيانات (فوق/تحت/يمين/يسار)", keys: "ArrowUp", altKeys: ["ArrowLeft"] },
     ],
   },
+  {
+    category: "شاشة الفواتير الموحّدة (#vouchers)",
+    items: [
+      { label: "القفز الفوري لخانة الصنف وإضافة بند جديد", keys: "F2" },
+      { label: "إضافة بند جديد أسفل السطر النشط", keys: "Alt+Insert" },
+      { label: "تكرار السطر النشط", keys: "Ctrl+D" },
+      { label: "حذف السطر النشط", keys: "Alt+Delete" },
+      { label: "حفظ الفاتورة كمسودة", keys: "Ctrl+S" },
+      { label: "اعتماد الفاتورة ذرّياً", keys: "Ctrl+Enter" },
+    ],
+  },
 ];
 
 export function renderShortcutBadges(combo) {

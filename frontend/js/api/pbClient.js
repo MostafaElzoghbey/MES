@@ -249,6 +249,85 @@ export class PocketBaseClient {
     });
   }
 
+  /**
+   * Post a whole voucher batch atomically under a single `transaction_number`
+   * (`mode: "create" | "append"`). Supports `Idempotency-Key`.
+   */
+  async postTransactionBatch({
+    mode = "create",
+    transactionNumber = "",
+    header = {},
+    lines = [],
+    idempotencyKey = "",
+  } = {}) {
+    const cleanKey = String(idempotencyKey || "").trim();
+    const headers = cleanKey ? { "Idempotency-Key": cleanKey } : undefined;
+    const body = {
+      mode,
+      header,
+      lines,
+      ...(transactionNumber ? { transactionNumber } : {}),
+      ...(cleanKey ? { idempotencyKey: cleanKey } : {}),
+    };
+    return this.request("/api/transaction-batches", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      timeoutMs: 30000,
+    });
+  }
+
+  /**
+   * Atomically update a pure-draft voucher (header + lines) and optionally
+   * approve all saved lines inside the same SQLite transaction.
+   */
+  async putTransactionBatch(
+    transactionNumber,
+    { header = {}, lines = [], targetStatus = "مسودة", expectedUpdatedMap = null } = {}
+  ) {
+    const cleanNo = String(transactionNumber || "").trim();
+    return this.request(`/api/transaction-batches/${encodeURIComponent(cleanNo)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        header,
+        lines,
+        targetStatus,
+        ...(expectedUpdatedMap ? { expectedUpdatedMap } : {}),
+      }),
+      timeoutMs: 30000,
+    });
+  }
+
+  /**
+   * Atomically approve all draft lines sharing `transactionNumber`.
+   */
+  async approveTransactionBatch(transactionNumber, { expectedUpdatedMap = null } = {}) {
+    const cleanNo = String(transactionNumber || "").trim();
+    return this.request(`/api/transaction-batches/${encodeURIComponent(cleanNo)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(expectedUpdatedMap ? { expectedUpdatedMap } : {}),
+      timeoutMs: 30000,
+    });
+  }
+
+  /**
+   * Atomically cancel all draft lines sharing `transactionNumber` with a reason.
+   */
+  async cancelDraftTransactionBatch(
+    transactionNumber,
+    { cancelReason = "", expectedUpdatedMap = null } = {}
+  ) {
+    const cleanNo = String(transactionNumber || "").trim();
+    return this.request(`/api/transaction-batches/${encodeURIComponent(cleanNo)}/cancel-draft`, {
+      method: "POST",
+      body: JSON.stringify({
+        cancel_reason: cancelReason,
+        ...(expectedUpdatedMap ? { expectedUpdatedMap } : {}),
+      }),
+      timeoutMs: 30000,
+    });
+  }
+
   async update(collection, id, body, options = {}) {
     return this.request(`/api/collections/${encodeURIComponent(collection)}/records/${encodeURIComponent(id)}`, {
       method: "PATCH",

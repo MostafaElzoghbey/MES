@@ -4579,31 +4579,6 @@ select.qe-cell-input.qe-cell-input--readonly {
   white-space: nowrap;
 }
 
-.searchable-select__clear[hidden] {
-  display: none;
-}
-
-.searchable-select__clear {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  border: none;
-  border-radius: 50%;
-  background: var(--color-surface-muted);
-  color: var(--color-text-muted);
-  cursor: pointer;
-  padding: 0;
-  transition: background-color var(--transition), color var(--transition);
-}
-
-.searchable-select__clear:hover {
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
-}
-
 .searchable-select__arrow {
   flex: 0 0 auto;
   display: inline-flex;
@@ -4690,6 +4665,19 @@ select.qe-cell-input.qe-cell-input--readonly {
   text-align: start;
   cursor: pointer;
   transition: background-color var(--transition);
+}
+
+.searchable-select__option.searchable-select__option--clear {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  margin-bottom: 0.14rem;
+}
+
+.searchable-select__option.searchable-select__option--clear:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
 }
 
 .searchable-select__option.is-highlighted {
@@ -6030,14 +6018,15 @@ select.qe-cell-input.qe-cell-input--readonly {
 .prod-stock-num--short {
   font-size: 0.82rem;
   font-weight: 700;
-  color: var(--color-danger);
+  color: var(--color-warning);
 }
 
 .prod-stock-short-tag {
-  padding: 0.08rem 0.4rem;
+  padding: 0.08rem 0.44rem;
   border-radius: var(--radius-full);
-  background: var(--color-danger-soft);
-  color: var(--color-danger-text);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 34%, transparent);
   font-size: 0.69rem;
   font-weight: 700;
 }

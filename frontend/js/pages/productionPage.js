@@ -136,6 +136,7 @@ export function createProductionPage(container) {
   let activeDateControl = null;
   let footerRefs = null;
   let workbenchErrorEl = null;
+  let stockWarningBannerEl = null;
 
   // Inline changes invalidate the maps; loadData replaces the arrays.
   let cachedNameMaps = null;
@@ -297,32 +298,83 @@ export function createProductionPage(container) {
     activeDateControl = null;
     footerRefs = null;
     workbenchErrorEl = null;
+    stockWarningBannerEl = null;
   }
 
-  function createStockStatusNode(stockLookup, line) {
-    if (!stockLookup || !stockLookup.isWarehouseAccount(line.from_account)) {
+  function createStockStatusNode(available, line, isShort) {
+    if (available === null) {
       return el("span", { className: "muted-cell", text: "حساب تشغيل / غير مخزني" });
     }
-    const available = stockLookup.getAvailableInUnit(line.from_account, line.item, line.unit);
-    const qty = Number(line.quantity) || 0;
-    const isShort = batch.status === "معتمد" && qty > available + 1e-6;
     return el("div", { className: "prod-stock-cell" }, [
       el("span", {
         className: `ltr-num ${isShort ? "prod-stock-num--short" : "prod-stock-num--ok"}`,
         text: `${formatNumber(available, 3)} ${getUnitName(line.unit)}`,
       }),
       isShort
-        ? el("span", { className: "prod-stock-short-tag", text: "تجاوز الرصيد" })
+        ? el("span", {
+            className: "prod-stock-short-tag",
+            title: "سيُسمح بالترحيل مع تنبيه برصيد سالب",
+            text: "سيصبح سالباً",
+          })
         : null,
     ]);
   }
 
   function refreshLiveStockIndicators() {
-    const stockLookup = getStockLookup();
+    // Clone the cached baseline maps instead of rescanning the full ledger on
+    // every keystroke; apply batch movements strictly to the simulation copy.
+    const simLookup = getStockLookup().clone();
+    const isApproved = batch.status === "معتمد";
+    let shortCount = 0;
 
-    for (const binding of [...inputDomBindings, ...packagingDomBindings]) {
-      const nextNode = createStockStatusNode(stockLookup, binding.line);
-      binding.stockSlot.replaceChildren(nextNode);
+    const evaluateBinding = (binding) => {
+      const line = binding.line;
+      const isWh = simLookup.isWarehouseAccount(line.from_account);
+      const qty = Number(line.quantity) || 0;
+      let available = null;
+      let isShort = false;
+      if (isWh) {
+        available = simLookup.getAvailableInUnit(line.from_account, line.item, line.unit);
+        isShort = isApproved && qty > 0 && qty > available + 1e-6;
+        if (isShort) shortCount += 1;
+      }
+      if (isApproved && qty > 0) {
+        simLookup.consumeSimulated(line.from_account, line.item, line.unit, qty);
+        simLookup.creditSimulated(line.to_account, line.item, line.unit, qty);
+      }
+      binding.stockSlot.replaceChildren(createStockStatusNode(available, line, isShort));
+    };
+
+    for (const binding of inputDomBindings) {
+      evaluateBinding(binding);
+    }
+
+    if (isApproved) {
+      for (const outLine of batch.outputs || []) {
+        const qty = Number(outLine.quantity) || 0;
+        if (qty > 0) {
+          simLookup.consumeSimulated(outLine.from_account, outLine.item, outLine.unit, qty);
+          simLookup.creditSimulated(outLine.to_account, outLine.item, outLine.unit, qty);
+        }
+      }
+    }
+
+    for (const binding of packagingDomBindings) {
+      evaluateBinding(binding);
+    }
+
+    if (stockWarningBannerEl) {
+      if (shortCount > 0) {
+        stockWarningBannerEl.hidden = false;
+        stockWarningBannerEl.replaceChildren(
+          createIcon("alert", { size: 16 }),
+          el("span", {
+            text: `تنبيه رصيد سالب: يوجد (${formatNumber(shortCount, 0)}) بند خامات/تعبئة كميته المطلوبة تتجاوز الرصيد المتاح بعد احتساب باقي سطور الدفعة. سيُسمح بترحيل عملية الإنتاج مع تسجيل تنبيه للمراجعة.`,
+          })
+        );
+      } else {
+        stockWarningBannerEl.hidden = true;
+      }
     }
   }
 
@@ -938,6 +990,10 @@ export function createProductionPage(container) {
       }),
     ]);
 
+    stockWarningBannerEl = el("div", { className: "stock-warning-banner", role: "status", hidden: true });
+    hostEl.appendChild(stockWarningBannerEl);
+    refreshLiveStockIndicators();
+
     hostEl.appendChild(
       el("section", { className: "prod-workbench-footer" }, [
         el("div", { className: "prod-summary-pills" }, [
@@ -1005,16 +1061,6 @@ export function createProductionPage(container) {
       workbenchErrorEl.hidden = true;
     }
 
-    if (Array.isArray(validation.warnings) && validation.warnings.length > 0) {
-      showToast(
-        validation.warnings.length === 1
-          ? validation.warnings[0]
-          : `تنبيهات رصيد (${formatNumber(validation.warnings.length, 0)}): ${validation.warnings[0]}`,
-        "warning",
-        6000
-      );
-    }
-
     state.submitting = true;
     const saveBtnLabelEl = saveBtn?.querySelector("span") || null;
     if (saveBtn) saveBtn.disabled = true;
@@ -1056,6 +1102,19 @@ export function createProductionPage(container) {
         "success",
         4500
       );
+
+      const combinedWarnings = Array.isArray(result?.warnings)
+        ? result.warnings.map((w) => w?.message || String(w))
+        : (Array.isArray(validation?.warnings) ? validation.warnings : []);
+      if (combinedWarnings.length > 0) {
+        showToast(
+          combinedWarnings.length === 1
+            ? combinedWarnings[0]
+            : `${combinedWarnings[0]} (+${formatNumber(combinedWarnings.length - 1, 0)} تنبيهات أخرى)`,
+          "warning",
+          6500
+        );
+      }
 
       const draftWasEditedDuringSubmit = batch.draftGeneration !== submittedGeneration;
       if (!draftWasEditedDuringSubmit) {

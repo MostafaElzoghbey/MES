@@ -17,6 +17,7 @@ import {
   PRICE_LIST_OPTIONS,
   TRANSACTION_STATUSES,
   computeDailyTransactionKpis,
+  computeDatedStockWarning,
   computeTransactionTotals,
   computeWarehouseStockBalances,
   dailyTransactionsService,
@@ -55,11 +56,12 @@ import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { PENDING_TX_FILTER_KEY, PENDING_VOUCHER_ACTION_KEY } from "../services/vouchersService.js";
 
 /**
  * شاشة إدارة الحركات اليومية (Daily Transactions Ledger & Stock Balances Screen).
  */
-export function createDailyTransactionsPage(container) {
+export function createDailyTransactionsPage(container, { navigate = null } = {}) {
   const state = {
     activeTab: "ledger", // "ledger" | "balances"
     records: [],
@@ -784,7 +786,11 @@ export function createDailyTransactionsPage(container) {
         if (!isEdit && txModeSelect.getValue() === "__auto__" && iso) {
           transactionNumberInput.value = generateNextTransactionNumber(state.records, iso);
           syncInvoiceLinkBar();
-          // تغيير الرقم برمجيًا لا يطلق حدث input؛ حدّث الإيصال كما يفعل الإدخال اليدوي.
+        }
+        recalculateTotalsUI();
+      },
+      onInput: (val) => {
+        if (parseDateToIso(val)) {
           recalculateTotalsUI();
         }
       },
@@ -1630,6 +1636,44 @@ export function createDailyTransactionsPage(container) {
       }
     }
 
+    function computeSingleTxNegativeWarning({
+      fromAccId,
+      itemId,
+      unitId,
+      qtyNum,
+      factorNum,
+      statusVal,
+      transactionDate,
+      skipId = "",
+    } = {}) {
+      if (normalizeText(statusVal) !== "معتمد") return null;
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) return null;
+      const factor = Number.isFinite(factorNum) && factorNum > 0 ? factorNum : 1;
+      const warning = computeDatedStockWarning({
+        records: state.records,
+        accounts: state.accounts,
+        accountSets: state.accountSets,
+        fromAccountId: fromAccId,
+        itemId,
+        neededBase: qtyNum * factor,
+        transactionDate,
+        skipId,
+        factor,
+      });
+      if (!warning) return null;
+
+      const unitName = getUnitNameById(unitId) || "";
+      const baseUnitName = getBaseUnitNameForItem(itemId) || "";
+      const displayUnit = unitName || baseUnitName;
+      const itemName = getItemName({ item: itemId });
+      return {
+        message: `تنبيه رصيد سالب: المتاح من "${itemName}" في "${warning.accountName}" هو ${formatNumber(warning.availableBeforeInUnit, 3)} ${displayUnit}، وسيصبح الرصيد سالباً (${formatNumber(warning.balanceInUnit, 3)} ${displayUnit}) بتاريخ ${formatDateDmy(warning.date)}. سيُسمح بالتسجيل مع تنبيه.`,
+      };
+    }
+
+    const stockWarningBanner = el("div", { className: "stock-warning-banner", role: "status", hidden: true });
+    let lastLiveStockWarning = null;
+
     function recalculateTotalsUI() {
       const rel = getActiveRelation();
       const snapshotFactor = matchesInitialItemUnit() ? Number(initialData?.conversion_factor) : NaN;
@@ -1671,6 +1715,26 @@ export function createDailyTransactionsPage(container) {
         totalPriceInput.value = formatNumber(total_price, 2);
       } else {
         totalPriceInput.value = "";
+      }
+
+      lastLiveStockWarning = computeSingleTxNegativeWarning({
+        fromAccId: fromAccountCombo.getValue(),
+        itemId: itemCombo.getValue(),
+        unitId: unitCombo.getValue(),
+        qtyNum: qty,
+        factorNum: factor,
+        statusVal: statusSelect.value || "معتمد",
+        transactionDate: dateControl.getIsoValue() || defaultDate,
+        skipId: existingRecord?.id || "",
+      });
+      if (lastLiveStockWarning) {
+        stockWarningBanner.hidden = false;
+        stockWarningBanner.replaceChildren(
+          createIcon("alert", { size: 16 }),
+          el("span", { text: lastLiveStockWarning.message })
+        );
+      } else {
+        stockWarningBanner.hidden = true;
       }
 
       updateLiveSummaryUI(factor, qty, unitPrice, computedTotalQty, computedTotalPrice);
@@ -1982,6 +2046,22 @@ export function createDailyTransactionsPage(container) {
           }
 
           errorBanner.hidden = true;
+          const submittedFactor =
+            matchesInitialItemUnit() && Number.isFinite(Number(initialData?.conversion_factor)) && Number(initialData.conversion_factor) > 0
+              ? Number(initialData.conversion_factor)
+              : Number(getActiveRelation()?.conversion_factor) || 1;
+          const submittedWarning = payload.status === "معتمد"
+            ? computeSingleTxNegativeWarning({
+                fromAccId: payload.from_account,
+                itemId: payload.item,
+                unitId: payload.unit,
+                qtyNum: Number(payload.quantity),
+                factorNum: submittedFactor,
+                statusVal: payload.status,
+                transactionDate: payload.transaction_date,
+                skipId: existingRecord?.id || "",
+              })
+            : null;
           setSaveBusy(true);
 
           try {
@@ -1992,6 +2072,9 @@ export function createDailyTransactionsPage(container) {
                 to_account: payload.to_account,
               });
               showToast("تم تحديث المسودة بنجاح.", "success");
+              if (payload.status === "معتمد" && submittedWarning) {
+                showToast(submittedWarning.message, "warning", 6000);
+              }
               close();
             } else {
               const created = await dailyTransactionsService.create(payload, state.itemUnitsRelations);
@@ -2007,6 +2090,9 @@ export function createDailyTransactionsPage(container) {
                     : "تم حفظ الحركة كمسودة بنجاح.",
                 "success"
               );
+              if (payload.status === "معتمد" && submittedWarning) {
+                showToast(submittedWarning.message, "warning", 6000);
+              }
 
               if (saveFollowUpMode === "same_invoice" || saveFollowUpMode === "new") {
                 const mode = saveFollowUpMode;
@@ -2157,6 +2243,7 @@ export function createDailyTransactionsPage(container) {
               unitPriceHelp,
             ]),
           ]),
+          stockWarningBanner,
         ]),
 
         // Section 3: Approval, Invoice Number & Notes
@@ -2300,9 +2387,26 @@ export function createDailyTransactionsPage(container) {
       return;
     }
 
+    const datedNeg = computeDatedStockWarning({
+      records: state.records,
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      fromAccountId: rec.from_account,
+      itemId: rec.item,
+      neededBase: Number(rec.total_quantity) || 0,
+      transactionDate: rec.transaction_date,
+      skipId: rec.id,
+      factor: 1,
+    });
+    let draftNegNote = "";
+    if (datedNeg) {
+      const baseUnitName = getBaseUnitNameForItem(rec.item);
+      draftNegNote = `\nتنبيه: سيصبح رصيد "${getItemName(rec)}" في "${datedNeg.accountName}" سالباً (${formatNumber(datedNeg.balanceBase, 3)} ${baseUnitName}) بتاريخ ${formatDateDmy(datedNeg.date)} بعد الاعتماد.`;
+    }
+
     const confirmed = await confirmDialog({
       title: "اعتماد الحركة اليومية",
-      message: `هل تريد اعتماد الحركة "${rec.transaction_number}" للصنف "${getItemName(rec)}"؟ بعد الاعتماد ستؤثر في الأرصدة ولا يمكن تعديلها مباشرة.`,
+      message: `هل تريد اعتماد الحركة "${rec.transaction_number}" للصنف "${getItemName(rec)}"؟ بعد الاعتماد ستؤثر في الأرصدة ولا يمكن تعديلها مباشرة.${draftNegNote}`,
       confirmText: "نعم، اعتمد الحركة",
       cancelText: "تراجع",
     });
@@ -2311,6 +2415,9 @@ export function createDailyTransactionsPage(container) {
     try {
       await dailyTransactionsService.approve(rec);
       showToast("تم اعتماد الحركة وتحديث الأرصدة بنجاح.", "success");
+      if (draftNegNote) {
+        showToast(draftNegNote.trim(), "warning", 6000);
+      }
       await loadData();
     } catch (err) {
       showToast(err.message || "تعذر اعتماد الحركة.", "error");
@@ -3165,6 +3272,25 @@ export function createDailyTransactionsPage(container) {
         });
       }
 
+      if (rec.transaction_number && typeof navigate === "function") {
+        actions.push({
+          id: "openFullVoucher",
+          label: "فتح الفاتورة كاملة",
+          icon: "receipt",
+          onSelect: () => {
+            try {
+              sessionStorage.setItem(
+                PENDING_VOUCHER_ACTION_KEY,
+                JSON.stringify({ transactionNumber: rec.transaction_number, mode: "view" })
+              );
+            } catch (_) {
+              // ignore storage errors
+            }
+            navigate("vouchers");
+          },
+        });
+      }
+
       if (rec.status === "معتمد") {
         if (!hasActiveReversal(rec.id)) {
           actions.push({
@@ -3940,6 +4066,21 @@ export function createDailyTransactionsPage(container) {
         el(
           "a",
           {
+            href: "#vouchers",
+            className: "btn btn-primary btn-sm",
+            title: "فتح شاشة الفواتير متعددة البنود فائقة السرعة",
+            onClick: (e) => {
+              if (typeof navigate === "function") {
+                e.preventDefault();
+                navigate("vouchers");
+              }
+            },
+          },
+          [createIcon("receipt", { size: 14 }), el("span", { text: "فاتورة متعددة البنود" })]
+        ),
+        el(
+          "a",
+          {
             href: "#operation-types",
             className: "btn btn-ghost btn-sm tx-presets-bar__manage",
             title: "تخصيص أنواع العمليات والحسابات الافتراضية والاختصارات السريعة",
@@ -4136,12 +4277,29 @@ export function createDailyTransactionsPage(container) {
     });
   }
 
+  let destroyed = false;
+
   return {
     mount() {
       ensureSlots();
-      loadData();
+      loadData().then(() => {
+        if (destroyed || !container.isConnected) return;
+        try {
+          const pendingTx = sessionStorage.getItem(PENDING_TX_FILTER_KEY);
+          if (pendingTx) {
+            sessionStorage.removeItem(PENDING_TX_FILTER_KEY);
+            state.activeTab = "ledger";
+            dataTable.clearAllFilters();
+            dataTable.setSearch(pendingTx);
+            render();
+          }
+        } catch (_) {
+          // ignore storage errors
+        }
+      });
     },
     destroy() {
+      destroyed = true;
       dataTable.destroy();
       balancesTable.destroy();
     },

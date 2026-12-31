@@ -560,7 +560,7 @@ onRecordValidate((e) => {
       "dailyTransactions",
       "transaction_number = {:num} && status != 'ملغى' && id != {:self}",
       "created,id",
-      500,
+      1,
       0,
       { num: transactionNumber, self: record.id }
     );
@@ -693,97 +693,10 @@ onRecordValidate((e) => {
     }
   }
 
-  // 10. Stock availability (runs after reversal validation so duplicate/
-  // non-mirroring reversals report their specific error first): a newly
-  // approved outflow from a stock-holding
-  // location (warehouse / sales outlet / vehicle) must never drive that
-  // location's balance negative at its date or at any later date. Movements
-  // on the same calendar day are netted, so a same-day receipt covers a
-  // same-day issue regardless of entry order. Negativity that already
-  // exists without this posting (legacy data from before this rule) does
-  // not block it — only newly-negative days are attributed to this posting.
-  // Drafts are unchecked until
-  // approval; already-approved records are not re-checked on no-op updates.
-  // Skipped on legacy pre-status collections (seed migrations).
-  // Atomicity: PocketBase wraps API record writes in a DB transaction and
-  // this validation runs inside it, so a concurrent approval from the same
-  // source either observes the committed first approval or fails its
-  // snapshot write-upgrade instead of over-approving silently.
-  const introducesStockEffect =
-    hasStatusField && status === "معتمد" && (record.isNew() || approvingDraft);
-  if (introducesStockEffect && totalQuantity > 0) {
-    // Classify by the stable is_stock_holding flag, not the editable
-    // display name: renaming a set must not silently disable this check
-    // (operation-type permissions already key on set IDs). Collections
-    // predating the flag fall back to the seeded display names.
-    let isStockHolding = false;
-    try {
-      const fromSetRec = $app.findRecordById("accountsSets", fromAccountRec.getString("account_set"));
-      const fromSetCol = fromSetRec.collection();
-      if (fromSetCol && fromSetCol.fields.getByName("is_stock_holding")) {
-        isStockHolding = fromSetRec.getBool("is_stock_holding");
-      } else {
-        isStockHolding =
-          ["مخزن", "منفذ بيع", "سيارة"].indexOf(normalizeText(fromSetRec.getString("name"))) !== -1;
-      }
-    } catch (_) {
-      isStockHolding = false;
-    }
-    if (isStockHolding) {
-      const netByDate = new Map();
-      const addDelta = (dateIso, delta) => {
-        if (!dateIso || !delta) return;
-        netByDate.set(dateIso, round6((netByDate.get(dateIso) || 0) + delta));
-      };
-      const pageSize = 1000;
-      let offset = 0;
-      while (true) {
-        // Explicit stable sort: offset paging over an unordered set can
-        // repeat or skip rows between pages if the default order shifts.
-        const batch = $app.findRecordsByFilter(
-          "dailyTransactions",
-          "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-          "transaction_date,id",
-          pageSize,
-          offset,
-          { wh: fromAccountId, itm: itemId }
-        );
-        if (!batch || batch.length === 0) break;
-        for (const tx of batch) {
-          if (tx.id === record.id) continue;
-          const txQty = Number(tx.get("total_quantity")) || 0;
-          if (!txQty) continue;
-          const txDate = extractIsoDate(tx.getString("transaction_date"));
-          if (tx.getString("to_account") === fromAccountId) addDelta(txDate, txQty);
-          if (tx.getString("from_account") === fromAccountId) addDelta(txDate, -txQty);
-        }
-        if (batch.length < pageSize) break;
-        offset += batch.length;
-      }
-      // Days already negative without this posting are legacy facts, not
-      // caused by it: replay first without the proposed delta and remember
-      // them, then only reject on days this posting itself turns negative.
-      const preExistingNegativeDays = new Set();
-      let balanceWithoutPosting = 0;
-      for (const day of [...netByDate.keys()].sort()) {
-        balanceWithoutPosting = round6(balanceWithoutPosting + netByDate.get(day));
-        if (day >= isoDate && balanceWithoutPosting < -0.0000005) {
-          preExistingNegativeDays.add(day);
-        }
-      }
-      addDelta(isoDate, -totalQuantity);
-      const sortedDates = [...netByDate.keys()].sort();
-      let runningBalance = 0;
-      for (const day of sortedDates) {
-        runningBalance = round6(runningBalance + netByDate.get(day));
-        if (day >= isoDate && runningBalance < -0.0000005 && !preExistingNegativeDays.has(day)) {
-          throw new BadRequestError(
-            `رصيد "${normalizeText(fromAccountRec.getString("name"))}" لا يكفي لهذا الصرف بتاريخ ${day}: الرصيد المتاح للصنف المحدد سيصبح سالباً (${runningBalance}). سجّل وارداً أولاً أو عدّل الكمية.`
-          );
-        }
-      }
-    }
-  }
+  // 10. Stock availability policy:
+  // Negative stock balances are ALLOWED system-wide (with non-blocking
+  // warnings surfaced in the UI and batch endpoints). `reorderLevels.current_stock`
+  // continues to track exact positive and negative balances via stockSyncHelper.js.
 
   // 11. Notes
   const notes = normalizeText(record.getString("notes"));
@@ -908,73 +821,11 @@ onRecordAfterCreateSuccess((e) => {
   if (!record) return e.next();
   if (String(record.getString("status") || "").trim() !== "معتمد") return e.next();
 
-  const round6 = (v) => Math.round(Number(v) * 1e6) / 1e6;
-  const syncPair = (whId, itemId) => {
-    if (!whId || !itemId) return;
-    let reorders = [];
-    try {
-      reorders = $app.findRecordsByFilter(
-        "reorderLevels",
-        "warehouse = {:wh} && item = {:itm}",
-        "",
-        5,
-        0,
-        { wh: whId, itm: itemId }
-      );
-    } catch (_) {
-      return;
-    }
-    if (!reorders || reorders.length === 0) return;
-
-    // Page through the full approved ledger (no row cap) so the
-    // projection is never truncated. Inlined per handler because
-    // PocketBase compiles each hook handler in its own scope.
-    let baseNet = 0;
-    const pageSize = 1000;
-    let offset = 0;
-    while (true) {
-      const batch = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-        "transaction_date,id",
-        pageSize,
-        offset,
-        { wh: whId, itm: itemId }
-      );
-      if (!batch || batch.length === 0) break;
-      for (const tx of batch) {
-        const qty = Number(tx.get("total_quantity")) || 0;
-        if (tx.getString("to_account") === whId) baseNet += qty;
-        if (tx.getString("from_account") === whId) baseNet -= qty;
-      }
-      if (batch.length < pageSize) break;
-      offset += batch.length;
-    }
-
-    for (const rl of reorders) {
-      const rlUnit = rl.getString("unit");
-      let factor = 1;
-      if (rlUnit) {
-        const rels = $app.findRecordsByFilter(
-          "itemUnitsRelations",
-          "item = {:itm} && unit = {:unit}",
-          "",
-          2,
-          0,
-          { itm: itemId, unit: rlUnit }
-        );
-        if (rels.length > 0 && Number(rels[0].get("conversion_factor")) > 0) {
-          factor = Number(rels[0].get("conversion_factor"));
-        }
-      }
-      rl.set("current_stock", round6(baseNet / factor));
-      $app.save(rl);
-    }
-  };
-
+  const { syncReorderPair } = require(`${__hooks}/stockSyncHelper.js`);
+  const appCtx = e.app || $app;
   const itemId = record.getString("item");
-  syncPair(record.getString("from_account"), itemId);
-  syncPair(record.getString("to_account"), itemId);
+  syncReorderPair(appCtx, record.getString("from_account"), itemId);
+  syncReorderPair(appCtx, record.getString("to_account"), itemId);
   return e.next();
 }, "dailyTransactions");
 
@@ -987,80 +838,22 @@ onRecordAfterUpdateSuccess((e) => {
   const origStatus = orig ? String(orig.getString("status") || "").trim() : "";
   if (curStatus !== "معتمد" && origStatus !== "معتمد") return e.next();
 
-  const round6 = (v) => Math.round(Number(v) * 1e6) / 1e6;
+  const { syncReorderPair } = require(`${__hooks}/stockSyncHelper.js`);
+  const appCtx = e.app || $app;
   const seen = new Set();
-  const syncPair = (whId, itemId) => {
+  const syncOnce = (whId, itemId) => {
     if (!whId || !itemId) return;
     const key = `${whId}::${itemId}`;
     if (seen.has(key)) return;
     seen.add(key);
-
-    let reorders = [];
-    try {
-      reorders = $app.findRecordsByFilter(
-        "reorderLevels",
-        "warehouse = {:wh} && item = {:itm}",
-        "",
-        5,
-        0,
-        { wh: whId, itm: itemId }
-      );
-    } catch (_) {
-      return;
-    }
-    if (!reorders || reorders.length === 0) return;
-
-    // Page through the full approved ledger (no row cap) so the
-    // projection is never truncated. Inlined per handler because
-    // PocketBase compiles each hook handler in its own scope.
-    let baseNet = 0;
-    const pageSize = 1000;
-    let offset = 0;
-    while (true) {
-      const batch = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-        "transaction_date,id",
-        pageSize,
-        offset,
-        { wh: whId, itm: itemId }
-      );
-      if (!batch || batch.length === 0) break;
-      for (const tx of batch) {
-        const qty = Number(tx.get("total_quantity")) || 0;
-        if (tx.getString("to_account") === whId) baseNet += qty;
-        if (tx.getString("from_account") === whId) baseNet -= qty;
-      }
-      if (batch.length < pageSize) break;
-      offset += batch.length;
-    }
-
-    for (const rl of reorders) {
-      const rlUnit = rl.getString("unit");
-      let factor = 1;
-      if (rlUnit) {
-        const rels = $app.findRecordsByFilter(
-          "itemUnitsRelations",
-          "item = {:itm} && unit = {:unit}",
-          "",
-          2,
-          0,
-          { itm: itemId, unit: rlUnit }
-        );
-        if (rels.length > 0 && Number(rels[0].get("conversion_factor")) > 0) {
-          factor = Number(rels[0].get("conversion_factor"));
-        }
-      }
-      rl.set("current_stock", round6(baseNet / factor));
-      $app.save(rl);
-    }
+    syncReorderPair(appCtx, whId, itemId);
   };
 
-  syncPair(record.getString("from_account"), record.getString("item"));
-  syncPair(record.getString("to_account"), record.getString("item"));
+  syncOnce(record.getString("from_account"), record.getString("item"));
+  syncOnce(record.getString("to_account"), record.getString("item"));
   if (orig) {
-    syncPair(orig.getString("from_account"), orig.getString("item"));
-    syncPair(orig.getString("to_account"), orig.getString("item"));
+    syncOnce(orig.getString("from_account"), orig.getString("item"));
+    syncOnce(orig.getString("to_account"), orig.getString("item"));
   }
   return e.next();
 }, "dailyTransactions");
@@ -1070,72 +863,10 @@ onRecordAfterDeleteSuccess((e) => {
   if (!record) return e.next();
   if (String(record.getString("status") || "").trim() !== "معتمد") return e.next();
 
-  const round6 = (v) => Math.round(Number(v) * 1e6) / 1e6;
-  const syncPair = (whId, itemId) => {
-    if (!whId || !itemId) return;
-    let reorders = [];
-    try {
-      reorders = $app.findRecordsByFilter(
-        "reorderLevels",
-        "warehouse = {:wh} && item = {:itm}",
-        "",
-        5,
-        0,
-        { wh: whId, itm: itemId }
-      );
-    } catch (_) {
-      return;
-    }
-    if (!reorders || reorders.length === 0) return;
-
-    // Page through the full approved ledger (no row cap) so the
-    // projection is never truncated. Inlined per handler because
-    // PocketBase compiles each hook handler in its own scope.
-    let baseNet = 0;
-    const pageSize = 1000;
-    let offset = 0;
-    while (true) {
-      const batch = $app.findRecordsByFilter(
-        "dailyTransactions",
-        "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-        "transaction_date,id",
-        pageSize,
-        offset,
-        { wh: whId, itm: itemId }
-      );
-      if (!batch || batch.length === 0) break;
-      for (const tx of batch) {
-        const qty = Number(tx.get("total_quantity")) || 0;
-        if (tx.getString("to_account") === whId) baseNet += qty;
-        if (tx.getString("from_account") === whId) baseNet -= qty;
-      }
-      if (batch.length < pageSize) break;
-      offset += batch.length;
-    }
-
-    for (const rl of reorders) {
-      const rlUnit = rl.getString("unit");
-      let factor = 1;
-      if (rlUnit) {
-        const rels = $app.findRecordsByFilter(
-          "itemUnitsRelations",
-          "item = {:itm} && unit = {:unit}",
-          "",
-          2,
-          0,
-          { itm: itemId, unit: rlUnit }
-        );
-        if (rels.length > 0 && Number(rels[0].get("conversion_factor")) > 0) {
-          factor = Number(rels[0].get("conversion_factor"));
-        }
-      }
-      rl.set("current_stock", round6(baseNet / factor));
-      $app.save(rl);
-    }
-  };
-
+  const { syncReorderPair } = require(`${__hooks}/stockSyncHelper.js`);
+  const appCtx = e.app || $app;
   const itemId = record.getString("item");
-  syncPair(record.getString("from_account"), itemId);
-  syncPair(record.getString("to_account"), itemId);
+  syncReorderPair(appCtx, record.getString("from_account"), itemId);
+  syncReorderPair(appCtx, record.getString("to_account"), itemId);
   return e.next();
 }, "dailyTransactions");

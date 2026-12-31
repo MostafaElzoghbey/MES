@@ -361,18 +361,18 @@ export function buildStockAvailabilityLookup({
     (Array.isArray(accounts) ? accounts : []).map((acc) => [normalizeText(acc?.id), acc])
   );
 
-  const adjustBalance = (accountId, itemId, unitId, deltaQty, explicitBaseDelta = null) => {
+  const applyDelta = (baseMap, unitMap, accountId, itemId, unitId, deltaQty, explicitBaseDelta = null) => {
     if (!accountId || !itemId || !Number.isFinite(deltaQty)) return;
     const factor = resolveConversionFactor(itemUnitsRelations, itemId, unitId);
     const baseDelta = explicitBaseDelta !== null && Number.isFinite(explicitBaseDelta)
       ? explicitBaseDelta
       : deltaQty * factor;
     const baseKey = `${accountId}::${itemId}`;
-    baseBalances.set(baseKey, roundMetric((baseBalances.get(baseKey) || 0) + baseDelta, 6));
+    baseMap.set(baseKey, roundMetric((baseMap.get(baseKey) || 0) + baseDelta, 6));
 
     if (unitId) {
       const unitKey = `${accountId}::${itemId}::${unitId}`;
-      unitBalances.set(unitKey, roundMetric((unitBalances.get(unitKey) || 0) + deltaQty, 6));
+      unitMap.set(unitKey, roundMetric((unitMap.get(unitKey) || 0) + deltaQty, 6));
     }
   };
 
@@ -389,30 +389,30 @@ export function buildStockAvailabilityLookup({
     const effectiveQty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : (hasExplicitBase ? totalQty : 0);
     if (effectiveQty <= 0 && !hasExplicitBase) continue;
 
-    if (fromId) adjustBalance(fromId, itemId, unitId, -effectiveQty, hasExplicitBase ? -totalQty : null);
-    if (toId) adjustBalance(toId, itemId, unitId, effectiveQty, hasExplicitBase ? totalQty : null);
+    if (fromId) applyDelta(baseBalances, unitBalances, fromId, itemId, unitId, -effectiveQty, hasExplicitBase ? -totalQty : null);
+    if (toId) applyDelta(baseBalances, unitBalances, toId, itemId, unitId, effectiveQty, hasExplicitBase ? totalQty : null);
   }
 
-  return {
+  const createLookupView = (baseMap, unitMap) => ({
     getBaseBalance(accountId, itemId) {
-      return roundMetric(baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 6);
+      return roundMetric(baseMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0, 6);
     },
     getAvailableInUnit(accountId, itemId, unitId) {
-      const baseBal = baseBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0;
+      const baseBal = baseMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}`) || 0;
       const factor = resolveConversionFactor(itemUnitsRelations, itemId, unitId);
       if (factor <= 0) {
         return roundMetric(
-          unitBalances.get(`${normalizeText(accountId)}::${normalizeText(itemId)}::${normalizeText(unitId)}`) || 0,
+          unitMap.get(`${normalizeText(accountId)}::${normalizeText(itemId)}::${normalizeText(unitId)}`) || 0,
           4
         );
       }
       return roundMetric(baseBal / factor, 6);
     },
     consumeSimulated(accountId, itemId, unitId, qty) {
-      adjustBalance(normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), -qty);
+      applyDelta(baseMap, unitMap, normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), -qty);
     },
     creditSimulated(accountId, itemId, unitId, qty) {
-      adjustBalance(normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), qty);
+      applyDelta(baseMap, unitMap, normalizeText(accountId), normalizeText(itemId), normalizeText(unitId), qty);
     },
     isWarehouseAccount(accountId) {
       const acc = accountsMap.get(normalizeText(accountId));
@@ -420,7 +420,12 @@ export function buildStockAvailabilityLookup({
       const accSet = setById.get(normalizeText(acc.account_set)) || acc.expand?.account_set || null;
       return isStockHoldingAccountSet(accSet);
     },
-  };
+    clone() {
+      return createLookupView(new Map(baseMap), new Map(unitMap));
+    },
+  });
+
+  return createLookupView(baseBalances, unitBalances);
 }
 
 export function validateProductionBatchLines({
@@ -490,6 +495,7 @@ export function validateProductionBatchLines({
   });
 
   const payloadLines = [];
+  const pendingShortages = [];
 
   const checkSectionLines = (lines, sectionKey, sectionMeta) => {
     lines.forEach((line, idx) => {
@@ -561,12 +567,15 @@ export function validateProductionBatchLines({
         const currentBase = stockLookup.getBaseBalance(txBody.from_account, txBody.item);
         if (currentBase + 1e-6 < neededBase) {
           const availableInUnit = stockLookup.getAvailableInUnit(txBody.from_account, txBody.item, txBody.unit);
-          // Warning only: the server replays the chronological ledger and
-          // is the sole stock authority (same rule as daily transactions).
-          // A current-balance hard gate here misjudges backdated batches.
-          warnings.push(
-            `${rowLabel} (${itemName}): تنبيه رصيد حالي (${availableInUnit}) أقل من المطلوب (${qty})؛ سيتحقق الخادم من رصيد تاريخ العملية عند الحفظ.`
-          );
+          pendingShortages.push({
+            rowLabel,
+            itemName,
+            fromAccount: txBody.from_account,
+            item: txBody.item,
+            unit: txBody.unit,
+            qty,
+            availableInUnit,
+          });
         }
       }
 
@@ -587,6 +596,22 @@ export function validateProductionBatchLines({
   checkSectionLines(safeInputs, "input", PRODUCTION_SECTION_META.input);
   checkSectionLines(safeOutputs, "output", PRODUCTION_SECTION_META.output);
   checkSectionLines(safePackaging, "packaging", PRODUCTION_SECTION_META.packaging);
+
+  // Build warnings after the full batch simulation so items credited later in
+  // the same batch are not falsely reported as ending with a negative balance.
+  for (const s of pendingShortages) {
+    const finalBase = stockLookup.getBaseBalance(s.fromAccount, s.item);
+    if (finalBase < -1e-6) {
+      const finalInUnit = stockLookup.getAvailableInUnit(s.fromAccount, s.item, s.unit);
+      warnings.push(
+        `${s.rowLabel} (${s.itemName}): تنبيه رصيد سالب — المتاح قبل السطر (${s.availableInUnit}) أقل من المطلوب (${s.qty})، وسيصبح الرصيد بعد اكتمال الدفعة (${finalInUnit}). سيُسمح بالترحيل مع التنبيه.`
+      );
+    } else {
+      warnings.push(
+        `${s.rowLabel} (${s.itemName}): نقص رصيد حالي وقت السطر (${s.availableInUnit}) قبل إضافة مخرجات الدفعة لنفس الصنف.`
+      );
+    }
+  }
 
   return {
     valid: errors.length === 0,
@@ -678,7 +703,7 @@ export async function postProductionBatch({
         transactionNumbers: Array.isArray(result?.transactionNumbers) ? result.transactionNumbers : [],
         groupCount: result?.groupCount ?? (result?.transactionNumbers?.length || 0),
         summary: validation.summary,
-        warnings: validation.warnings,
+        warnings: Array.isArray(result?.warnings) ? result.warnings : validation.warnings,
         atomic: true,
         idempotencyKey: result?.idempotencyKey || batchKey,
         replayed: Boolean(result?.replayed),

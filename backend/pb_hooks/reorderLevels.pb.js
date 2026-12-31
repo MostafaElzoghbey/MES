@@ -190,42 +190,8 @@ onRecordValidate((e) => {
     txCol = null;
   }
   if (txCol && txCol.fields.getByName("status")) {
-      // Page through the full approved ledger: a single capped fetch
-      // would silently drop movements beyond the cap and misstate stock.
-      let baseNet = 0;
-      const pageSize = 1000;
-      let offset = 0;
-      while (true) {
-        const batch = $app.findRecordsByFilter(
-          "dailyTransactions",
-          "status = 'معتمد' && item = {:itm} && (from_account = {:wh} || to_account = {:wh})",
-          "transaction_date,id",
-          pageSize,
-          offset,
-          { wh: warehouseId, itm: itemId }
-        );
-        if (!batch || batch.length === 0) break;
-        for (const tx of batch) {
-          const qty = Number(tx.get("total_quantity")) || 0;
-          if (tx.getString("to_account") === warehouseId) baseNet += qty;
-          if (tx.getString("from_account") === warehouseId) baseNet -= qty;
-        }
-        if (batch.length < pageSize) break;
-        offset += batch.length;
-      }
-      let factor = 1;
-      const rels = $app.findRecordsByFilter(
-        "itemUnitsRelations",
-        "item = {:itm} && unit = {:unit}",
-        "",
-        2,
-        0,
-        { itm: itemId, unit: unitId }
-      );
-      if (rels.length > 0 && Number(rels[0].get("conversion_factor")) > 0) {
-        factor = Number(rels[0].get("conversion_factor"));
-      }
-      resolvedCurrentStock = Math.round((baseNet / factor) * 1e6) / 1e6;
+    const { computeStockInUnit } = require(`${__hooks}/stockSyncHelper.js`);
+    resolvedCurrentStock = computeStockInUnit($app, warehouseId, itemId, unitId);
   }
 
   record.set("warehouse", warehouseId);
