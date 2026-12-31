@@ -41,7 +41,6 @@ const BUILTIN_CONTEXT_SHORTCUTS = [
       { label: "حذف السطر النشط", keys: "Alt+Delete" },
       { label: "حفظ الفاتورة كمسودة", keys: "Ctrl+S" },
       { label: "اعتماد الفاتورة ذرّياً", keys: "Ctrl+Enter" },
-      { label: "اعتماد الفاتورة وبدء فاتورة جديدة بنفس النوع والحسابات", keys: "Ctrl+Shift+Enter" },
     ],
   },
 ];

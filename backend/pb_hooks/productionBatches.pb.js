@@ -108,6 +108,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
         createdRecords: replayedRecords,
         transactionNumbers: txNumbers,
         groupCount: Number(existingReq.get("group_count")) || txNumbers.length,
+        warnings: parseJsonList(existingReq, "warnings"),
         idempotencyKey,
         replayed: true,
       },
@@ -200,6 +201,7 @@ routerAdd("POST", "/api/production-batches", (e) => {
         // Only store the inline snapshot when it fits the column cap;
         // oversized batches still commit idempotently and replay via record_ids.
         reqRec.set("response_snapshot", snapshotBytes <= MAX_SNAPSHOT_BYTES ? created : []);
+        reqRec.set("warnings", warnings);
         reqRec.set("group_count", transactionNumbers.length);
         txApp.save(reqRec);
       }

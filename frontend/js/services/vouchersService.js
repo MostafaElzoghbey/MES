@@ -159,7 +159,7 @@ export function groupTransactionsIntoVouchers(
       else if (st === "ملغى") cancelledCount += 1;
 
       if (st !== "ملغى") {
-        totalAmount = roundMetric(totalAmount + (Number(r.total_price) || 0), 2);
+        totalAmount = roundMetric(totalAmount + (Number(r.total_price) || 0), 6);
       }
       if (normalizeText(r.reversed_transaction)) hasReversal = true;
 
@@ -342,7 +342,7 @@ export function syncVoucherLineFields(
     unitPrice: p !== null && Number.isFinite(p) && p >= 0 ? p : 0,
   });
   line.total_quantity = totals.total_quantity;
-  line.total_price = roundMetric(totals.total_price, 2);
+  line.total_price = roundMetric(totals.total_price, 6);
 
   return line;
 }
@@ -358,7 +358,7 @@ export function computeVoucherSummary(lines = [], { relations = [], units = [] }
   for (const line of Array.isArray(lines) ? lines : []) {
     if (isVoucherLineEmpty(line)) continue;
     validLineCount += 1;
-    totalAmount = roundMetric(totalAmount + (Number(line.total_price) || 0), 2);
+    totalAmount = roundMetric(totalAmount + (Number(line.total_price) || 0), 6);
     if (line.item) {
       const baseName = getBaseUnitName(line.item, relations, unitById) || unitById.get(line.unit)?.name || "";
       if (baseName) {
@@ -729,6 +729,14 @@ export function writeVoucherAutosave(snapshot, storage = undefined) {
       JSON.stringify({
         mode: snapshot.mode || "create",
         editingTxNumber: normalizeText(snapshot.editingTxNumber),
+        originalVoucherLines: Array.isArray(snapshot.originalVoucherLines)
+          ? snapshot.originalVoucherLines
+          : [],
+        idempotencyKey: normalizeText(snapshot.idempotencyKey),
+        pendingSubmission:
+          snapshot.pendingSubmission && typeof snapshot.pendingSubmission === "object"
+            ? snapshot.pendingSubmission
+            : null,
         header: snapshot.header || {},
         lines: Array.isArray(snapshot.lines) ? snapshot.lines : [],
         savedAt: Date.now(),

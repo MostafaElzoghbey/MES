@@ -592,6 +592,104 @@ export function getRecentTransactionGroups(records = []) {
 }
 
 /**
+ * فحص الرصيد السالب عبر دفتر الحركات المؤرَّخ انطلاقاً من تاريخ الحركة المحدد
+ * شاملاً جميع الأيام اللاحقة، حتى لا يُخفي توريد مستقبلي عجزاً سابقاً.
+ * يشارك نفس منطق `isStockHoldingAccountSet` و`roundMetric` مع `computeWarehouseStockBalances`
+ * ويطابق خادم `stockWarningHelper.js`.
+ */
+export function computeDatedStockWarning({
+  records = [],
+  accounts = [],
+  accountSets = [],
+  fromAccountId = "",
+  itemId = "",
+  neededBase = 0,
+  transactionDate = "",
+  skipId = "",
+  factor = 1,
+} = {}) {
+  const fromId = normalizeText(fromAccountId);
+  const itmId = normalizeText(itemId);
+  const needed = Number(neededBase);
+  if (!fromId || !itmId || !Number.isFinite(needed) || needed <= 0) return null;
+
+  const fromAcc = (accounts || []).find((a) => a.id === fromId);
+  if (!fromAcc) return null;
+  const fromSet = (accountSets || []).find((s) => s.id === fromAcc.account_set)
+    || fromAcc.expand?.account_set
+    || null;
+  if (!isStockHoldingAccountSet(fromSet)) return null;
+
+  const txDateIso = toIsoDateString(transactionDate) || getTodayIsoDate();
+  let openingBase = 0;
+  const dayDeltas = new Map();
+  const addDayDelta = (day, delta) => {
+    dayDeltas.set(day, roundMetric((dayDeltas.get(day) || 0) + delta, 6));
+  };
+
+  for (const tx of records || []) {
+    if (!tx || normalizeText(tx.status) !== "معتمد") continue;
+    if (skipId && tx.id === skipId) continue;
+    if (normalizeText(tx.item) !== itmId) continue;
+    const qty = Number(tx.total_quantity) || 0;
+    if (!qty) continue;
+    let delta = 0;
+    if (normalizeText(tx.to_account) === fromId) delta += qty;
+    if (normalizeText(tx.from_account) === fromId) delta -= qty;
+    if (!delta) continue;
+    const dIso = toIsoDateString(tx.transaction_date);
+    if (!dIso || dIso < txDateIso) {
+      openingBase = roundMetric(openingBase + delta, 6);
+    } else {
+      addDayDelta(dIso, delta);
+    }
+  }
+
+  // Capture available balance on txDateIso before adding the prospective issue.
+  const availableOnDateBase = roundMetric(openingBase + (dayDeltas.get(txDateIso) || 0), 6);
+
+  // Include the prospective outgoing movement on txDateIso.
+  addDayDelta(txDateIso, -needed);
+
+  const sortedDays = [...dayDeltas.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  let running = openingBase;
+  let firstNegativeDate = "";
+  let firstNegativeBalance = 0;
+  let lowestNegativeDate = "";
+  let lowestNegativeBalance = 0;
+
+  for (const [day, delta] of sortedDays) {
+    running = roundMetric(running + delta, 6);
+    if (running < -0.0000005) {
+      if (!firstNegativeDate) {
+        firstNegativeDate = day;
+        firstNegativeBalance = running;
+      }
+      if (!lowestNegativeDate || running < lowestNegativeBalance) {
+        lowestNegativeDate = day;
+        lowestNegativeBalance = running;
+      }
+    }
+  }
+
+  if (!firstNegativeDate) return null;
+
+  const safeFactor = Number.isFinite(Number(factor)) && Number(factor) > 0 ? Number(factor) : 1;
+  return {
+    accountId: fromId,
+    accountName: fromAcc.name || fromId,
+    date: firstNegativeDate,
+    balanceBase: firstNegativeBalance,
+    balanceInUnit: roundMetric(firstNegativeBalance / safeFactor, 4),
+    availableBeforeBase: availableOnDateBase,
+    availableBeforeInUnit: roundMetric(availableOnDateBase / safeFactor, 4),
+    minDate: lowestNegativeDate,
+    minBalanceBase: lowestNegativeBalance,
+    closingBalanceBase: running,
+  };
+}
+
+/**
  * حساب الأرصدة المخزنية آلياً لكل (مخزن، صنف) بالوحدة الأساسية من صافي الحركات المعتمدة فقط
  * (`الوارد إلى المخزن - المنصرف من المخزن`) مع رصد حالات الخطأ (الرصيد السالب) والربط بحدود الطلب.
  */

@@ -17,6 +17,7 @@ import {
   PRICE_LIST_OPTIONS,
   TRANSACTION_STATUSES,
   computeDailyTransactionKpis,
+  computeDatedStockWarning,
   computeTransactionTotals,
   computeWarehouseStockBalances,
   dailyTransactionsService,
@@ -785,7 +786,11 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
         if (!isEdit && txModeSelect.getValue() === "__auto__" && iso) {
           transactionNumberInput.value = generateNextTransactionNumber(state.records, iso);
           syncInvoiceLinkBar();
-          // تغيير الرقم برمجيًا لا يطلق حدث input؛ حدّث الإيصال كما يفعل الإدخال اليدوي.
+        }
+        recalculateTotalsUI();
+      },
+      onInput: (val) => {
+        if (parseDateToIso(val)) {
           recalculateTotalsUI();
         }
       },
@@ -1638,38 +1643,31 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
       qtyNum,
       factorNum,
       statusVal,
+      transactionDate,
       skipId = "",
     } = {}) {
       if (normalizeText(statusVal) !== "معتمد") return null;
-      const fromId = normalizeText(fromAccId);
-      const itmId = normalizeText(itemId);
-      if (!fromId || !itmId || !Number.isFinite(qtyNum) || qtyNum <= 0) return null;
-      const fromAcc = state.accounts.find((a) => a.id === fromId);
-      if (!fromAcc) return null;
-      const fromSet = state.accountSets.find((s) => s.id === fromAcc.account_set) || fromAcc.expand?.account_set || null;
-      if (!isStockHoldingAccountSet(fromSet)) return null;
-
+      if (!Number.isFinite(qtyNum) || qtyNum <= 0) return null;
       const factor = Number.isFinite(factorNum) && factorNum > 0 ? factorNum : 1;
-      const neededBase = qtyNum * factor;
-      let baseAvailable = 0;
-      for (const tx of state.records) {
-        if (!tx || normalizeText(tx.status) !== "معتمد") continue;
-        if (skipId && tx.id === skipId) continue;
-        if (normalizeText(tx.item) !== itmId) continue;
-        const txQty = Number(tx.total_quantity) || 0;
-        if (normalizeText(tx.to_account) === fromId) baseAvailable += txQty;
-        if (normalizeText(tx.from_account) === fromId) baseAvailable -= txQty;
-      }
-      const afterBase = Math.round((baseAvailable - neededBase) * 1e6) / 1e6;
-      if (afterBase >= -0.0000005) return null;
+      const warning = computeDatedStockWarning({
+        records: state.records,
+        accounts: state.accounts,
+        accountSets: state.accountSets,
+        fromAccountId: fromAccId,
+        itemId,
+        neededBase: qtyNum * factor,
+        transactionDate,
+        skipId,
+        factor,
+      });
+      if (!warning) return null;
 
       const unitName = getUnitNameById(unitId) || "";
-      const baseUnitName = getBaseUnitNameForItem(itmId) || "";
-      const availUnit = Math.round((baseAvailable / factor) * 1e4) / 1e4;
-      const afterUnit = Math.round((afterBase / factor) * 1e4) / 1e4;
-      const itemName = getItemName({ item: itmId });
+      const baseUnitName = getBaseUnitNameForItem(itemId) || "";
+      const displayUnit = unitName || baseUnitName;
+      const itemName = getItemName({ item: itemId });
       return {
-        message: `تنبيه رصيد سالب: المتاح من "${itemName}" في "${fromAcc.name}" هو ${formatNumber(availUnit, 3)} ${unitName || baseUnitName}، وسيصبح الرصيد بعد الاعتماد ${formatNumber(afterUnit, 3)} ${unitName || baseUnitName}. سيُسمح بالتسجيل مع تنبيه.`,
+        message: `تنبيه رصيد سالب: المتاح من "${itemName}" في "${warning.accountName}" هو ${formatNumber(warning.availableBeforeInUnit, 3)} ${displayUnit}، وسيصبح الرصيد سالباً (${formatNumber(warning.balanceInUnit, 3)} ${displayUnit}) بتاريخ ${formatDateDmy(warning.date)}. سيُسمح بالتسجيل مع تنبيه.`,
       };
     }
 
@@ -1726,6 +1724,7 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
         qtyNum: qty,
         factorNum: factor,
         statusVal: statusSelect.value || "معتمد",
+        transactionDate: dateControl.getIsoValue() || defaultDate,
         skipId: existingRecord?.id || "",
       });
       if (lastLiveStockWarning) {
@@ -2047,6 +2046,22 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
           }
 
           errorBanner.hidden = true;
+          const submittedFactor =
+            matchesInitialItemUnit() && Number.isFinite(Number(initialData?.conversion_factor)) && Number(initialData.conversion_factor) > 0
+              ? Number(initialData.conversion_factor)
+              : Number(getActiveRelation()?.conversion_factor) || 1;
+          const submittedWarning = payload.status === "معتمد"
+            ? computeSingleTxNegativeWarning({
+                fromAccId: payload.from_account,
+                itemId: payload.item,
+                unitId: payload.unit,
+                qtyNum: Number(payload.quantity),
+                factorNum: submittedFactor,
+                statusVal: payload.status,
+                transactionDate: payload.transaction_date,
+                skipId: existingRecord?.id || "",
+              })
+            : null;
           setSaveBusy(true);
 
           try {
@@ -2057,8 +2072,8 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
                 to_account: payload.to_account,
               });
               showToast("تم تحديث المسودة بنجاح.", "success");
-              if (payload.status === "معتمد" && lastLiveStockWarning) {
-                showToast(lastLiveStockWarning.message, "warning", 6000);
+              if (payload.status === "معتمد" && submittedWarning) {
+                showToast(submittedWarning.message, "warning", 6000);
               }
               close();
             } else {
@@ -2075,8 +2090,8 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
                     : "تم حفظ الحركة كمسودة بنجاح.",
                 "success"
               );
-              if (payload.status === "معتمد" && lastLiveStockWarning) {
-                showToast(lastLiveStockWarning.message, "warning", 6000);
+              if (payload.status === "معتمد" && submittedWarning) {
+                showToast(submittedWarning.message, "warning", 6000);
               }
 
               if (saveFollowUpMode === "same_invoice" || saveFollowUpMode === "new") {
@@ -2372,26 +2387,21 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
       return;
     }
 
-    const fromAcc = state.accounts.find((a) => a.id === rec.from_account);
-    const fromSet = fromAcc
-      ? state.accountSets.find((s) => s.id === fromAcc.account_set) || fromAcc.expand?.account_set || null
-      : null;
+    const datedNeg = computeDatedStockWarning({
+      records: state.records,
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      fromAccountId: rec.from_account,
+      itemId: rec.item,
+      neededBase: Number(rec.total_quantity) || 0,
+      transactionDate: rec.transaction_date,
+      skipId: rec.id,
+      factor: 1,
+    });
     let draftNegNote = "";
-    if (fromAcc && isStockHoldingAccountSet(fromSet)) {
-      let baseAvail = 0;
-      for (const tx of state.records) {
-        if (!tx || tx.id === rec.id || normalizeText(tx.status) !== "معتمد") continue;
-        if (normalizeText(tx.item) !== normalizeText(rec.item)) continue;
-        const q = Number(tx.total_quantity) || 0;
-        if (normalizeText(tx.to_account) === normalizeText(rec.from_account)) baseAvail += q;
-        if (normalizeText(tx.from_account) === normalizeText(rec.from_account)) baseAvail -= q;
-      }
-      const neededBase = Number(rec.total_quantity) || 0;
-      const afterBase = Math.round((baseAvail - neededBase) * 1e6) / 1e6;
-      if (afterBase < -0.0000005) {
-        const baseUnitName = getBaseUnitNameForItem(rec.item);
-        draftNegNote = `\nتنبيه: سيصبح رصيد "${getItemName(rec)}" في "${fromAcc.name}" سالباً (${formatNumber(afterBase, 3)} ${baseUnitName}) بعد الاعتماد.`;
-      }
+    if (datedNeg) {
+      const baseUnitName = getBaseUnitNameForItem(rec.item);
+      draftNegNote = `\nتنبيه: سيصبح رصيد "${getItemName(rec)}" في "${datedNeg.accountName}" سالباً (${formatNumber(datedNeg.balanceBase, 3)} ${baseUnitName}) بتاريخ ${formatDateDmy(datedNeg.date)} بعد الاعتماد.`;
     }
 
     const confirmed = await confirmDialog({
@@ -4267,10 +4277,13 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
     });
   }
 
+  let destroyed = false;
+
   return {
     mount() {
       ensureSlots();
       loadData().then(() => {
+        if (destroyed || !container.isConnected) return;
         try {
           const pendingTx = sessionStorage.getItem(PENDING_TX_FILTER_KEY);
           if (pendingTx) {
@@ -4286,6 +4299,7 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
       });
     },
     destroy() {
+      destroyed = true;
       dataTable.destroy();
       balancesTable.destroy();
     },

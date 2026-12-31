@@ -13,6 +13,9 @@ import {
   validateVoucherDraft,
   writeVoucherAutosave,
 } from "../frontend/js/services/vouchersService.js";
+import {
+  computeDatedStockWarning,
+} from "../frontend/js/services/dailyTransactionsService.js";
 import { buildVoucherPrintHtml } from "../frontend/js/utils/voucherPrintHelper.js";
 
 function createMemoryStorage() {
@@ -262,6 +265,104 @@ test("syncVoucherLineFields & computeVoucherSummary handle indicative prices and
   assert.equal(summary.validLineCount, 1);
   assert.equal(summary.totalAmount, 75);
   assert.equal(summary.quantitySummaryText, "3 كيلوجرام");
+
+  const cheeseLine = createEmptyVoucherLine({
+    item: "it_cheese",
+    unit: "u_pcs",
+    quantity: "2",
+    price_list: "يدوي",
+    unit_price: "12.5",
+  });
+  syncVoucherLineFields(cheeseLine, "unit_price", {
+    relations: sampleRelations,
+    transactionType: "شراء",
+    operationTypes: sampleOpTypes,
+  });
+  const mixedSummary = computeVoucherSummary([line, cheeseLine], {
+    relations: sampleRelations,
+    units: sampleUnits,
+  });
+  assert.equal(mixedSummary.validLineCount, 2);
+  assert.equal(mixedSummary.isSingleUnit, false);
+  assert.equal(mixedSummary.quantitySummaryText, "وحدات متنوعة");
+  assert.equal(mixedSummary.totalAmount, 100);
+});
+
+test("voucher totals preserve 6-decimal precision and dated warning catches earlier shortages", () => {
+  const fracLine = createEmptyVoucherLine({
+    item: "it_milk",
+    unit: "u_kg",
+    quantity: "1.111",
+    price_list: "يدوي",
+    unit_price: "0.005",
+  });
+  syncVoucherLineFields(fracLine, "unit_price", {
+    relations: sampleRelations,
+    transactionType: "شراء",
+    operationTypes: sampleOpTypes,
+  });
+  assert.equal(fracLine.total_price, 0.005555);
+
+  const summary = computeVoucherSummary([fracLine, { ...fracLine, id: "l2" }], {
+    relations: sampleRelations,
+    units: sampleUnits,
+  });
+  assert.equal(summary.totalAmount, 0.01111);
+
+  const grouped = groupTransactionsIntoVouchers(
+    [
+      {
+        id: "p1",
+        transaction_number: "OP-20261231-001",
+        transaction_date: "2026-12-31 00:00:00.000Z",
+        transaction_type: "شراء",
+        from_account: "acc_sup",
+        to_account: "acc_wh",
+        item: "it_milk",
+        unit: "u_kg",
+        quantity: 1.111,
+        total_quantity: 1.111,
+        total_price: 0.005555,
+        status: "معتمد",
+      },
+      {
+        id: "p2",
+        transaction_number: "OP-20261231-001",
+        transaction_date: "2026-12-31 00:00:00.000Z",
+        transaction_type: "شراء",
+        from_account: "acc_sup",
+        to_account: "acc_wh",
+        item: "it_milk",
+        unit: "u_kg",
+        quantity: 1.111,
+        total_quantity: 1.111,
+        total_price: 0.005555,
+        status: "معتمد",
+      },
+    ],
+    { accounts: sampleAccounts, items: sampleItems, units: sampleUnits, relations: sampleRelations }
+  );
+  assert.equal(grouped[0].total_amount, 0.01111);
+
+  // Backdated sale creates shortage on Dec 10 even though Dec 20 receipt brings closing balance positive
+  const datedWarn = computeDatedStockWarning({
+    records: [
+      { id: "r1", status: "معتمد", item: "it_milk", from_account: "acc_sup", to_account: "acc_wh", total_quantity: 5, transaction_date: "2026-12-01" },
+      { id: "r2", status: "معتمد", item: "it_milk", from_account: "acc_sup", to_account: "acc_wh", total_quantity: 20, transaction_date: "2026-12-20" },
+    ],
+    accounts: sampleAccounts,
+    accountSets: sampleAccountSets,
+    fromAccountId: "acc_wh",
+    itemId: "it_milk",
+    neededBase: 8,
+    transactionDate: "2026-12-10",
+    factor: 1,
+  });
+  assert.ok(datedWarn);
+  assert.equal(datedWarn.date, "2026-12-10");
+  assert.equal(datedWarn.balanceBase, -3);
+  assert.equal(datedWarn.availableBeforeBase, 5);
+  assert.equal(datedWarn.closingBalanceBase, 17);
 });
 
 test("validateVoucherDraft enforces header rules, line rules, disabled entities, and builds payload", () => {
@@ -352,7 +453,11 @@ test("local autosave round-trips cleanly and resists corrupted JSON", () => {
 
   writeVoucherAutosave(
     {
-      mode: "create",
+      mode: "edit",
+      editingTxNumber: "OP-20261230-001",
+      originalVoucherLines: [{ id: "t1", updated: "2026-12-30 10:00:00.000Z" }],
+      idempotencyKey: "key-keep-123",
+      pendingSubmission: { mode: "create", idempotencyKey: "key-keep-123", header: { status: "معتمد" }, lines: [] },
       header: { transaction_type: "شراء" },
       lines: [createEmptyVoucherLine({ item: "it_milk", quantity: "2" })],
     },
@@ -360,6 +465,11 @@ test("local autosave round-trips cleanly and resists corrupted JSON", () => {
   );
   const loaded = readVoucherAutosave(store);
   assert.equal(loaded.nonEmptyCount, 1);
+  assert.equal(loaded.mode, "edit");
+  assert.equal(loaded.editingTxNumber, "OP-20261230-001");
+  assert.deepEqual(loaded.originalVoucherLines, [{ id: "t1", updated: "2026-12-30 10:00:00.000Z" }]);
+  assert.equal(loaded.idempotencyKey, "key-keep-123");
+  assert.equal(loaded.pendingSubmission.idempotencyKey, "key-keep-123");
   assert.equal(loaded.header.transaction_type, "شراء");
 
   clearVoucherAutosave(store);
@@ -425,6 +535,9 @@ test("Phase 3 UI polish: no global X clear button, clean voucher controls, and s
   assert.doesNotMatch(vp, /تخطي الوحدة المفردة/);
   assert.doesNotMatch(vp, /تكرار السطر \(Ctrl\+D\)/);
   assert.doesNotMatch(vp, /btn btn-ghost btn-sm[\s\S]{0,180}اعتماد وطباعة/);
+  assert.doesNotMatch(vp, /اعتماد وجديدة/);
+  assert.doesNotMatch(vp, /approveNewBtn/);
+  assert.doesNotMatch(vp, /Ctrl\+Shift\+Enter/);
   assert.match(vp, /إضافة ملاحظات/);
   assert.match(vp, /voucher-grid-add-bar__hints shortcut-hint/);
   assert.match(vp, /modal-kbd/);
@@ -440,4 +553,19 @@ test("Phase 3 UI polish: no global X clear button, clean voucher controls, and s
   assert.doesNotMatch(vcss, /nth-child\(4n \+ 3\)/);
   assert.match(vcss, /td\.vg-cell\.is-editing \.searchable-select__trigger/);
   assert.match(vcss, /\.voucher-footer-actions \.btn/);
+  assert.match(vcss, /\.voucher-detail-lines-table tbody tr:last-child td/);
+
+  // Ensure table cells never carry inline-block .ltr-num directly (breaks borders & column alignment)
+  assert.doesNotMatch(vg, /el\("td",\s*\{[^}]*ltr-num/);
+  assert.doesNotMatch(vp, /el\("td",\s*\{[^}]*ltr-num/);
+  assert.match(vg, /handleOutsidePointerDown/);
+  // Ensure activateCell redirect guards run before adding `is-editing` / clearing cell
+  const unitGuardIdx = vg.indexOf('if (colKey === "unit" && !line.item)');
+  const priceGuardIdx = vg.indexOf('if (colKey === "unit_price" && isPriceLocked(line))');
+  const addEditingIdx = vg.indexOf('td.classList.add("is-editing");');
+  assert.ok(unitGuardIdx > 0 && unitGuardIdx < addEditingIdx, "unit redirect guard must precede is-editing");
+  assert.ok(priceGuardIdx > 0 && priceGuardIdx < addEditingIdx, "unit_price redirect guard must precede is-editing");
+
+  const baseCss = read("frontend/css/base.css");
+  assert.match(baseCss, /td\.ltr-num,\s*th\.ltr-num/);
 });

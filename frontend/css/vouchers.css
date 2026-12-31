@@ -203,8 +203,8 @@
 }
 
 .voucher-grid-scroll {
-  overflow-x: auto;
-  overflow-y: visible;
+  overflow: auto;
+  max-height: min(62vh, 640px);
   -webkit-overflow-scrolling: touch;
 }
 
@@ -643,9 +643,14 @@
 
 .voucher-detail-lines-table th,
 .voucher-detail-lines-table td {
-  padding: 0.55rem 0.65rem;
+  padding: 0.62rem 0.72rem;
   border-bottom: 1px solid var(--color-border-subtle);
   text-align: right;
+  vertical-align: middle;
+}
+
+.voucher-detail-lines-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .voucher-detail-lines-table th {
@@ -653,6 +658,16 @@
   color: var(--color-text-secondary);
   font-weight: 700;
   font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.voucher-detail-lines-table th.vd-col-center,
+.voucher-detail-lines-table td.vd-col-center {
+  text-align: center;
+}
+
+.voucher-detail-lines-table td.vd-col-nowrap {
+  white-space: nowrap;
 }
 
 .voucher-detail-lines-table tr.is-cancelled td {

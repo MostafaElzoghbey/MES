@@ -292,6 +292,7 @@ function buildReplayResponse(targetApp, existingReq, payloadHash, idempotencyKey
       createdRecords: replayedRecords,
       transactionNumber: text(existingReq.getString("transaction_number")),
       lineCount: Number(existingReq.get("line_count")) || replayedRecords.length,
+      warnings: parseJsonArray(existingReq, "warnings"),
       idempotencyKey,
       replayed: true,
     },

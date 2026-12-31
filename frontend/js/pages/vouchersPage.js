@@ -101,12 +101,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     lines: [createEmptyVoucherLine()],
     dirty: false,
     idempotencyKey: generateVoucherIdempotencyKey(),
+    unresolvedSubmission: false,
+    pendingSubmission: null,
   };
 
+  let destroyed = false;
   let showNotesCol = false;
   let autosaveTimer = null;
   let autosaveCandidate = null;
   let gridCtrl = null;
+  let workbenchEl = null;
   let headerCleanups = [];
   let footerRefs = null;
   let headerErrorEl = null;
@@ -116,21 +120,33 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     draft.idempotencyKey = generateVoucherIdempotencyKey();
   }
 
+  function persistAutosaveNow() {
+    writeVoucherAutosave({
+      mode: draft.mode,
+      editingTxNumber: draft.editingTxNumber,
+      originalVoucherLines: draft.originalVoucherLines,
+      idempotencyKey: draft.idempotencyKey,
+      pendingSubmission: draft.pendingSubmission,
+      header: draft.header,
+      lines: draft.lines,
+    });
+  }
+
   function scheduleAutosave() {
+    if (destroyed || state.submitting) return;
     draft.dirty = true;
-    rotateIdempotencyKey();
+    // Never rotate the idempotency key while a previous create/append POST
+    // has an ambiguous outcome, so retries stay bound to the original request.
+    if (!draft.unresolvedSubmission) {
+      rotateIdempotencyKey();
+    }
     if (autosaveTimer) clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
-      if (!container.isConnected) return;
+      if (destroyed || state.submitting || !container.isConnected) return;
       const hasContent = draft.lines.some((l) => !isVoucherLineEmpty(l));
-      if (hasContent && draft.dirty) {
-        writeVoucherAutosave({
-          mode: draft.mode,
-          editingTxNumber: draft.editingTxNumber,
-          header: draft.header,
-          lines: draft.lines,
-        });
+      if ((hasContent && draft.dirty) || draft.unresolvedSubmission) {
+        persistAutosaveNow();
       }
     }, 1500);
   }
@@ -180,7 +196,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   const unsubEntityCreated = onEntityCreated((evt) => {
-    if (!container.isConnected) {
+    if (destroyed || !container.isConnected) {
       unsubEntityCreated();
       return;
     }
@@ -287,6 +303,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function applyOperationTypeDefaults(nextType, { preserveAccounts = false } = {}) {
+    if (state.submitting) return;
     draft.header.transaction_type = normalizeText(nextType);
     if (!preserveAccounts) {
       const smart = resolveSmartAccountDefaults({
@@ -334,7 +351,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }
   }
 
-  function resetDraft({ keepTypeAndAccounts = false } = {}) {
+  function resetDraft({ keepTypeAndAccounts = false, force = false } = {}) {
+    if (!force && state.submitting) return;
     cancelPendingAutosave();
     const prevType = draft.header.transaction_type;
     const prevFrom = draft.header.from_account;
@@ -344,6 +362,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     draft.mode = "create";
     draft.editingTxNumber = "";
     draft.originalVoucherLines = [];
+    draft.unresolvedSubmission = false;
+    draft.pendingSubmission = null;
     draft.header = {
       transaction_date: keepTypeAndAccounts ? prevDate : getTodayIsoDate(),
       transaction_type: keepTypeAndAccounts ? prevType : "",
@@ -360,6 +380,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function loadVoucherForEdit(voucher) {
+    if (state.submitting) return;
     if (!voucher?.can_edit_draft) {
       showToast("التعديل الكامل متاح للمسودات النقية فقط؛ يمكنك إلحاق بنود جديدة للفواتير القائمة.", "warning");
       return;
@@ -368,6 +389,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     draft.mode = "edit";
     draft.editingTxNumber = voucher.transaction_number;
     draft.originalVoucherLines = voucher.lines.map((r) => ({ ...r }));
+    draft.unresolvedSubmission = false;
+    draft.pendingSubmission = null;
 
     draft.header = {
       transaction_date: voucher.transaction_date || getTodayIsoDate(),
@@ -411,6 +434,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function loadVoucherForAppend(voucher) {
+    if (state.submitting) return;
     if (!voucher?.can_append) {
       showToast("لا يمكن إلحاق بنود بفاتورة ملغاة بالكامل.", "warning");
       return;
@@ -419,6 +443,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     draft.mode = "append";
     draft.editingTxNumber = voucher.transaction_number;
     draft.originalVoucherLines = [];
+    draft.unresolvedSubmission = false;
+    draft.pendingSubmission = null;
     draft.header = {
       transaction_date: voucher.transaction_date || getTodayIsoDate(),
       transaction_type: voucher.transaction_type,
@@ -437,11 +463,14 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function duplicateVoucherAsNewDraft(voucher) {
+    if (state.submitting) return;
     if (!voucher || !Array.isArray(voucher.lines) || voucher.lines.length === 0) return;
     cancelPendingAutosave();
     draft.mode = "create";
     draft.editingTxNumber = "";
     draft.originalVoucherLines = [];
+    draft.unresolvedSubmission = false;
+    draft.pendingSubmission = null;
     draft.header = {
       transaction_date: getTodayIsoDate(),
       transaction_type: voucher.transaction_type,
@@ -479,6 +508,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function consumePendingVoucherAction() {
+    if (destroyed || !container.isConnected) return;
     try {
       const raw = sessionStorage.getItem(PENDING_VOUCHER_ACTION_KEY);
       if (!raw) return;
@@ -516,46 +546,73 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     navigate?.("daily-transactions");
   }
 
-  async function submitVoucher({ targetStatus = "معتمد", startNewAfter = false, printAfter = false } = {}) {
-    if (state.submitting) return;
+  async function submitVoucher({ targetStatus = "معتمد", printAfter = false } = {}) {
+    if (destroyed || state.submitting) return;
     gridCtrl?.commitActiveEditor?.();
     showHeaderError("");
     gridCtrl?.setLineErrors?.([]);
 
-    const check = validateVoucherDraft({
-      header: draft.header,
-      lines: draft.lines,
-      mode: draft.mode,
-      editingTxNumber: draft.editingTxNumber,
-      relations: state.itemUnitsRelations,
-      accounts: state.accounts,
-      accountSets: state.accountSets,
-      operationTypes: state.operationTypes,
-      items: state.items,
-      itemSets: state.itemSets,
-      targetStatus,
-    });
+    const pending =
+      draft.unresolvedSubmission && draft.pendingSubmission
+        ? draft.pendingSubmission
+        : null;
+    const isReplayRetry = Boolean(pending && (pending.mode === "create" || pending.mode === "append"));
 
-    if (!check.ok) {
-      if (check.headerError) {
-        showHeaderError(check.headerError);
-        if (check.headerField === "transaction_type") headerRefs.typeSelect?.focus?.();
-        else if (check.headerField === "from_account") headerRefs.fromSelect?.focus?.();
-        else if (check.headerField === "to_account") headerRefs.toSelect?.focus?.();
-        else if (check.headerField === "transaction_date") headerRefs.dateInput?.focus?.();
-      } else if (check.lineErrors.length > 0) {
-        gridCtrl?.setLineErrors?.(check.lineErrors);
-        const first = check.lineErrors[0];
-        showHeaderError(`يوجد خطأ في ${formatNumber(check.lineErrors.length, 0)} بند — ${first.message}`, {
-          label: `انتقل للسطر ${first.lineNumber}`,
-          onClick: () => gridCtrl?.focusLineCell?.(first.lineIndex, first.field),
-        });
-        gridCtrl?.focusLineCell?.(first.lineIndex, first.field);
+    let check = null;
+    let requestMode = draft.mode;
+    let requestTxNumber = draft.editingTxNumber;
+    let requestHeader = null;
+    let requestLines = null;
+    let requestKey = draft.idempotencyKey;
+    let effectiveTargetStatus = targetStatus;
+
+    if (isReplayRetry) {
+      requestMode = pending.mode;
+      requestTxNumber = pending.editingTxNumber || "";
+      requestHeader = pending.header || { ...draft.header, notes: "", status: targetStatus };
+      requestLines = Array.isArray(pending.lines) ? pending.lines : [];
+      requestKey = pending.idempotencyKey || draft.idempotencyKey;
+      effectiveTargetStatus = requestHeader.status || targetStatus;
+    } else {
+      check = validateVoucherDraft({
+        header: draft.header,
+        lines: draft.lines,
+        mode: draft.mode,
+        editingTxNumber: draft.editingTxNumber,
+        relations: state.itemUnitsRelations,
+        accounts: state.accounts,
+        accountSets: state.accountSets,
+        operationTypes: state.operationTypes,
+        items: state.items,
+        itemSets: state.itemSets,
+        targetStatus,
+      });
+
+      if (!check.ok) {
+        if (check.headerError) {
+          showHeaderError(check.headerError);
+          if (check.headerField === "transaction_type") headerRefs.typeSelect?.focus?.();
+          else if (check.headerField === "from_account") headerRefs.fromSelect?.focus?.();
+          else if (check.headerField === "to_account") headerRefs.toSelect?.focus?.();
+          else if (check.headerField === "transaction_date") headerRefs.dateInput?.focus?.();
+        } else if (check.lineErrors.length > 0) {
+          gridCtrl?.setLineErrors?.(check.lineErrors);
+          const first = check.lineErrors[0];
+          showHeaderError(`يوجد خطأ في ${formatNumber(check.lineErrors.length, 0)} بند — ${first.message}`, {
+            label: `انتقل للسطر ${first.lineNumber}`,
+            onClick: () => gridCtrl?.focusLineCell?.(first.lineIndex, first.field),
+          });
+          gridCtrl?.focusLineCell?.(first.lineIndex, first.field);
+        }
+        return;
       }
-      return;
+
+      requestHeader = { ...draft.header, notes: "", status: targetStatus };
+      requestLines = buildVoucherPayloadLines(check.validEntries, { ...draft.header, notes: "" }, targetStatus);
+      requestKey = draft.idempotencyKey;
     }
 
-    const payloadLines = buildVoucherPayloadLines(check.validEntries, { ...draft.header, notes: "" }, targetStatus);
+    cancelPendingAutosave();
     state.submitting = true;
     setFooterSubmitting(true);
 
@@ -564,55 +621,61 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       let savedRecords = [];
       let serverWarnings = [];
 
-      if (draft.mode === "edit") {
+      if (requestMode === "edit") {
         const expectedUpdatedMap = buildExpectedUpdatedMap(draft.originalVoucherLines);
         const res = await vouchersService.updateDraftBatch({
-          transactionNumber: draft.editingTxNumber,
-          header: { ...draft.header, notes: "", status: targetStatus },
-          lines: payloadLines,
+          transactionNumber: requestTxNumber,
+          header: requestHeader,
+          lines: requestLines,
           expectedUpdatedMap,
-          targetStatus,
+          targetStatus: effectiveTargetStatus,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.records || [];
         serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
-      } else if (draft.mode === "append") {
+      } else if (requestMode === "append") {
         const res = await vouchersService.appendBatch({
-          transactionNumber: draft.editingTxNumber,
-          header: { ...draft.header, notes: "", status: targetStatus },
-          lines: payloadLines,
-          idempotencyKey: draft.idempotencyKey,
+          transactionNumber: requestTxNumber,
+          header: requestHeader,
+          lines: requestLines,
+          idempotencyKey: requestKey,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.createdRecords || [];
         serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
       } else {
         const res = await vouchersService.createBatch({
-          header: { ...draft.header, notes: "", status: targetStatus },
-          lines: payloadLines,
-          idempotencyKey: draft.idempotencyKey,
+          header: requestHeader,
+          lines: requestLines,
+          idempotencyKey: requestKey,
         });
         savedTxNo = res.transactionNumber;
         savedRecords = res.createdRecords || [];
         serverWarnings = Array.isArray(res.warnings) ? res.warnings : [];
       }
 
-      if (draft.header.transaction_type && draft.header.from_account && draft.header.to_account) {
-        saveMruAccountsForType(draft.header.transaction_type, {
-          from_account: draft.header.from_account,
-          to_account: draft.header.to_account,
+      if (requestHeader.transaction_type && requestHeader.from_account && requestHeader.to_account) {
+        saveMruAccountsForType(requestHeader.transaction_type, {
+          from_account: requestHeader.from_account,
+          to_account: requestHeader.to_account,
         });
       }
 
+      // Cancel any armed autosave and mark draft clean BEFORE awaiting loadData
+      // so a delayed timer can never rewrite an already-committed draft.
+      cancelPendingAutosave();
+      draft.dirty = false;
+      draft.unresolvedSubmission = false;
+      draft.pendingSubmission = null;
       clearVoucherAutosave();
       autosaveCandidate = null;
 
       const actionWord =
-        draft.mode === "edit"
-          ? targetStatus === "معتمد" ? "تم تعديل واعتماد الفاتورة" : "تم تحديث مسودة الفاتورة"
-          : draft.mode === "append"
-            ? targetStatus === "معتمد" ? "تم إلحاق واعتماد البنود في" : "تم إلحاق البنود كمسودة في"
-            : targetStatus === "معتمد" ? "تم اعتماد الفاتورة" : "تم حفظ مسودة الفاتورة";
+        requestMode === "edit"
+          ? effectiveTargetStatus === "معتمد" ? "تم تعديل واعتماد الفاتورة" : "تم تحديث مسودة الفاتورة"
+          : requestMode === "append"
+            ? effectiveTargetStatus === "معتمد" ? "تم إلحاق واعتماد البنود في" : "تم إلحاق البنود كمسودة في"
+            : effectiveTargetStatus === "معتمد" ? "تم اعتماد الفاتورة" : "تم حفظ مسودة الفاتورة";
       showToast(`${actionWord} ${savedTxNo} (${formatNumber(savedRecords.length, 0)} بنود).`, "success", 3800);
 
       if (serverWarnings.length > 0) {
@@ -627,14 +690,13 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       }
 
       await loadData({ silent: true });
+      if (destroyed || !container.isConnected) return;
 
       const freshVoucher = state.vouchers.find((v) => v.transaction_number === savedTxNo) || null;
-      resetDraft({ keepTypeAndAccounts: startNewAfter });
+      resetDraft({ force: true });
       render();
 
-      if (startNewAfter) {
-        requestAnimationFrame(() => gridCtrl?.focusQuickItem?.());
-      } else if (printAfter && freshVoucher) {
+      if (printAfter && freshVoucher) {
         openVoucherPrintPreviewModal(freshVoucher, {
           accounts: state.accounts,
           items: state.items,
@@ -642,10 +704,34 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         });
       }
     } catch (err) {
+      if (destroyed || !container.isConnected) return;
       const errData = err?.data || {};
+      const errStatus = Number(err?.status ?? 0);
+      const isAmbiguous =
+        (requestMode === "create" || requestMode === "append")
+        && (!err?.status || errStatus === 0 || errStatus >= 500);
+
+      if (isAmbiguous) {
+        draft.unresolvedSubmission = true;
+        draft.pendingSubmission = {
+          mode: requestMode,
+          editingTxNumber: requestTxNumber,
+          header: requestHeader,
+          lines: requestLines,
+          idempotencyKey: requestKey,
+        };
+        draft.idempotencyKey = requestKey;
+        persistAutosaveNow();
+      } else {
+        draft.unresolvedSubmission = false;
+        draft.pendingSubmission = null;
+        if (errStatus === 409 && errData.code === "IDEMPOTENCY_KEY_MISMATCH") {
+          rotateIdempotencyKey();
+        }
+      }
+
       const errMsg = err?.message || "تعذر حفظ الفاتورة.";
-      if (typeof errData.lineIndex === "number") {
-        // Map payload lineIndex back to UI draft line index (skipping empty rows)
+      if (typeof errData.lineIndex === "number" && check?.validEntries) {
         const mappedEntry = check.validEntries[errData.lineIndex];
         const uiLineIdx = mappedEntry ? mappedEntry.index : errData.lineIndex;
         const uiField = errData.field || "quantity";
@@ -661,6 +747,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         showHeaderError(errMsg);
       }
       showToast(errMsg, "error", 5200);
+      if (isAmbiguous) render();
     } finally {
       state.submitting = false;
       setFooterSubmitting(false);
@@ -668,9 +755,14 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   }
 
   function setFooterSubmitting(busy) {
+    const isBusy = Boolean(busy);
+    if (workbenchEl) {
+      workbenchEl.inert = isBusy;
+      workbenchEl.setAttribute("aria-busy", String(isBusy));
+    }
     if (!footerRefs) return;
-    for (const btn of [footerRefs.draftBtn, footerRefs.approveBtn, footerRefs.approveNewBtn, footerRefs.printBtn]) {
-      if (btn) btn.disabled = Boolean(busy);
+    for (const btn of [footerRefs.draftBtn, footerRefs.approveBtn, footerRefs.printBtn]) {
+      if (btn) btn.disabled = isBusy;
     }
   }
 
@@ -685,7 +777,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       accountSets: state.accountSets,
       dailyTransactions: state.records,
       relations: state.itemUnitsRelations,
-      editingTxNumber: voucher.transaction_number,
     });
     const negNote = stockCheck.shortageCount > 0
       ? `\nتنبيه: سيصبح الرصيد سالباً لعدد (${formatNumber(stockCheck.shortageCount, 0)}) بند بعد الاعتماد.`
@@ -793,12 +884,12 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       el("table", { className: "voucher-detail-lines-table" }, [
         el("thead", {}, [
           el("tr", {}, [
-            el("th", { text: "#" }),
+            el("th", { className: "vd-col-center", text: "#" }),
             el("th", { text: "الصنف" }),
             el("th", { text: "الكمية" }),
-            el("th", { text: "سعر الوحدة" }),
-            el("th", { text: "الإجمالي" }),
-            el("th", { text: "الحالة" }),
+            el("th", { className: "vd-col-center", text: "سعر الوحدة" }),
+            el("th", { className: "vd-col-center", text: "الإجمالي" }),
+            el("th", { className: "vd-col-center", text: "الحالة" }),
             el("th", { text: "ملاحظة" }),
           ]),
         ]),
@@ -807,17 +898,23 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           const unitObj = unitById.get(line.unit) || line.expand?.unit;
           const isCancelled = normalizeText(line.status) === "ملغى";
           return el("tr", { className: isCancelled ? "is-cancelled" : "" }, [
-            el("td", { className: "ltr-num", text: String(idx + 1) }),
+            el("td", { className: "vd-col-center vd-col-nowrap" }, [
+              el("span", { className: "ltr-num", text: String(idx + 1) }),
+            ]),
             el("td", {}, [el("strong", { text: itemObj?.name || "—" })]),
-            el("td", {}, [
+            el("td", { className: "vd-col-nowrap" }, [
               el("span", { className: "qty-with-unit" }, [
                 el("span", { className: "ltr-num", text: formatNumber(line.quantity ?? 0, 4) }),
                 el("span", { className: "qty-unit-name", text: unitObj?.name || "" }),
               ]),
             ]),
-            el("td", { className: "ltr-num", text: formatCurrency(line.unit_price ?? 0) }),
-            el("td", { className: "ltr-num" }, [el("strong", { text: formatCurrency(line.total_price ?? 0) })]),
-            el("td", {}, [renderStatusBadge(line.status)]),
+            el("td", { className: "vd-col-center vd-col-nowrap" }, [
+              el("span", { className: "ltr-num", text: formatCurrency(line.unit_price ?? 0) }),
+            ]),
+            el("td", { className: "vd-col-center vd-col-nowrap" }, [
+              el("strong", { className: "ltr-num", text: formatCurrency(line.total_price ?? 0) }),
+            ]),
+            el("td", { className: "vd-col-center vd-col-nowrap" }, [renderStatusBadge(line.status)]),
             el("td", { className: "muted-cell", text: line.notes || "—" }),
           ]);
         })),
@@ -911,6 +1008,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     }
     gridCtrl?.destroy?.();
     gridCtrl = null;
+    workbenchEl = null;
     footerRefs = null;
     headerErrorEl = null;
     headerRefs = {};
@@ -921,6 +1019,11 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     clearChildren(host);
 
     const wrap = el("div", { className: "voucher-workbench" });
+    workbenchEl = wrap;
+    if (state.submitting) {
+      wrap.inert = true;
+      wrap.setAttribute("aria-busy", "true");
+    }
 
     // Autosave recovery banner
     if (autosaveCandidate && draft.mode === "create" && !draft.dirty) {
@@ -938,15 +1041,23 @@ export function createVouchersPage(container, { navigate = null } = {}) {
               className: "btn btn-primary btn-sm",
               text: "استعادة المسودة",
               onClick: () => {
+                if (state.submitting) return;
                 const snap = autosaveCandidate;
                 autosaveCandidate = null;
-                draft.mode = snap.mode === "append" ? "append" : "create";
+                draft.mode = ["edit", "append"].includes(snap.mode) ? snap.mode : "create";
                 draft.editingTxNumber = snap.editingTxNumber || "";
+                draft.originalVoucherLines = Array.isArray(snap.originalVoucherLines)
+                  ? snap.originalVoucherLines.map((r) => ({ ...r }))
+                  : [];
                 draft.header = { ...draft.header, ...(snap.header || {}) };
                 draft.lines = (snap.lines || []).map((l) => createEmptyVoucherLine(l));
                 if (draft.lines.length === 0) draft.lines = [createEmptyVoucherLine()];
+                draft.idempotencyKey = snap.idempotencyKey || generateVoucherIdempotencyKey();
+                draft.pendingSubmission = snap.pendingSubmission && typeof snap.pendingSubmission === "object"
+                  ? snap.pendingSubmission
+                  : null;
+                draft.unresolvedSubmission = Boolean(draft.pendingSubmission);
                 draft.dirty = true;
-                rotateIdempotencyKey();
                 render();
               },
             }),
@@ -955,8 +1066,42 @@ export function createVouchersPage(container, { navigate = null } = {}) {
               className: "btn btn-secondary btn-sm",
               text: "تجاهل",
               onClick: () => {
+                if (state.submitting) return;
                 autosaveCandidate = null;
                 clearVoucherAutosave();
+                render();
+              },
+            }),
+          ]),
+        ])
+      );
+    }
+
+    // Ambiguous POST recovery banner
+    if (draft.unresolvedSubmission && draft.pendingSubmission) {
+      wrap.appendChild(
+        el("div", { className: "voucher-banner voucher-banner--autosave", role: "alert" }, [
+          el("div", { className: "voucher-banner__main" }, [
+            createIcon("alert", { size: 16 }),
+            el("span", {
+              text: "تعذر تأكيد نتيجة الإرسال السابق بسبب انقطاع الاتصال أو خطأ بالخادم. اضغط اعتماد/حفظ لإعادة إرسال نفس الطلب بأمان دون تكرار.",
+            }),
+          ]),
+          el("div", { className: "voucher-banner__actions" }, [
+            el("button", {
+              type: "button",
+              className: "btn btn-secondary btn-sm",
+              text: "إلغاء الإعادة وبدء فاتورة جديدة",
+              onClick: async () => {
+                if (state.submitting) return;
+                const ok = await confirmDialog({
+                  title: "تجاهل محاولة الإرسال المعلّقة",
+                  message: "قد تكون الفاتورة السابقة قد سُجّلت فعلاً في الخادم. يُفضَّل التحقق من سجل الفواتير أولاً قبل البدء بفاتورة جديدة. هل تريد المتابعة؟",
+                  confirmText: "نعم، ابدأ فاتورة جديدة",
+                });
+                if (!ok || destroyed || state.submitting) return;
+                clearVoucherAutosave();
+                resetDraft({ force: true });
                 render();
               },
             }),
@@ -1029,8 +1174,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         scheduleAutosave();
       },
       onInput: (val) => {
-        const iso = parseDateToIso(val);
-        if (iso) draft.header.transaction_date = iso;
+        draft.header.transaction_date = parseDateToIso(val) || "";
+        scheduleAutosave();
       },
     });
     headerRefs.dateInput = dateInput;
@@ -1287,7 +1432,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         operationTypes: state.operationTypes,
         dailyTransactions: state.records,
       }),
-      getEditingTxNumber: () => draft.editingTxNumber,
+      getEditingTxNumber: () => (draft.mode === "edit" ? draft.editingTxNumber : ""),
       showNotesColumn: showNotesCol,
       onMutated: () => {
         refreshFooterSummary();
@@ -1357,16 +1502,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+↵" }),
     ]);
 
-    const approveNewBtn = el("button", {
-      type: "button",
-      className: "btn btn-secondary",
-      onClick: () => submitVoucher({ targetStatus: "معتمد", startNewAfter: true }),
-    }, [
-      createIcon("plus", { size: 15 }),
-      el("span", { text: "اعتماد وجديدة" }),
-      el("kbd", { className: "modal-kbd", dir: "ltr", text: "Ctrl+⇧+↵" }),
-    ]);
-
     const printBtn = el("button", {
       type: "button",
       className: "btn btn-secondary",
@@ -1377,7 +1512,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       el("span", { text: "اعتماد وطباعة" }),
     ]);
 
-    footerRefs = { lineCountEl, qtySummaryEl, totalAmountEl, warnBtn, warnText, draftBtn, approveBtn, approveNewBtn, printBtn };
+    footerRefs = { lineCountEl, qtySummaryEl, totalAmountEl, warnBtn, warnText, draftBtn, approveBtn, printBtn };
 
     const footerBar = el("div", { className: "voucher-sticky-footer" }, [
       el("div", { className: "voucher-footer-stats" }, [
@@ -1398,9 +1533,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       el("div", { className: "voucher-footer-actions" }, [
         draftBtn,
         printBtn,
-        draft.mode === "create" ? approveNewBtn : null,
         approveBtn,
-      ].filter(Boolean)),
+      ]),
     ]);
 
     wrap.append(headerCard, headerErrorEl, gridCtrl.element, footerBar);
@@ -1505,6 +1639,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     ],
     onRowClick: (v) => openVoucherDetailModal(v),
     onAddClick: () => {
+      if (state.submitting) return;
       resetDraft();
       state.activeTab = "workbench";
       render();
@@ -1656,6 +1791,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           "aria-selected": String(state.activeTab === "workbench"),
           className: `tx-tab-btn ${state.activeTab === "workbench" ? "is-active" : ""}`,
           onClick: () => {
+            if (state.submitting) return;
             state.activeTab = "workbench";
             render();
           },
@@ -1669,6 +1805,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           "aria-selected": String(state.activeTab === "list"),
           className: `tx-tab-btn ${state.activeTab === "list" ? "is-active" : ""}`,
           onClick: () => {
+            if (state.submitting) return;
             state.activeTab = "list";
             render();
           },
@@ -1690,19 +1827,14 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     ]);
   }
 
-  // Page-scoped shortcuts (F2, Ctrl+S, Ctrl+Enter, Ctrl+Shift+Enter)
+  // Page-scoped shortcuts (F2, Ctrl+S, Ctrl+Enter)
   const onPageKeyDown = (e) => {
-    if (!container.isConnected || state.activeTab !== "workbench") return;
+    if (destroyed || state.submitting || !container.isConnected || state.activeTab !== "workbench") return;
     if (document.body.classList.contains("has-overlay-open")) return;
 
     if (matchesShortcutEvent(e, "F2")) {
       e.preventDefault();
       gridCtrl?.focusQuickItem?.();
-      return;
-    }
-    if (matchesShortcutEvent(e, "Ctrl+Shift+Enter")) {
-      e.preventDefault();
-      submitVoucher({ targetStatus: "معتمد", startNewAfter: draft.mode === "create" });
       return;
     }
     if (matchesShortcutEvent(e, "Ctrl+Enter")) {
@@ -1722,6 +1854,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   const pageRoot = el("div", { className: "voucher-page" }, [kpiSlot, tabsSlot, contentSlot]);
 
   function render() {
+    if (destroyed || !container.isConnected) return;
     if (!pageRoot.isConnected) container.replaceChildren(pageRoot);
     kpiSlot.replaceChildren(renderKpis());
     tabsSlot.replaceChildren(renderTabsBar());
@@ -1769,6 +1902,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         itemFamiliesService.list(),
         uomGroupsService.list(),
       ]);
+      if (destroyed || !container.isConnected) return;
       state.records = records;
       state.accounts = accounts;
       state.accountSets = accountSets;
@@ -1782,24 +1916,30 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       state.uomGroups = uomGroups;
       rebuildVouchersList();
     } catch (err) {
+      if (destroyed || !container.isConnected) return;
       state.error = err?.message || "تعذر تحميل بيانات الفواتير.";
       showToast(state.error, "error");
     } finally {
       state.loading = false;
-      render();
+      if (!destroyed && container.isConnected) {
+        render();
+      }
     }
   }
 
   return {
     mount() {
+      destroyed = false;
       container.replaceChildren(pageRoot);
       document.addEventListener("keydown", onPageKeyDown);
       autosaveCandidate = readVoucherAutosave();
       loadData().then(() => {
+        if (destroyed || !container.isConnected) return;
         consumePendingVoucherAction();
       });
     },
     destroy() {
+      destroyed = true;
       document.removeEventListener("keydown", onPageKeyDown);
       unsubEntityCreated();
       cancelPendingAutosave();

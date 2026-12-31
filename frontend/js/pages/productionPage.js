@@ -301,13 +301,10 @@ export function createProductionPage(container) {
     stockWarningBannerEl = null;
   }
 
-  function createStockStatusNode(stockLookup, line) {
-    if (!stockLookup || !stockLookup.isWarehouseAccount(line.from_account)) {
+  function createStockStatusNode(available, line, isShort) {
+    if (available === null) {
       return el("span", { className: "muted-cell", text: "حساب تشغيل / غير مخزني" });
     }
-    const available = stockLookup.getAvailableInUnit(line.from_account, line.item, line.unit);
-    const qty = Number(line.quantity) || 0;
-    const isShort = batch.status === "معتمد" && qty > available + 1e-6;
     return el("div", { className: "prod-stock-cell" }, [
       el("span", {
         className: `ltr-num ${isShort ? "prod-stock-num--short" : "prod-stock-num--ok"}`,
@@ -324,17 +321,52 @@ export function createProductionPage(container) {
   }
 
   function refreshLiveStockIndicators() {
-    const stockLookup = getStockLookup();
+    // Use a fresh simulation following the exact submission order
+    // (inputs -> outputs -> packaging) so combined consumption and output
+    // credits before packaging match validation and backend checks.
+    const simLookup = buildStockAvailabilityLookup({
+      accounts: state.accounts,
+      accountSets: state.accountSets,
+      dailyTransactions: state.dailyTransactions,
+      itemUnitsRelations: state.itemUnitsRelations,
+    });
+    const isApproved = batch.status === "معتمد";
     let shortCount = 0;
 
-    for (const binding of [...inputDomBindings, ...packagingDomBindings]) {
-      const nextNode = createStockStatusNode(stockLookup, binding.line);
-      binding.stockSlot.replaceChildren(nextNode);
-      if (batch.status === "معتمد" && stockLookup && stockLookup.isWarehouseAccount(binding.line.from_account)) {
-        const available = stockLookup.getAvailableInUnit(binding.line.from_account, binding.line.item, binding.line.unit);
-        const qty = Number(binding.line.quantity) || 0;
-        if (qty > available + 1e-6) shortCount += 1;
+    const evaluateBinding = (binding) => {
+      const line = binding.line;
+      const isWh = simLookup.isWarehouseAccount(line.from_account);
+      const qty = Number(line.quantity) || 0;
+      let available = null;
+      let isShort = false;
+      if (isWh) {
+        available = simLookup.getAvailableInUnit(line.from_account, line.item, line.unit);
+        isShort = isApproved && qty > 0 && qty > available + 1e-6;
+        if (isShort) shortCount += 1;
       }
+      if (isApproved && qty > 0) {
+        simLookup.consumeSimulated(line.from_account, line.item, line.unit, qty);
+        simLookup.creditSimulated(line.to_account, line.item, line.unit, qty);
+      }
+      binding.stockSlot.replaceChildren(createStockStatusNode(available, line, isShort));
+    };
+
+    for (const binding of inputDomBindings) {
+      evaluateBinding(binding);
+    }
+
+    if (isApproved) {
+      for (const outLine of batch.outputs || []) {
+        const qty = Number(outLine.quantity) || 0;
+        if (qty > 0) {
+          simLookup.consumeSimulated(outLine.from_account, outLine.item, outLine.unit, qty);
+          simLookup.creditSimulated(outLine.to_account, outLine.item, outLine.unit, qty);
+        }
+      }
+    }
+
+    for (const binding of packagingDomBindings) {
+      evaluateBinding(binding);
     }
 
     if (stockWarningBannerEl) {
@@ -343,7 +375,7 @@ export function createProductionPage(container) {
         stockWarningBannerEl.replaceChildren(
           createIcon("alert", { size: 16 }),
           el("span", {
-            text: `تنبيه رصيد سالب: يوجد (${formatNumber(shortCount, 0)}) بند خامات/تعبئة كميته المطلوبة تتجاوز الرصيد المتاح حالياً. سيُسمح بترحيل عملية الإنتاج مع تسجيل رصيد سالب للمراجعة.`,
+            text: `تنبيه رصيد سالب: يوجد (${formatNumber(shortCount, 0)}) بند خامات/تعبئة كميته المطلوبة تتجاوز الرصيد المتاح بعد احتساب باقي سطور الدفعة. سيُسمح بترحيل عملية الإنتاج مع تسجيل تنبيه للمراجعة.`,
           })
         );
       } else {

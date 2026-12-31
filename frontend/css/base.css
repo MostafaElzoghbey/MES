@@ -79,6 +79,11 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+td.ltr-num,
+th.ltr-num {
+  display: table-cell;
+}
+
 input.ltr-num::placeholder {
   unicode-bidi: plaintext;
 }

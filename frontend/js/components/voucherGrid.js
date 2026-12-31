@@ -322,10 +322,12 @@ export function createVoucherGrid({
     }
 
     if (colKey === "total") {
+      const qtyNum = Number(line.quantity);
+      const hasValidQty = Boolean(normalizeText(line.item)) && Number.isFinite(qtyNum) && qtyNum > 0;
       td.appendChild(
         el("strong", {
           className: "ltr-num vg-total-val",
-          text: line.total_price ? formatCurrency(line.total_price) : "—",
+          text: hasValidQty ? formatCurrency(Number(line.total_price) || 0) : "—",
         })
       );
       return;
@@ -369,12 +371,18 @@ export function createVoucherGrid({
     }
   }
 
-  function refreshAffectedRows(rowIdx) {
+  function refreshAffectedRows(rowIdx, prevItemId = "") {
     recomputeStock();
     const lines = getLines();
     const itemId = normalizeText(lines[rowIdx]?.item);
+    const oldItemId = normalizeText(prevItemId);
     for (let i = 0; i < lines.length; i++) {
-      if (i === rowIdx || (itemId && normalizeText(lines[i]?.item) === itemId)) {
+      const curItemId = normalizeText(lines[i]?.item);
+      if (
+        i === rowIdx
+        || (itemId && curItemId === itemId)
+        || (oldItemId && curItemId === oldItemId)
+      ) {
         if (stockResult.showStockColumn) paintCellStatic(i, "stock");
         if (i !== activeRow || activeCol !== "quantity") paintCellStatic(i, "quantity");
         updateRowVisualState(i);
@@ -537,6 +545,20 @@ export function createVoucherGrid({
     const refs = rowNodeRefs[rowIdx];
     if (!refs || !refs.cells[colKey]) return;
 
+    const line = lines[rowIdx];
+    // Redirect guards MUST run before marking this cell `is-editing` or clearing it,
+    // otherwise the redirected-from cell stays empty with a stuck focus border.
+    if (colKey === "unit" && !line.item) {
+      onShowToast?.("اختر الصنف أولاً قبل تحديد الوحدة.", "warning");
+      activateCell(rowIdx, "item", { openDropdown: true });
+      return;
+    }
+    if (colKey === "unit_price" && isPriceLocked(line)) {
+      onShowToast?.("السعر الاسترشادي مقفل؛ غيّر قائمة السعر إلى «يدوي» لتعديله.", "info", 2400);
+      activateCell(rowIdx, "price_list");
+      return;
+    }
+
     unmountActiveEditor();
 
     const prevActiveRow = activeRow;
@@ -546,7 +568,6 @@ export function createVoucherGrid({
     updateRowVisualState(activeRow);
 
     const td = refs.cells[colKey];
-    const line = lines[rowIdx];
     activeCellTd = td;
     td.classList.add("is-editing");
     clearChildren(td);
@@ -590,6 +611,7 @@ export function createVoucherGrid({
           onCreated: ({ record, meta }) => {
             invalidateItemOptionsCache();
             if (record?.id) {
+              const prevItemId = normalizeText(line.item);
               onMasterDataChanged?.({ type: "item", record, meta, relations: meta?.relations });
               line.item = record.id;
               if (meta?.baseRelation?.unit) line.unit = meta.baseRelation.unit;
@@ -600,13 +622,14 @@ export function createVoucherGrid({
               });
               rowErrorsByIndex.delete(rowIdx);
               paintCellStatic(rowIdx, "item");
-              refreshAffectedRows(rowIdx);
+              refreshAffectedRows(rowIdx, prevItemId);
               advanceAfterItem(rowIdx);
             }
           },
           onEditSelected: () => openEditSelectedItemCard(rowIdx),
         }),
         onChange: (nextItemId) => {
+          const prevItemId = normalizeText(line.item);
           line.item = nextItemId;
           syncVoucherLineFields(line, "item", {
             relations: getMasterData().itemUnitsRelations || [],
@@ -614,7 +637,7 @@ export function createVoucherGrid({
             operationTypes: getMasterData().operationTypes || [],
           });
           rowErrorsByIndex.delete(rowIdx);
-          refreshAffectedRows(rowIdx);
+          refreshAffectedRows(rowIdx, prevItemId);
         },
       });
 
@@ -647,11 +670,6 @@ export function createVoucherGrid({
     }
 
     if (colKey === "unit") {
-      if (!line.item) {
-        onShowToast?.("اختر الصنف أولاً قبل تحديد الوحدة.", "warning");
-        activateCell(rowIdx, "item", { openDropdown: true });
-        return;
-      }
       const unitOpts = getUnitOptionsForItem(line.item);
       const master = getMasterData();
       const itemObj = (master.items || []).find((i) => i.id === line.item) || null;
@@ -821,11 +839,6 @@ export function createVoucherGrid({
     }
 
     if (colKey === "unit_price") {
-      if (isPriceLocked(line)) {
-        onShowToast?.("السعر الاسترشادي مقفل؛ غيّر قائمة السعر إلى «يدوي» لتعديله.", "info", 2400);
-        activateCell(rowIdx, "price_list");
-        return;
-      }
       const input = el("input", {
         type: "number",
         step: "any",
@@ -934,7 +947,9 @@ export function createVoucherGrid({
         return td;
       };
 
-      const idxTd = el("td", { className: "vg-col-idx ltr-num", text: String(i + 1) });
+      const idxTd = el("td", { className: "vg-col-idx" }, [
+        el("span", { className: "ltr-num", text: String(i + 1) }),
+      ]);
       const itemTd = makeTd("item", "vg-col-item");
       const stockTd = stockResult.showStockColumn ? makeTd("stock", "vg-col-stock") : null;
       const unitTd = makeTd("unit", "vg-col-unit");
@@ -1093,6 +1108,25 @@ export function createVoucherGrid({
     }
   });
 
+  const handleOutsidePointerDown = (e) => {
+    if (!activeCellTd || !activeEditorCleanup) return;
+    const target = e.target;
+    if (activeCellTd.contains(target)) return;
+    if (target?.closest?.(".searchable-select__popover")) return;
+    if (document.body.classList.contains("has-overlay-open")) return;
+    const clickedCell = target?.closest?.("td[data-col-key]");
+    if (
+      clickedCell
+      && tbody.contains(clickedCell)
+      && clickedCell.dataset.colKey !== "total"
+      && clickedCell.dataset.colKey !== "stock"
+    ) {
+      return;
+    }
+    unmountActiveEditor();
+  };
+  document.addEventListener("pointerdown", handleOutsidePointerDown);
+
   renderAllRows();
 
   return {
@@ -1161,6 +1195,7 @@ export function createVoucherGrid({
       unmountActiveEditor();
     },
     destroy: () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
       unmountActiveEditor();
       rowNodeRefs = [];
     },

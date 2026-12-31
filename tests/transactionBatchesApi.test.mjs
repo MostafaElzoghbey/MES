@@ -341,26 +341,76 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
   assert.ok(editedJson.records.some((r) => r.id === d2.id));
   assert.equal(editedJson.records[0].transaction_type, "بيع");
 
-  // Atomic save + approve with targetStatus: "معتمد" -> rolls back header edit if any line fails hard validation (e.g. invalid item)!
+  // Invalid targetStatus must be rejected (never silently coerced to draft)
   const updatedMap2 = Object.fromEntries(editedJson.records.map((r) => [r.id, r.updated]));
-  const failApproveEdit = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}`, {
+  const badStatusRes = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      header: { ...sellHeader, status: "معتمد" },
+      header: { ...sellHeader, status: "مسودة" },
       expectedUpdatedMap: updatedMap2,
-      targetStatus: "معتمد",
+      targetStatus: "approved",
       lines: [
-        { id: d2.id, item: item.id, unit: unit.id, quantity: 3, price_list: "يدوي", unit_price: 15 },
+        { id: d2.id, item: item.id, unit: unit.id, quantity: 6, price_list: "يدوي", unit_price: 15, notes: "معدل" },
+      ],
+    }),
+  });
+  assert.equal(badStatusRes.status, 400);
+
+  // Edit-phase rollback: invalid item rejected while replacing draft lines
+  const failEditLine = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      header: { ...sellHeader, status: "مسودة" },
+      expectedUpdatedMap: updatedMap2,
+      targetStatus: "مسودة",
+      lines: [
+        { id: d2.id, item: item.id, unit: unit.id, quantity: 3, price_list: "يدوي", unit_price: 15, notes: "معدل" },
         { item: "nonexistent_item", unit: unit.id, quantity: 1, price_list: "يدوي", unit_price: 15 },
       ],
     }),
   });
-  assert.equal(failApproveEdit.status, 400);
-  // Original draft must still be untouched with 2 rows!
-  const stillDraft = await (await fetch(`${TX_URL}?filter=${encodeURIComponent(`transaction_number='${draftTxNo}'`)}`)).json();
-  assert.equal(stillDraft.items.length, 2);
-  assert.ok(stillDraft.items.every((r) => r.status === "مسودة"));
+  assert.equal(failEditLine.status, 400);
+  const stillDraftAfterEditFail = await (await fetch(`${TX_URL}?filter=${encodeURIComponent(`transaction_number='${draftTxNo}'`)}`)).json();
+  assert.equal(stillDraftAfterEditFail.items.length, 2);
+  assert.ok(stillDraftAfterEditFail.items.every((r) => r.status === "مسودة"));
+
+  // True approval-phase rollback: disable the item so draft edit succeeds in steps 2-3
+  // and fails in step 4 (approval), proving full transaction rollback!
+  const disableItemRes = await fetch(`${ITEMS_URL}/${item.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ is_active: false }),
+  });
+  assert.equal(disableItemRes.status, 200);
+  try {
+    const failApproveStep = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        header: { ...sellHeader, status: "معتمد" },
+        expectedUpdatedMap: updatedMap2,
+        targetStatus: "معتمد",
+        lines: [
+          { id: d2.id, item: item.id, unit: unit.id, quantity: 3, price_list: "يدوي", unit_price: 15, notes: "تجربة تراجع اعتماد" },
+        ],
+      }),
+    });
+    assert.equal(failApproveStep.status, 400, "Approval of disabled item must fail");
+    const stillDraft = await (await fetch(`${TX_URL}?filter=${encodeURIComponent(`transaction_number='${draftTxNo}'`)}`)).json();
+    assert.equal(stillDraft.items.length, 2, "Rolled-back save+approve must preserve original 2 draft lines");
+    assert.ok(stillDraft.items.every((r) => r.status === "مسودة"));
+    const restoredD2 = stillDraft.items.find((r) => r.id === d2.id);
+    assert.equal(Number(restoredD2.quantity), 6, "Rolled-back save+approve must restore original quantity");
+  } finally {
+    const reenableRes = await fetch(`${ITEMS_URL}/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ is_active: true }),
+    });
+    assert.equal(reenableRes.status, 200);
+  }
 
   // Approve draft batch cleanly (6 + 2 = 8 <= 13 stock -> stock becomes 5)
   const approveRes = await fetch(`${BATCH_URL}/${encodeURIComponent(draftTxNo)}/approve`, {
@@ -445,6 +495,54 @@ test("PocketBase transaction-batches API: atomic create, idempotency, draft edit
   assert.notEqual(json200.transactionNumber, json500.transactionNumber);
   assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), 705);
   console.log(`[BENCHMARK] transaction-batches: 200 lines = ${ms200}ms | 500 lines = ${ms500}ms`);
+
+  // 9b. Replay preserves original NEGATIVE_STOCK warnings even after stock is replenished
+  const warnKey = "voucher-warn-replay-001";
+  const negPayload = {
+    mode: "create",
+    idempotencyKey: warnKey,
+    header: sellHeader,
+    lines: [{ item: item.id, unit: unit.id, quantity: 800, price_list: "يدوي", unit_price: 15 }],
+  };
+  const negFirstRes = await fetch(BATCH_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(negPayload),
+  });
+  assert.equal(negFirstRes.status, 200, await negFirstRes.clone().text());
+  const negFirstJson = await negFirstRes.json();
+  assert.equal(negFirstJson.replayed, false);
+  assert.equal(negFirstJson.warnings.length, 1);
+  assert.equal(negFirstJson.warnings[0].code, "NEGATIVE_STOCK");
+  assert.equal(Number(negFirstJson.warnings[0].balance), -95);
+  assert.equal(negFirstJson.warnings[0].minDate, negFirstJson.warnings[0].date);
+
+  // Replenish stock so ledger is back positive before retrying
+  const warnReplenishRes = await fetch(BATCH_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: "create",
+      header: buyHeader,
+      lines: [{ item: item.id, unit: unit.id, quantity: 100, price_list: "يدوي", unit_price: 10 }],
+    }),
+  });
+  assert.equal(warnReplenishRes.status, 200);
+  assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), 5);
+
+  // Retry original negative batch -> must replay original saved warning
+  const negReplayRes = await fetch(BATCH_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(negPayload),
+  });
+  assert.equal(negReplayRes.status, 200);
+  const negReplayJson = await negReplayRes.json();
+  assert.equal(negReplayJson.replayed, true);
+  assert.equal(negReplayJson.warnings.length, 1);
+  assert.equal(negReplayJson.warnings[0].code, "NEGATIVE_STOCK");
+  assert.equal(Number(negReplayJson.warnings[0].balance), -95);
+  assert.equal(Number((await (await fetch(`${REORDER_URL}/${reorderRec.id}`)).json()).current_stock), 5);
 
   // 10. Retention cleanup on bootstrap for voucherBatchRequests
   const pbStop = new Promise((resolve) => pb.once("exit", resolve));

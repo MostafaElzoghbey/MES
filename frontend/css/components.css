@@ -4649,19 +4649,6 @@ select.qe-cell-input.qe-cell-input--readonly {
   gap: 0.14rem;
 }
 
-.searchable-select__option--clear {
-  color: var(--color-text-muted);
-  font-size: 0.8rem;
-  border-bottom: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  margin-bottom: 0.14rem;
-}
-
-.searchable-select__option--clear:hover {
-  background: var(--color-surface-hover);
-  color: var(--color-text);
-}
-
 .searchable-select__option {
   width: 100%;
   display: flex;
@@ -4678,6 +4665,19 @@ select.qe-cell-input.qe-cell-input--readonly {
   text-align: start;
   cursor: pointer;
   transition: background-color var(--transition);
+}
+
+.searchable-select__option.searchable-select__option--clear {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  border-bottom: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  margin-bottom: 0.14rem;
+}
+
+.searchable-select__option.searchable-select__option--clear:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
 }
 
 .searchable-select__option.is-highlighted {

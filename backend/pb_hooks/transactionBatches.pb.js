@@ -166,6 +166,7 @@ routerAdd("POST", "/api/transaction-batches", (e) => {
         reqRec.set("transaction_number", assignedTxNumber);
         reqRec.set("record_ids", recordIds);
         reqRec.set("response_snapshot", snapshotBytes <= MAX_SNAPSHOT_BYTES ? created : []);
+        reqRec.set("warnings", warnings);
         reqRec.set("line_count", created.length);
         txApp.save(reqRec);
       }
@@ -213,7 +214,15 @@ routerAdd("PUT", "/api/transaction-batches/{transactionNumber}", (e) => {
   const body = (info && info.body) || {};
   const header = body.header && typeof body.header === "object" ? body.header : {};
   const rawLines = Array.isArray(body.lines) ? body.lines : [];
-  const targetStatus = helper.normalizeText(body.targetStatus) === "معتمد" ? "معتمد" : "مسودة";
+  const rawTargetStatus = body.targetStatus === undefined || body.targetStatus === null
+    ? ""
+    : helper.normalizeText(body.targetStatus);
+  if (rawTargetStatus !== "" && rawTargetStatus !== "مسودة" && rawTargetStatus !== "معتمد") {
+    return e.json(400, {
+      message: "قيمة الحالة المستهدفة (targetStatus) غير صالحة؛ القيم المسموح بها هي \"مسودة\" أو \"معتمد\".",
+    });
+  }
+  const targetStatus = rawTargetStatus || "مسودة";
   const expectedUpdatedMap = body.expectedUpdatedMap || null;
 
   if (!rawLines.length) {
