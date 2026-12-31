@@ -28,6 +28,9 @@ import { resolveStorage } from "../utils/storage.js";
  */
 
 export const VOUCHER_AUTOSAVE_STORAGE_KEY = "mes_voucher_autosave";
+// Strictly shorter than backend RECEIPT_TTL_MS (30 days) so stale client retries
+// require manual reconciliation instead of replaying after server receipt cleanup.
+export const PENDING_RECOVERY_TTL_MS = 25 * 24 * 60 * 60 * 1000;
 export const PENDING_VOUCHER_ACTION_KEY = "mes_pending_voucher_action";
 export const PENDING_TX_FILTER_KEY = "mes_pending_tx_filter";
 
@@ -705,7 +708,7 @@ export function buildVoucherPayloadLines(validEntries = [], header = {}, statusO
 
 /* ========================= Local Autosave Draft ========================= */
 
-export function readVoucherAutosave(storage = undefined) {
+export function readVoucherAutosave(storage = undefined, { now = Date.now() } = {}) {
   try {
     const store = resolveStorage(storage);
     const raw = store?.getItem(VOUCHER_AUTOSAVE_STORAGE_KEY);
@@ -713,17 +716,32 @@ export function readVoucherAutosave(storage = undefined) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.lines)) return null;
     const nonEmptyCount = parsed.lines.filter((l) => !isVoucherLineEmpty(l)).length;
-    const hasPendingSubmission = Boolean(
+    const rawPending =
       parsed.pendingSubmission
       && typeof parsed.pendingSubmission === "object"
       && normalizeText(parsed.pendingSubmission.idempotencyKey)
       && Array.isArray(parsed.pendingSubmission.lines)
       && parsed.pendingSubmission.lines.length > 0
-    );
-    if (nonEmptyCount === 0 && !normalizeText(parsed.header?.notes) && !hasPendingSubmission) {
+        ? parsed.pendingSubmission
+        : null;
+    let pendingSubmission = rawPending;
+    let pendingSubmissionExpired = false;
+    if (rawPending) {
+      const stamp = Number(rawPending.createdAt ?? parsed.savedAt ?? 0);
+      if (!Number.isFinite(stamp) || stamp <= 0 || now - stamp > PENDING_RECOVERY_TTL_MS) {
+        pendingSubmission = null;
+        pendingSubmissionExpired = true;
+      }
+    }
+    if (
+      nonEmptyCount === 0
+      && !normalizeText(parsed.header?.notes)
+      && !pendingSubmission
+      && !pendingSubmissionExpired
+    ) {
       return null;
     }
-    return { ...parsed, nonEmptyCount };
+    return { ...parsed, pendingSubmission, pendingSubmissionExpired, nonEmptyCount };
   } catch (_) {
     return null;
   }
@@ -733,6 +751,20 @@ export function writeVoucherAutosave(snapshot, storage = undefined) {
   try {
     const store = resolveStorage(storage);
     if (!store || !snapshot) return false;
+    const savedAt = Number.isFinite(Number(snapshot.savedAt)) && Number(snapshot.savedAt) > 0
+      ? Number(snapshot.savedAt)
+      : Date.now();
+    const pendingSubmission =
+      snapshot.pendingSubmission && typeof snapshot.pendingSubmission === "object"
+        ? {
+            ...snapshot.pendingSubmission,
+            createdAt:
+              Number.isFinite(Number(snapshot.pendingSubmission.createdAt))
+              && Number(snapshot.pendingSubmission.createdAt) > 0
+                ? Number(snapshot.pendingSubmission.createdAt)
+                : savedAt,
+          }
+        : null;
     store.setItem(
       VOUCHER_AUTOSAVE_STORAGE_KEY,
       JSON.stringify({
@@ -742,13 +774,10 @@ export function writeVoucherAutosave(snapshot, storage = undefined) {
           ? snapshot.originalVoucherLines
           : [],
         idempotencyKey: normalizeText(snapshot.idempotencyKey),
-        pendingSubmission:
-          snapshot.pendingSubmission && typeof snapshot.pendingSubmission === "object"
-            ? snapshot.pendingSubmission
-            : null,
+        pendingSubmission,
         header: snapshot.header || {},
         lines: Array.isArray(snapshot.lines) ? snapshot.lines : [],
-        savedAt: Date.now(),
+        savedAt,
       })
     );
     return true;
@@ -762,6 +791,44 @@ export function clearVoucherAutosave(storage = undefined) {
     resolveStorage(storage)?.removeItem(VOUCHER_AUTOSAVE_STORAGE_KEY);
   } catch (_) {
     // ignore storage errors
+  }
+}
+
+/**
+ * يمسح لقطة الحفظ التلقائي فقط إن كانت تعود لنفس محاولة الإرسال أو نفس المسودة
+ * حتى لا يمسح إكمال طلب متأخر لقطة أحدث حفظتها نسخة صفحة جديدة أو تبويب آخر.
+ */
+export function clearVoucherAutosaveIfMatching(
+  { idempotencyKey = "", mode = "", editingTxNumber = "" } = {},
+  storage = undefined
+) {
+  try {
+    const store = resolveStorage(storage);
+    if (!store) return false;
+    const raw = store.getItem(VOUCHER_AUTOSAVE_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") {
+      store.removeItem(VOUCHER_AUTOSAVE_STORAGE_KEY);
+      return true;
+    }
+    const cleanKey = normalizeText(idempotencyKey);
+    const storedPendingKey = normalizeText(parsed.pendingSubmission?.idempotencyKey);
+    const storedKey = normalizeText(parsed.idempotencyKey);
+    const keyMatches = Boolean(cleanKey && (storedPendingKey === cleanKey || storedKey === cleanKey));
+    const editMatches = Boolean(
+      mode === "edit"
+      && !storedPendingKey
+      && parsed.mode === "edit"
+      && normalizeText(parsed.editingTxNumber) === normalizeText(editingTxNumber)
+    );
+    if (keyMatches || editMatches) {
+      store.removeItem(VOUCHER_AUTOSAVE_STORAGE_KEY);
+      return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
   }
 }
 

@@ -41,6 +41,7 @@ export function createSearchableSelect({
   inlineCreate = null,
   gridMode = false,
   onChange = null,
+  onSearchKeydown = null,
 } = {}) {
   let normalizedOptions = normalizeOptions(options);
   let currentValue = String(value ?? "");
@@ -599,6 +600,9 @@ export function createSearchableSelect({
   });
 
   searchInput.addEventListener("keydown", (e) => {
+    if (typeof onSearchKeydown === "function" && onSearchKeydown(e) === true) {
+      return;
+    }
     if (hasCreateAction() && matchesShortcutEvent(e, inlineCreateConfig.shortcut || "Alt+C")) {
       e.preventDefault();
       e.stopPropagation();

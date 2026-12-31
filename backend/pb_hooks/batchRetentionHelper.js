@@ -6,6 +6,11 @@
  * - After 7 days: compact bulky `response_snapshot` to `[]` while keeping the
  *   key, payload hash, OP numbers, record IDs, and warnings for deduplication.
  * - After 30 days: delete expired receipt rows completely.
+ *
+ * Coordination contract: browser `pendingSubmission` auto-replay expires at
+ * `PENDING_RECOVERY_TTL_MS` (25 days in `vouchersService.js`), strictly shorter
+ * than `RECEIPT_TTL_MS` (30 days), so stale client retries require manual
+ * reconciliation instead of replaying after receipt deletion.
  */
 
 const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;

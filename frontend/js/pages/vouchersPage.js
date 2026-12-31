@@ -37,6 +37,7 @@ import {
   buildExpectedUpdatedMap,
   buildVoucherPayloadLines,
   clearVoucherAutosave,
+  clearVoucherAutosaveIfMatching,
   computeVoucherLiveStock,
   computeVoucherSummary,
   createEmptyVoucherLine,
@@ -354,6 +355,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
   function resetDraft({ keepTypeAndAccounts = false, force = false } = {}) {
     if (!force && state.submitting) return;
     cancelPendingAutosave();
+    clearVoucherAutosave();
+    autosaveCandidate = null;
     const prevType = draft.header.transaction_type;
     const prevFrom = draft.header.from_account;
     const prevTo = draft.header.to_account;
@@ -403,6 +406,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       return false;
     }
     cancelPendingAutosave();
+    clearVoucherAutosave();
+    autosaveCandidate = null;
     draft.mode = "edit";
     draft.editingTxNumber = voucher.transaction_number;
     draft.originalVoucherLines = voucher.lines.map((r) => ({ ...r }));
@@ -461,6 +466,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       return false;
     }
     cancelPendingAutosave();
+    clearVoucherAutosave();
+    autosaveCandidate = null;
     draft.mode = "append";
     draft.editingTxNumber = voucher.transaction_number;
     draft.originalVoucherLines = [];
@@ -491,6 +498,8 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       return false;
     }
     cancelPendingAutosave();
+    clearVoucherAutosave();
+    autosaveCandidate = null;
     draft.mode = "create";
     draft.editingTxNumber = "";
     draft.originalVoucherLines = [];
@@ -702,11 +711,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
 
       // Cancel any armed autosave and mark draft clean BEFORE awaiting loadData
       // so a delayed timer can never rewrite an already-committed draft.
+      // Clear storage ONLY when the stored snapshot belongs to this submission.
       cancelPendingAutosave();
       draft.dirty = false;
       draft.unresolvedSubmission = false;
       draft.pendingSubmission = null;
-      clearVoucherAutosave();
+      clearVoucherAutosaveIfMatching({
+        idempotencyKey: requestKey,
+        mode: requestMode,
+        editingTxNumber: requestTxNumber,
+      });
       autosaveCandidate = null;
 
       const actionWord =
@@ -728,19 +742,29 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         );
       }
 
-      await loadData({ silent: true });
+      const refreshResult = await loadData({ silent: true });
       if (destroyed || !container.isConnected) return;
 
-      const freshVoucher = state.vouchers.find((v) => v.transaction_number === savedTxNo) || null;
+      const freshVoucher = refreshResult?.ok
+        ? (state.vouchers.find((v) => v.transaction_number === savedTxNo) || null)
+        : null;
       resetDraft({ force: true });
       render();
 
-      if (printAfter && freshVoucher) {
-        openVoucherPrintPreviewModal(freshVoucher, {
-          accounts: state.accounts,
-          items: state.items,
-          units: state.units,
-        });
+      if (printAfter) {
+        if (freshVoucher) {
+          openVoucherPrintPreviewModal(freshVoucher, {
+            accounts: state.accounts,
+            items: state.items,
+            units: state.units,
+          });
+        } else {
+          showToast(
+            "تم حفظ الفاتورة بنجاح، لكن تعذر تحديث البيانات لفتح معاينة الطباعة؛ افتحها من سجل الفواتير.",
+            "warning",
+            5200
+          );
+        }
       }
     } catch (err) {
       if (destroyed || !container.isConnected) return;
@@ -749,6 +773,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       const isAmbiguous =
         (requestMode === "create" || requestMode === "append")
         && (!err?.status || errStatus === 0 || errStatus >= 500);
+      const wasReplayLocked = Boolean(draft.unresolvedSubmission && draft.pendingSubmission);
 
       if (isAmbiguous) {
         draft.unresolvedSubmission = true;
@@ -758,6 +783,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           header: requestHeader,
           lines: requestLines,
           idempotencyKey: requestKey,
+          createdAt: draft.pendingSubmission?.createdAt || Date.now(),
         };
         draft.idempotencyKey = requestKey;
         persistAutosaveNow();
@@ -771,8 +797,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         if (hasContent && draft.dirty) {
           persistAutosaveNow();
         } else {
-          clearVoucherAutosave();
+          clearVoucherAutosaveIfMatching({
+            idempotencyKey: requestKey,
+            mode: requestMode,
+            editingTxNumber: requestTxNumber,
+          });
         }
+      }
+
+      if (isAmbiguous || wasReplayLocked) {
+        render();
       }
 
       const errMsg = err?.message || "تعذر حفظ الفاتورة.";
@@ -792,7 +826,6 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         showHeaderError(errMsg);
       }
       showToast(errMsg, "error", 5200);
-      if (isAmbiguous) render();
     } finally {
       state.submitting = false;
       setFooterSubmitting(false);
@@ -1077,7 +1110,9 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         : 0;
       const recoveryText = autosaveCandidate.pendingSubmission && pendingLinesCount > 0
         ? `توجد محاولة إرسال فاتورة معلّقة (${formatNumber(pendingLinesCount, 0)} بنود) — هل تريد استعادتها لإعادة المحاولة بأمان؟`
-        : `توجد فاتورة غير محفوظة (${formatNumber(autosaveCandidate.nonEmptyCount, 0)} بنود) — هل تريد استعادتها؟`;
+        : autosaveCandidate.pendingSubmissionExpired
+          ? `توجد مسودة قديمة انتهت مهلة الإعادة الآمنة لها (${formatNumber(autosaveCandidate.nonEmptyCount, 0)} بنود). تحقّق من سجل الفواتير أولاً قبل إعادة الإرسال.`
+          : `توجد فاتورة غير محفوظة (${formatNumber(autosaveCandidate.nonEmptyCount, 0)} بنود) — هل تريد استعادتها؟`;
       wrap.appendChild(
         el("div", { className: "voucher-banner voucher-banner--autosave", role: "alert" }, [
           el("div", { className: "voucher-banner__main" }, [
@@ -1707,6 +1742,17 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         render: (v) => renderStatusBadge(v.status),
       },
       {
+        key: "can_approve",
+        label: "بحاجة لاعتماد",
+        hideInTable: true,
+        filterable: true,
+        type: "boolean",
+        filterOptions: [
+          { value: "true", label: "نعم" },
+          { value: "false", label: "لا" },
+        ],
+      },
+      {
         key: "notes",
         label: "ملاحظات",
         type: "text",
@@ -1814,7 +1860,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     let todayVal = 0;
     for (const v of state.vouchers) {
       if (v.status === "معتمد") approved += 1;
-      if (v.status === "مسودة" || v.status === "مختلط") draftCount += 1;
+      if (v.can_approve || v.draft_count > 0) draftCount += 1;
       if (v.transaction_date === today && v.status !== "ملغى") {
         todayCount += 1;
         todayVal += Number(v.total_amount) || 0;
@@ -1848,12 +1894,12 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       {
         label: "مسودات بحاجة لاعتماد",
         value: formatNumber(draftCount, 0),
-        hint: draftCount > 0 ? "اضغط لعرض المسودات أو المختلطة" : "لا توجد مسودات معلّقة حالياً",
+        hint: draftCount > 0 ? "اضغط لعرض الفواتير التي تحتوي مسودات" : "لا توجد مسودات معلّقة حالياً",
         icon: "clock",
         tone: draftCount > 0 ? "amber" : "blue",
         onClick: () => {
           state.activeTab = "list";
-          listTable.setColumnFilter("status", { operator: "in", values: ["مسودة", "مختلط"] });
+          listTable.setColumnFilter("can_approve", { operator: "in", values: ["true"] });
           render();
         },
       },
@@ -1989,7 +2035,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
         itemFamiliesService.list(),
         uomGroupsService.list(),
       ]);
-      if (destroyed || !container.isConnected) return;
+      if (destroyed || !container.isConnected) return { ok: false, cancelled: true };
       state.records = records;
       state.accounts = accounts;
       state.accountSets = accountSets;
@@ -2002,10 +2048,12 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       state.itemFamilies = itemFamilies;
       state.uomGroups = uomGroups;
       rebuildVouchersList();
+      return { ok: true };
     } catch (err) {
-      if (destroyed || !container.isConnected) return;
+      if (destroyed || !container.isConnected) return { ok: false, cancelled: true };
       state.error = err?.message || "تعذر تحميل بيانات الفواتير.";
       showToast(state.error, "error");
+      return { ok: false, error: err };
     } finally {
       state.loading = false;
       if (!destroyed && container.isConnected) {
@@ -2026,10 +2074,14 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       });
     },
     destroy() {
+      const hasContent = draft.lines.some((l) => !isVoucherLineEmpty(l));
+      if (!state.submitting && ((hasContent && draft.dirty) || (draft.unresolvedSubmission && draft.pendingSubmission))) {
+        persistAutosaveNow();
+      }
+      cancelPendingAutosave();
       destroyed = true;
       document.removeEventListener("keydown", onPageKeyDown);
       unsubEntityCreated();
-      cancelPendingAutosave();
       cleanupWorkbench();
       listTable.destroy();
     },

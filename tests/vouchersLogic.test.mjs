@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  PENDING_RECOVERY_TTL_MS,
   buildExpectedUpdatedMap,
   buildVoucherPayloadLines,
   clearVoucherAutosave,
+  clearVoucherAutosaveIfMatching,
   computeVoucherLiveStock,
   computeVoucherSummary,
   createEmptyVoucherLine,
@@ -458,7 +460,12 @@ test("local autosave round-trips cleanly and resists corrupted JSON", () => {
       editingTxNumber: "OP-20261230-001",
       originalVoucherLines: [{ id: "t1", updated: "2026-12-30 10:00:00.000Z" }],
       idempotencyKey: "key-keep-123",
-      pendingSubmission: { mode: "create", idempotencyKey: "key-keep-123", header: { status: "معتمد" }, lines: [] },
+      pendingSubmission: {
+        mode: "create",
+        idempotencyKey: "key-keep-123",
+        header: { status: "معتمد" },
+        lines: [{ item: "it_milk", unit: "u_kg", quantity: 2 }],
+      },
       header: { transaction_type: "شراء" },
       lines: [createEmptyVoucherLine({ item: "it_milk", quantity: "2" })],
     },
@@ -514,6 +521,85 @@ test("local autosave round-trips cleanly and resists corrupted JSON", () => {
     store
   );
   assert.equal(readVoucherAutosave(store), null);
+
+  // Stale pendingSubmission older than PENDING_RECOVERY_TTL_MS must expire
+  // so clients require reconciliation instead of auto-replaying after server cleanup.
+  const oldTs = Date.now() - PENDING_RECOVERY_TTL_MS - 1000;
+  writeVoucherAutosave(
+    {
+      mode: "create",
+      savedAt: oldTs,
+      idempotencyKey: "stale-key-999",
+      pendingSubmission: {
+        mode: "create",
+        idempotencyKey: "stale-key-999",
+        createdAt: oldTs,
+        header: { transaction_type: "شراء" },
+        lines: [{ item: "it_milk", unit: "u_kg", quantity: 1 }],
+      },
+      header: { notes: "" },
+      lines: [createEmptyVoucherLine()],
+    },
+    store
+  );
+  const expiredRes = readVoucherAutosave(store);
+  assert.ok(expiredRes);
+  assert.equal(expiredRes.pendingSubmission, null);
+  assert.equal(expiredRes.pendingSubmissionExpired, true);
+
+  // clearVoucherAutosaveIfMatching must NOT delete a newer page instance's snapshot
+  writeVoucherAutosave(
+    {
+      mode: "create",
+      idempotencyKey: "newer-key-2",
+      pendingSubmission: {
+        mode: "create",
+        idempotencyKey: "newer-key-2",
+        header: { transaction_type: "شراء" },
+        lines: [{ item: "it_milk", unit: "u_kg", quantity: 2 }],
+      },
+      header: {},
+      lines: [createEmptyVoucherLine({ item: "it_milk", quantity: "2" })],
+    },
+    store
+  );
+  assert.equal(clearVoucherAutosaveIfMatching({ idempotencyKey: "older-key-1" }, store), false);
+  assert.ok(readVoucherAutosave(store), "newer snapshot must remain intact");
+  assert.equal(clearVoucherAutosaveIfMatching({ idempotencyKey: "newer-key-2" }, store), true);
+  assert.equal(readVoucherAutosave(store), null);
+});
+
+test("batchPayloadHelper measures UTF-8 bytes for multibyte Arabic text and bounds warnings safely", async () => {
+  const fs = await import("node:fs");
+  const vm = await import("node:vm");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const src = fs.readFileSync(path.join(root, "backend/pb_hooks/batchPayloadHelper.js"), "utf8");
+  const mod = { exports: {} };
+  vm.runInNewContext(src, { module: mod, exports: mod.exports });
+  const { MAX_SNAPSHOT_BYTES, utf8ByteLength, boundWarnings } = mod.exports;
+
+  // Multibyte Arabic string has UTF-8 byte length > JS UTF-16 .length
+  const arabicNotes = "ملاحظة ".repeat(1_000_000);
+  const sampleJson = JSON.stringify([{ notes: arabicNotes }]);
+  const actualUtf8Bytes = Buffer.byteLength(sampleJson, "utf8");
+  assert.equal(utf8ByteLength(sampleJson), actualUtf8Bytes);
+  assert.ok(sampleJson.length < MAX_SNAPSHOT_BYTES, "UTF-16 length should fit below cap");
+  assert.ok(actualUtf8Bytes > MAX_SNAPSHOT_BYTES, "UTF-8 byte length must exceed cap so snapshot becomes []");
+
+  const warnings = Array.from({ length: 80 }, (_, idx) => ({
+    code: "NEGATIVE_STOCK",
+    itemId: `it_${idx}`,
+    message: `تنبيه رصيد سالب للصنف رقم ${idx} مع نص عربي طويل للاختبار`,
+  }));
+  const cap = 1600;
+  const bounded = boundWarnings(warnings, cap);
+  assert.ok(utf8ByteLength(JSON.stringify(bounded)) <= cap);
+  const last = bounded[bounded.length - 1];
+  assert.equal(last.code, "WARNINGS_TRUNCATED");
+  assert.equal(last.totalCount, 80);
+  assert.equal(last.omittedCount, 80 - (bounded.length - 1));
 });
 
 test("buildStockAvailabilityLookup.clone isolates simulation mutations from baseline", () => {
@@ -594,12 +680,17 @@ test("Phase 3 UI polish: no global X clear button, clean voucher controls, and s
   assert.match(vp, /\bprimaryAction\s*:\s*\{/);
   assert.match(vp, /confirmReplaceDraft/);
   assert.match(vp, /isReplayLocked/);
+  assert.match(vp, /clearVoucherAutosaveIfMatching/);
+  assert.match(vp, /can_approve.*filterable|key:\s*"can_approve"/s);
   assert.match(vp, /إضافة ملاحظات/);
   assert.match(vp, /voucher-grid-add-bar__hints shortcut-hint/);
   assert.match(vp, /modal-kbd/);
   assert.match(vp, /تنبيه رصيد سالب/);
 
   const vg = read("frontend/js/components/voucherGrid.js");
+  assert.match(vg, /handleRowShortcutKeydown/);
+  assert.match(vg, /onSearchKeydown/);
+  assert.match(vg, /syncVoucherLineFields\(nextLine/);
   assert.doesNotMatch(vg, /skipSingleUnit/);
   assert.doesNotMatch(vg, /setSkipSingleUnit/);
   assert.match(vg, /shortcut-hint/);

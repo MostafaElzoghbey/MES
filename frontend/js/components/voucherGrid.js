@@ -589,6 +589,7 @@ export function createVoucherGrid({
         gridMode: true,
         minPopoverWidth: 300,
         ariaLabel: `صنف السطر ${rowIdx + 1}`,
+        onSearchKeydown: (e) => handleRowShortcutKeydown(e),
         inlineCreate: createInlineCreateConfig({
           entity: "item",
           label: "إنشاء صنف جديد",
@@ -681,6 +682,7 @@ export function createVoucherGrid({
         gridMode: true,
         minPopoverWidth: 230,
         ariaLabel: `وحدة السطر ${rowIdx + 1}`,
+        onSearchKeydown: (e) => handleRowShortcutKeydown(e),
         inlineCreate: createInlineCreateConfig({
           entity: "itemUnitRelation",
           label: unitOpts.length === 0 ? "تعيين وحدة أساسية" : "إضافة وحدة لهذا الصنف",
@@ -796,7 +798,31 @@ export function createVoucherGrid({
 
     if (colKey === "price_list") {
       const rel = findItemUnitRelation(getMasterData().itemUnitsRelations || [], line.item, line.unit);
-      const opts = getAvailablePriceOptionsForRelation(rel);
+      const opts = [...getAvailablePriceOptionsForRelation(rel)];
+      const sameAsOriginal = Boolean(
+        line.id
+        && normalizeText(line.original_item) === normalizeText(line.item)
+        && normalizeText(line.original_unit) === normalizeText(line.unit)
+      );
+      const origPriceList = normalizeText(line.original_price_list);
+      const origOpt = PRICE_LIST_OPTIONS.find((o) => !o.isManual && normalizeText(o.value) === origPriceList);
+      const origPrice = Number(line.original_unit_price);
+      if (
+        origOpt
+        && sameAsOriginal
+        && Number.isFinite(origPrice)
+        && origPrice > 0
+        && !opts.some((o) => o.value === origOpt.value)
+      ) {
+        const manualIdx = opts.findIndex((o) => o.isManual);
+        opts.splice(manualIdx === -1 ? opts.length : manualIdx, 0, {
+          value: origOpt.value,
+          label: origOpt.label,
+          fieldKey: origOpt.fieldKey,
+          price: origPrice,
+          isManual: false,
+        });
+      }
       const selectEl = el("select", {
         className: "select select--sm vg-cell-select",
         "aria-label": `قائمة سعر السطر ${rowIdx + 1}`,
@@ -1026,21 +1052,23 @@ export function createVoucherGrid({
     const lines = getLines();
     const src = lines[idx];
     if (!src) return;
-    insertRowAfter(
-      idx,
-      {
-        item: src.item,
-        unit: src.unit,
-        quantity: src.quantity,
-        price_list: src.price_list,
-        unit_price: src.unit_price,
-        conversion_factor: src.conversion_factor,
-        total_quantity: src.total_quantity,
-        total_price: src.total_price,
-        notes: src.notes,
-      },
-      { focusCol: "quantity", openDropdown: false }
-    );
+    // Recalculate derived economics from current master data for the new unsaved line
+    // while preserving any manual price and leaving the source line untouched.
+    const nextLine = createEmptyVoucherLine({
+      item: src.item,
+      unit: src.unit,
+      quantity: src.quantity,
+      price_list: src.price_list,
+      unit_price: src.unit_price,
+      notes: src.notes,
+    });
+    const master = getMasterData();
+    syncVoucherLineFields(nextLine, "unit_price", {
+      relations: master.itemUnitsRelations || [],
+      transactionType: getHeader().transaction_type,
+      operationTypes: master.operationTypes || [],
+    });
+    insertRowAfter(idx, nextLine, { focusCol: "quantity", openDropdown: false });
   }
 
   function removeRow(idx) {
@@ -1088,25 +1116,30 @@ export function createVoucherGrid({
     activateCell(rowIdx, colKey, { openDropdown: colKey === "item" || colKey === "unit" });
   });
 
-  root.addEventListener("keydown", (e) => {
+  function handleRowShortcutKeydown(e) {
+    if (!root.isConnected || document.body.classList.contains("has-overlay-open")) return false;
     if (matchesShortcutEvent(e, "Ctrl+D")) {
       e.preventDefault();
       e.stopPropagation();
       duplicateRow(activeRow);
-      return;
+      return true;
     }
     if (matchesShortcutEvent(e, "Alt+Insert")) {
       e.preventDefault();
       e.stopPropagation();
       insertRowAfter(activeRow, {}, { focusCol: "item", openDropdown: true });
-      return;
+      return true;
     }
     if (matchesShortcutEvent(e, "Alt+Delete")) {
       e.preventDefault();
       e.stopPropagation();
       removeRow(activeRow);
+      return true;
     }
-  });
+    return false;
+  }
+
+  root.addEventListener("keydown", handleRowShortcutKeydown);
 
   const handleOutsidePointerDown = (e) => {
     if (!activeCellTd || !activeEditorCleanup) return;
@@ -1195,6 +1228,7 @@ export function createVoucherGrid({
       unmountActiveEditor();
     },
     destroy: () => {
+      root.removeEventListener("keydown", handleRowShortcutKeydown);
       document.removeEventListener("pointerdown", handleOutsidePointerDown);
       unmountActiveEditor();
       rowNodeRefs = [];

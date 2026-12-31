@@ -184,23 +184,23 @@ routerAdd("POST", "/api/production-batches", (e) => {
       }
 
       const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
-      warnings = collectBatchNegativeStockWarnings(txApp, created);
+      const batchPayload = require(`${__hooks}/batchPayloadHelper.js`);
+      warnings = batchPayload.boundWarnings(collectBatchNegativeStockWarnings(txApp, created));
 
       if (idempotencyKey) {
         const reqCol = txApp.findCollectionByNameOrId("productionBatchRequests");
         if (!reqCol) {
           throw new BadRequestError("جدول تتبع عدم التكرار (productionBatchRequests) غير موجود.");
         }
-        const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
-        const snapshotBytes = JSON.stringify(created).length;
+        const snapshotBytes = batchPayload.utf8ByteLength(JSON.stringify(created));
         const reqRec = new Record(reqCol);
         reqRec.set("idempotency_key", idempotencyKey);
         reqRec.set("payload_hash", payloadHash);
         reqRec.set("transaction_numbers", transactionNumbers);
         reqRec.set("record_ids", recordIds);
-        // Only store the inline snapshot when it fits the column cap;
+        // Only store the inline snapshot when it fits the UTF-8 byte cap;
         // oversized batches still commit idempotently and replay via record_ids.
-        reqRec.set("response_snapshot", snapshotBytes <= MAX_SNAPSHOT_BYTES ? created : []);
+        reqRec.set("response_snapshot", snapshotBytes <= batchPayload.MAX_SNAPSHOT_BYTES ? created : []);
         reqRec.set("warnings", warnings);
         reqRec.set("group_count", transactionNumbers.length);
         txApp.save(reqRec);

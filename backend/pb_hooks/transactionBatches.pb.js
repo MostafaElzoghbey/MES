@@ -151,21 +151,21 @@ routerAdd("POST", "/api/transaction-batches", (e) => {
       }
 
       const { collectBatchNegativeStockWarnings } = require(`${__hooks}/stockWarningHelper.js`);
-      warnings = collectBatchNegativeStockWarnings(txApp, created);
+      const batchPayload = require(`${__hooks}/batchPayloadHelper.js`);
+      warnings = batchPayload.boundWarnings(collectBatchNegativeStockWarnings(txApp, created));
 
       if (idempotencyKey) {
         const reqCol = txApp.findCollectionByNameOrId("voucherBatchRequests");
         if (!reqCol) {
           throw new BadRequestError("جدول تتبع عدم التكرار (voucherBatchRequests) غير موجود.");
         }
-        const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
-        const snapshotBytes = JSON.stringify(created).length;
+        const snapshotBytes = batchPayload.utf8ByteLength(JSON.stringify(created));
         const reqRec = new Record(reqCol);
         reqRec.set("idempotency_key", idempotencyKey);
         reqRec.set("payload_hash", payloadHash);
         reqRec.set("transaction_number", assignedTxNumber);
         reqRec.set("record_ids", recordIds);
-        reqRec.set("response_snapshot", snapshotBytes <= MAX_SNAPSHOT_BYTES ? created : []);
+        reqRec.set("response_snapshot", snapshotBytes <= batchPayload.MAX_SNAPSHOT_BYTES ? created : []);
         reqRec.set("warnings", warnings);
         reqRec.set("line_count", created.length);
         txApp.save(reqRec);
