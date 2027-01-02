@@ -731,9 +731,52 @@ export function createItemsPage(container) {
       onCreateRow: (record) => itemsService.create(record),
       onUpdateRow: (id, record) => itemsService.update(id, record),
       onImportComplete: () => loadItems(),
+      missingEntities: {
+        getSources: () => ({
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.relations,
+        }),
+        fields: [
+          { key: "item_set", label: "فئة الصنف", entity: "itemSet" },
+          { key: "item_family", label: "عائلة الصنف", entity: "itemFamily" },
+          { key: "uom_group", label: "قالب الوحدات", entity: "uomGroup" },
+        ],
+        onEntitiesResolved: () => {
+          syncItemSetOptions();
+          syncItemFamilyOptions();
+          syncUomGroupOptions();
+          syncUnitOptions();
+        },
+      },
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — الأصناف ووحداتها",
+      missingEntities: {
+        getSources: () => ({
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.relations,
+        }),
+        fields: [
+          { key: "item_set", label: "فئة الصنف", entity: "itemSet" },
+          { key: "item_family", label: "عائلة الصنف", entity: "itemFamily" },
+          { key: "uom_group", label: "قالب الوحدات", entity: "uomGroup" },
+          { key: "base_unit", label: "الوحدة الأساسية", entity: "unit" },
+        ],
+        onEntitiesResolved: () => {
+          syncItemSetOptions();
+          syncItemFamilyOptions();
+          syncUomGroupOptions();
+          syncUnitOptions();
+        },
+      },
       fields: [
         { key: "name", label: "اسم الصنف", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: لبن جاموسي خام" },
         {

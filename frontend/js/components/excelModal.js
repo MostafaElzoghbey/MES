@@ -10,6 +10,8 @@ import {
   parseSpreadsheetBuffer,
   triggerFileDownload,
 } from "../utils/excelEngine.js";
+import { resolveExistingRecord, scanMissingEntities } from "../utils/missingEntitiesEngine.js";
+import { openMissingEntitiesWizardModal } from "./missingEntitiesWizardModal.js";
 import { openModal } from "./modal.js";
 import { showToast } from "./toast.js";
 
@@ -70,12 +72,15 @@ export function openExcelImportModal({
   filePrefix = "template",
   schemaColumns = [],
   existingRows = [],
+  getExistingRows = null,
+  getSchemaColumns = null,
   templateRows = [],
   findExisting = null,
   validateRecord = null,
   onCreateRow = null,
   onUpdateRow = null,
   onComplete = null,
+  missingEntities = null,
 } = {}) {
   let workbook = null;
   let selectedSheetIndex = 0;
@@ -85,6 +90,13 @@ export function openExcelImportModal({
   let previewFilter = "all";
   let importReport = null;
   let reportFilter = "all";
+  const sessionAliasMap = new Map();
+  let lastMissingScan = { entries: [], summary: { total: 0 } };
+
+  const resolveActiveSchema = () =>
+    (typeof getSchemaColumns === "function" ? getSchemaColumns() : schemaColumns) || schemaColumns;
+  const resolveActiveExisting = () =>
+    (typeof getExistingRows === "function" ? getExistingRows() : existingRows) || existingRows;
 
   const contentSlot = el("div", { className: "excel-modal-stack" });
   const footerSlot = el("div", { className: "excel-footer-actions" });
@@ -137,16 +149,87 @@ export function openExcelImportModal({
     }
   }
 
+  function applyAliasesToMappedItem(item) {
+    if (!missingEntities || sessionAliasMap.size === 0) return item;
+    const sources = missingEntities.getSources?.() || {};
+    const cfgFields = Array.isArray(missingEntities.fields) ? missingEntities.fields : [];
+    const nextRecord = { ...item.record };
+    for (const f of cfgFields) {
+      if (!f?.entity || !f?.key) continue;
+      const rawVal = nextRecord[f.key];
+      if (!rawVal || typeof rawVal !== "string") continue;
+      const found = resolveExistingRecord(f.entity, rawVal, sources, sessionAliasMap);
+      if (found?.id) {
+        nextRecord[f.key] = f.valueType === "name" ? (found.name || rawVal) : found.id;
+      }
+    }
+    if (typeof missingEntities.transformRecordWithAliases === "function") {
+      return {
+        ...item,
+        record: missingEntities.transformRecordWithAliases(nextRecord, sessionAliasMap, sources),
+      };
+    }
+    return { ...item, record: nextRecord };
+  }
+
   function evaluatePreviewRows() {
     if (!analysis || analysis.dataRows.length === 0) return [];
+    const activeCols = resolveActiveSchema();
     const mapped = mapRowsWithSchema(
       analysis.dataRows,
-      schemaColumns,
+      activeCols,
       analysis.mapping,
       analysis.dataRowNumbers
-    );
+    ).map((item) => applyAliasesToMappedItem(item));
 
-    const workingExisting = [...existingRows];
+    if (missingEntities && typeof missingEntities.getSources === "function") {
+      const sources = missingEntities.getSources() || {};
+      const entityByField = new Map(
+        (Array.isArray(missingEntities.fields) ? missingEntities.fields : [])
+          .filter((f) => f?.key && f?.entity)
+          .map((f) => [f.key, f.entity])
+      );
+      const scanRows = mapped.map((item, idx) => {
+        const rawRow = analysis.dataRows[idx] || [];
+        const rawValues = { ...item.record };
+        for (const col of activeCols) {
+          const cIdx = analysis.mapping?.[col.key];
+          if (cIdx !== undefined && cIdx !== null && cIdx >= 0 && rawRow[cIdx] !== undefined) {
+            const rawCell = rawRow[cIdx];
+            if (rawCell !== "" && rawCell !== null && typeof rawCell !== "object") {
+              const entity = entityByField.get(col.key);
+              const coerced = item.record[col.key];
+              const alreadyResolved = Boolean(
+                entity
+                && typeof coerced === "string"
+                && coerced
+                && resolveExistingRecord(entity, coerced, sources, sessionAliasMap)
+              );
+              if (!alreadyResolved) {
+                rawValues[col.key] = String(rawCell).trim();
+              }
+            }
+          }
+        }
+        return {
+          rowNumber: item.excelRowNumber ?? item.rowNumber,
+          values: item.record,
+          rawValues,
+        };
+      });
+      lastMissingScan = scanMissingEntities({
+        rows: scanRows,
+        fields: Array.isArray(missingEntities.fields) ? missingEntities.fields : [],
+        lookupSources: sources,
+        aliasMap: sessionAliasMap,
+        fuzzyOptions: missingEntities.fuzzyOptions || {},
+        relationPairs: Array.isArray(missingEntities.relationPairs) ? missingEntities.relationPairs : [],
+      });
+    } else {
+      lastMissingScan = { entries: [], summary: { total: 0 } };
+    }
+
+    const workingExisting = [...resolveActiveExisting()];
     const results = [];
     // In update mode each existing record may be claimed by only one sheet
     // row per evaluation: a second row matching the same record would
@@ -640,6 +723,49 @@ export function openExcelImportModal({
               el("span", {
                 text: `تم رصد أخطاء فحص مسبق في صفوف Excel: ${formatRowNumbersSummary(errorRowNumbers, 10)}`,
               }),
+            ])
+          : null,
+        missingEntities && lastMissingScan.entries.length > 0
+          ? el("div", { className: "mew-notice-bar" }, [
+              el("div", { className: "mew-notice-bar__text" }, [
+                createIcon("spark", { size: 16 }),
+                el("span", {}, [
+                  el("strong", {
+                    text: `رُصد ${formatNumber(lastMissingScan.entries.length, 0)} نواقص علائقية `,
+                  }),
+                  el("span", {
+                    text: `في ${formatNumber(lastMissingScan.summary?.affectedRows || 0, 0)} صفوف — يمكنك ربط المتشابهات أو إنشاؤها الآن وإعادة الفحص تلقائياً.`,
+                  }),
+                ]),
+              ]),
+              el("button", {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                disabled: importing,
+                onClick: () => {
+                  openMissingEntitiesWizardModal({
+                    title: `معالج النواقص الذكي — ${title}`,
+                    entries: lastMissingScan.entries,
+                    lookupSources: missingEntities.getSources?.() || {},
+                    services: missingEntities.services || null,
+                    onEntitiesResolved: async (resolved) => {
+                      if (resolved?.aliasMap) {
+                        for (const [k, v] of resolved.aliasMap.entries()) {
+                          sessionAliasMap.set(k, v);
+                        }
+                      }
+                      if (typeof missingEntities.onEntitiesResolved === "function") {
+                        await missingEntities.onEntitiesResolved(resolved);
+                      }
+                      previewFilter = "all";
+                      renderUI();
+                    },
+                  });
+                },
+              }, [
+                createIcon("spark", { size: 14 }),
+                el("span", { text: `فتح معالج النواقص (${formatNumber(lastMissingScan.entries.length, 0)})` }),
+              ]),
             ])
           : null,
         visiblePreview.length > 0

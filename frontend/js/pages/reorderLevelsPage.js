@@ -1442,9 +1442,53 @@ export function createReorderLevelsPage(container) {
       onCreateRow: (record) => reorderLevelsService.create(record),
       onUpdateRow: (id, record) => reorderLevelsService.update(id, record),
       onImportComplete: () => loadData(),
+      missingEntities: {
+        getSources: () => ({
+          accounts: state.allAccounts,
+          accountSets: state.accountSets,
+          items: state.items,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+        }),
+        fields: [
+          { key: "warehouse", label: "المخزن", entity: "account", onlyStockHolding: true },
+          { key: "source_warehouse", label: "المخزن الممول", entity: "account", onlyStockHolding: true },
+          { key: "item", label: "الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        relationPairs: [
+          { itemFieldKey: "item", unitFieldKey: "unit", label: "علاقة الصنف بالوحدة" },
+        ],
+        onEntitiesResolved: () => {
+          state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+          syncOptions();
+        },
+      },
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — حدود الطلب",
+      missingEntities: {
+        getSources: () => ({
+          accounts: state.allAccounts,
+          accountSets: state.accountSets,
+          items: state.items,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+        }),
+        fields: [
+          { key: "warehouse", label: "المخزن", entity: "account", onlyStockHolding: true },
+          { key: "source_warehouse", label: "المخزن الممول", entity: "account", onlyStockHolding: true },
+          { key: "item", label: "الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        relationPairs: [
+          { itemFieldKey: "item", unitFieldKey: "unit", label: "علاقة الصنف بالوحدة" },
+        ],
+        onEntitiesResolved: () => {
+          state.warehouseAccounts = resolveWarehouseAccounts(state.allAccounts, state.accountSets);
+          syncOptions();
+        },
+      },
       fields: [
         {
           key: "warehouse",

@@ -1126,9 +1126,39 @@ export function createItemUnitsRelationsPage(container) {
       onCreateRow: (record) => itemUnitsRelationsService.create(record),
       onUpdateRow: (id, record) => itemUnitsRelationsService.update(id, record),
       onImportComplete: () => loadRelations(),
+      missingEntities: {
+        getSources: () => ({
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.relations,
+        }),
+        fields: [
+          { key: "item", label: "اسم الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        onEntitiesResolved: () => syncSelectOptions(),
+      },
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — وحدات الأصناف الفرعية",
+      missingEntities: {
+        getSources: () => ({
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.relations,
+        }),
+        fields: [
+          { key: "item", label: "اسم الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        onEntitiesResolved: () => syncSelectOptions(),
+      },
       fields: [
         {
           key: "item",

@@ -8,14 +8,17 @@ import {
   parseDateToIso,
 } from "../utils/format.js";
 import { createIcon } from "../utils/icons.js";
-import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { isTextInputElement, matchesShortcutEvent } from "../utils/shortcuts.js";
 import { accountsService } from "../services/accountsService.js";
 import { accountsSetsService } from "../services/accountsSetsService.js";
 import {
   dailyTransactionsService,
   filterAccountsForTransaction,
+  findItemUnitRelation,
   findOperationTypeRecord,
   getAllowedAccountSetIdsForTransaction,
+  getAvailablePriceOptionsForRelation,
+  getItemLinkedUnitRelations,
   getTodayIsoDate,
   getTransactionTypeOptions,
   resolveSmartAccountDefaults,
@@ -56,6 +59,8 @@ import { createDateInput } from "../components/dateInput.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
 import { confirmDialog, openModal } from "../components/modal.js";
 import { createSearchableSelect } from "../components/searchableSelect.js";
+import { openItemCardModal } from "../components/itemCardModal.js";
+import { openQuickEntryGridModal } from "../components/quickEntryGridModal.js";
 import { createVoucherGrid } from "../components/voucherGrid.js";
 import { showToast } from "../components/toast.js";
 
@@ -1498,6 +1503,333 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       },
     }, [createIcon("fileText", { size: 14 }), el("span", { text: "إضافة ملاحظات" })]);
 
+    function openVoucherQuickEntryGrid() {
+      if (destroyed || state.submitting) return;
+      if (draft.unresolvedSubmission && draft.pendingSubmission) {
+        showToast("أكمل أو تجاهل محاولة الإرسال المعلّقة أولاً قبل تعديل البنود.", "warning");
+        return;
+      }
+      let insertMode = "append"; // "append" | "replace"
+
+      const modeToggle = el("div", { className: "segmented-toggle qe-mode-toggle", role: "group", "aria-label": "طريقة الإدراج" }, [
+        el("button", {
+          type: "button",
+          className: "segmented-toggle-btn is-active",
+          text: "إلحاق بالبنود الحالية",
+          "aria-pressed": "true",
+          onClick: (e) => {
+            insertMode = "append";
+            modeToggle.querySelectorAll("button").forEach((b) => {
+              b.classList.remove("is-active");
+              b.setAttribute("aria-pressed", "false");
+            });
+            e.currentTarget.classList.add("is-active");
+            e.currentTarget.setAttribute("aria-pressed", "true");
+          },
+        }),
+        el("button", {
+          type: "button",
+          className: "segmented-toggle-btn",
+          text: "استبدال البنود الحالية",
+          "aria-pressed": "false",
+          onClick: (e) => {
+            insertMode = "replace";
+            modeToggle.querySelectorAll("button").forEach((b) => {
+              b.classList.remove("is-active");
+              b.setAttribute("aria-pressed", "false");
+            });
+            e.currentTarget.classList.add("is-active");
+            e.currentTarget.setAttribute("aria-pressed", "true");
+          },
+        }),
+      ]);
+
+      const getUnitLabel = (unitId, fallbackExpand = null) => {
+        const u = state.units.find((x) => x.id === unitId);
+        return u?.name || fallbackExpand?.name || "—";
+      };
+
+      const itemSelectOptions = () =>
+        state.items
+          .filter((it) => it && it.is_active !== false)
+          .map((it) => {
+            const code = normalizeText(it.item_code);
+            const bc = normalizeText(it.barcode);
+            const subParts = [];
+            if (code) subParts.push(`كود: ${code}`);
+            if (bc) subParts.push(`باركود: ${bc}`);
+            return {
+              value: it.id,
+              label: it.name,
+              subLabel: subParts.join(" • "),
+              searchText: [code, bc].filter(Boolean).join(" "),
+            };
+          });
+
+      const txTypeName = normalizeText(draft.header.transaction_type);
+      const defaultPriceField = txTypeName.includes("بيع") || txTypeName.includes("مبيع")
+        ? "wholesale_price"
+        : "purchase_price";
+
+      const gridFields = [
+        {
+          key: "item",
+          label: "الصنف",
+          type: "enum",
+          required: true,
+          getOptions: itemSelectOptions,
+          placeholder: "اختر الصنف...",
+          carryOver: false,
+          inlineCreate: createInlineCreateConfig({
+            entity: "item",
+            label: "إنشاء صنف",
+            allowEditSelected: true,
+            getContext: () => ({
+              mode: "compact",
+              preferredPriceField: defaultPriceField,
+              items: state.items,
+              itemSets: state.itemSets,
+              itemFamilies: state.itemFamilies,
+              units: state.units,
+              uomGroups: state.uomGroups,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onEditSelected: ({ value, select }) => {
+              const target = state.items.find((i) => i.id === value);
+              if (!target) return;
+              openItemCardModal({
+                existingItem: target,
+                mode: "full",
+                items: state.items,
+                itemSets: state.itemSets,
+                itemFamilies: state.itemFamilies,
+                units: state.units,
+                uomGroups: state.uomGroups,
+                relations: state.itemUnitsRelations,
+                onMasterDataChanged: handleMasterDataChanged,
+                onSaved: ({ item: updatedItem, relations: updatedRels }) => {
+                  handleMasterDataChanged({ type: "item", record: updatedItem, relations: updatedRels });
+                  select?.setValue(updatedItem.id, { emit: true });
+                },
+              });
+            },
+            onCreated: ({ record, meta, select }) => {
+              if (!record?.id) return;
+              handleMasterDataChanged({ type: "item", record, meta, relations: meta?.relations });
+              select?.setValue(record.id, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "unit",
+          label: "الوحدة",
+          type: "enum",
+          required: true,
+          getOptions: (row) => {
+            const linked = getItemLinkedUnitRelations(state.itemUnitsRelations, row?.item);
+            return linked.map((r) => ({
+              value: r.unit,
+              label: `${getUnitLabel(r.unit, r.expand?.unit)} (×${formatNumber(r.conversion_factor, 4)})`,
+            }));
+          },
+          getPlaceholder: (row) => {
+            if (!row?.item) return "اختر الصنف أولاً...";
+            const linked = getItemLinkedUnitRelations(state.itemUnitsRelations, row.item);
+            return linked.length === 0 ? "لا توجد وحدات مرتبطة" : "اختر الوحدة...";
+          },
+          isReadOnly: (row) => !row?.item,
+          carryOver: false,
+          inlineCreate: createInlineCreateConfig({
+            entity: "itemUnitRelation",
+            label: "إضافة / تعيين وحدة للصنف",
+            getContext: ({ rowData }) => ({
+              itemId: rowData?.item || "",
+              item: state.items.find((i) => i.id === rowData?.item) || null,
+              units: state.units,
+              relations: state.itemUnitsRelations,
+              onMasterDataChanged: handleMasterDataChanged,
+            }),
+            onCreated: ({ record, select }) => {
+              if (!record?.id) return;
+              handleMasterDataChanged({ type: "itemUnitRelation", record });
+              if (record.unit) select?.setValue(record.unit, { emit: true });
+            },
+          }),
+        },
+        {
+          key: "quantity",
+          label: "الكمية",
+          type: "number",
+          required: true,
+          placeholder: "10",
+        },
+        {
+          key: "price_list",
+          label: "قائمة الأسعار",
+          type: "enum",
+          required: true,
+          getOptions: (row) => {
+            const rel = findItemUnitRelation(state.itemUnitsRelations, row?.item, row?.unit);
+            return getAvailablePriceOptionsForRelation(rel).map((o) => ({
+              value: o.value,
+              label: o.isManual ? o.label : `${o.label} (${formatNumber(o.price, 2)})`,
+            }));
+          },
+          defaultValue: "يدوي",
+          placeholder: "قائمة الأسعار...",
+          carryOver: true,
+        },
+        {
+          key: "unit_price",
+          label: "سعر الوحدة",
+          type: "number",
+          required: false,
+          isReadOnly: (row) => Boolean(row?.price_list && row.price_list !== "يدوي"),
+          placeholder: "يدوي / آلي",
+        },
+        {
+          key: "total_price",
+          label: "الإجمالي",
+          type: "number",
+          readOnly: true,
+          isCalculated: true,
+          placeholder: "آلي",
+        },
+        {
+          key: "notes",
+          label: "ملاحظة",
+          type: "text",
+          maxLength: 500,
+          placeholder: "اختياري",
+          carryOver: true,
+        },
+      ];
+
+      openQuickEntryGridModal({
+        title: "إدخال سريع متعدد (لصق من Excel) — بنود الفاتورة",
+        stackKey: "voucher-quick-entry-grid",
+        fields: gridFields,
+        saveLabel: "إدراج في الفاتورة",
+        saveTooltip: "إدراج جميع البنود الصالحة داخل الفاتورة الحالية",
+        successMessage: (res) => `تم إدراج ${formatNumber(res.created, 0)} بند في الفاتورة بنجاح.`,
+        toolbarExtraControls: [modeToggle],
+        missingEntities: {
+          getSources: () => ({
+            items: state.items,
+            itemSets: state.itemSets,
+            itemFamilies: state.itemFamilies,
+            uomGroups: state.uomGroups,
+            units: state.units,
+            itemUnitsRelations: state.itemUnitsRelations,
+            accounts: state.accounts,
+            accountSets: state.accountSets,
+            operationTypes: state.operationTypes,
+          }),
+          fields: [
+            { key: "item", label: "الصنف", entity: "item", unitFieldKey: "unit", defaultPriceField },
+            { key: "unit", label: "الوحدة", entity: "unit" },
+          ],
+          relationPairs: [
+            {
+              itemFieldKey: "item",
+              unitFieldKey: "unit",
+              priceFieldKey: "unit_price",
+              priceListKey: "price_list",
+              defaultPriceField,
+              label: "علاقة الصنف بالوحدة",
+            },
+          ],
+          onEntitiesResolved: () => {
+            gridCtrl?.invalidateItemCache?.();
+            rebuildHeaderSelectOptions();
+          },
+        },
+        onFieldChange: (rowData, changedKey) => {
+          syncVoucherLineFields(rowData, changedKey || "item", {
+            relations: state.itemUnitsRelations,
+            transactionType: draft.header.transaction_type,
+            operationTypes: state.operationTypes,
+          });
+        },
+        validateRecord: (record) => {
+          const itemId = normalizeText(record.item);
+          if (!itemId) return "يرجى اختيار الصنف.";
+          const itemObj = state.items.find((i) => i.id === itemId);
+          if (!itemObj) return "الصنف المحدد غير موجود.";
+          if (itemObj.is_active === false) return `الصنف "${itemObj.name}" معطّل.`;
+
+          const unitId = normalizeText(record.unit);
+          if (!unitId) return "يرجى اختيار الوحدة.";
+          const rel = findItemUnitRelation(state.itemUnitsRelations, itemId, unitId);
+          if (!rel) return "الوحدة المحددة غير مرتبطة بهذا الصنف.";
+
+          const qty = Number(record.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) return "يرجى إدخال كمية موجبة أكبر من صفر.";
+
+          if (record.unit_price !== "" && record.unit_price !== null && record.unit_price !== undefined) {
+            const p = Number(record.unit_price);
+            if (!Number.isFinite(p) || p < 0) return "سعر الوحدة يجب أن يكون صفراً أو رقماً موجباً.";
+          }
+
+          return null;
+        },
+        onBatchSave: async (validItems) => {
+          const newLines = validItems.map(({ record }) => {
+            const line = createEmptyVoucherLine({
+              item: normalizeText(record.item),
+              unit: normalizeText(record.unit),
+              quantity: String(record.quantity),
+              price_list: normalizeText(record.price_list) || "يدوي",
+              unit_price: record.unit_price === "" || record.unit_price === null || record.unit_price === undefined
+                ? ""
+                : String(record.unit_price),
+              notes: String(record.notes ?? ""),
+            });
+            syncVoucherLineFields(line, "unit", {
+              relations: state.itemUnitsRelations,
+              transactionType: draft.header.transaction_type,
+              operationTypes: state.operationTypes,
+            });
+            const chosenPriceList = normalizeText(record.price_list) || "يدوي";
+            line.price_list = chosenPriceList;
+            if (chosenPriceList === "يدوي") {
+              line.unit_price = record.unit_price === "" || record.unit_price === null || record.unit_price === undefined
+                ? ""
+                : String(record.unit_price);
+              syncVoucherLineFields(line, "unit_price", {
+                relations: state.itemUnitsRelations,
+                transactionType: draft.header.transaction_type,
+                operationTypes: state.operationTypes,
+              });
+            } else {
+              syncVoucherLineFields(line, "price_list", {
+                relations: state.itemUnitsRelations,
+                transactionType: draft.header.transaction_type,
+                operationTypes: state.operationTypes,
+              });
+            }
+            if (normalizeText(line.notes)) showNotesCol = true;
+            return line;
+          });
+
+          const existingNonEmpty = draft.lines.filter((l) => !isVoucherLineEmpty(l));
+          draft.lines = insertMode === "replace"
+            ? [...newLines, createEmptyVoucherLine()]
+            : [...existingNonEmpty, ...newLines, createEmptyVoucherLine()];
+
+          gridCtrl?.setNotesVisible?.(showNotesCol);
+          gridCtrl?.invalidateItemCache?.();
+          gridCtrl?.render?.();
+          gridCtrl?.refreshStock?.();
+          refreshFooterSummary();
+          scheduleAutosave();
+
+          return { created: newLines.length, failed: 0, errors: [] };
+        },
+      });
+    }
+
     const headerCard = el("section", { className: "voucher-header-card" }, [
       el("div", { className: "voucher-header-row" }, [
         el("div", { className: "form-field" }, [
@@ -1580,6 +1912,16 @@ export function createVouchersPage(container, { navigate = null } = {}) {
           createIcon("plus", { size: 14 }),
           el("span", { text: "إضافة بند" }),
           el("kbd", { className: "modal-kbd", dir: "ltr", text: "Alt+Insert" }),
+        ]),
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          title: "جدول إدخال متعدد احترافي مثل Excel (Shift+Q) مع كافة الاختصارات ومعالج النواقص الذكي",
+          onClick: openVoucherQuickEntryGrid,
+        }, [
+          createIcon("grid", { size: 14 }),
+          el("span", { text: "إدخال متعدد" }),
+          el("kbd", { className: "modal-kbd", dir: "ltr", text: "Shift+Q" }),
         ]),
         toggleNotesBtn,
       ]),
@@ -1980,7 +2322,7 @@ export function createVouchersPage(container, { navigate = null } = {}) {
     ]);
   }
 
-  // Page-scoped shortcuts (F2, Ctrl+S, Ctrl+Enter)
+  // Page-scoped shortcuts (F2, Shift+Q, Ctrl+S, Ctrl+Enter)
   const onPageKeyDown = (e) => {
     if (destroyed || state.submitting || !container.isConnected || state.activeTab !== "workbench") return;
     if (document.body.classList.contains("has-overlay-open")) return;
@@ -1989,6 +2331,11 @@ export function createVouchersPage(container, { navigate = null } = {}) {
       if (draft.unresolvedSubmission && draft.pendingSubmission) return;
       e.preventDefault();
       gridCtrl?.focusQuickItem?.();
+      return;
+    }
+    if (matchesShortcutEvent(e, "Shift+Q") && !isTextInputElement(e.target)) {
+      e.preventDefault();
+      openVoucherQuickEntryGrid();
       return;
     }
     if (matchesShortcutEvent(e, "Ctrl+Enter")) {
