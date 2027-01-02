@@ -13,11 +13,14 @@ import {
   isQuickEntryRowEmpty,
   normalizeSelectionRange,
   parseClipboardGridText,
+  resolveQuickEntryEnumOption,
   runConcurrentBatchSave,
   serializeQuickEntryRangeTsv,
   validateQuickEntryBatch,
 } from "../utils/quickEntryEngine.js";
+import { resolveExistingRecord, scanMissingEntities } from "../utils/missingEntitiesEngine.js";
 import { matchesShortcutEvent } from "../utils/shortcuts.js";
+import { openMissingEntitiesWizardModal } from "./missingEntitiesWizardModal.js";
 import { getTopOverlayZIndex, isElementInTopModal, openModal } from "./modal.js";
 import { createMultiSelect } from "./multiSelect.js";
 import { createSearchableSelect } from "./searchableSelect.js";
@@ -41,11 +44,18 @@ export function openQuickEntryGridModal({
   validateRecord = null,
   onFieldChange = null,
   onCreateRow = null,
+  onBatchSave = null,
   onComplete = null,
+  missingEntities = null,
+  saveLabel = "حفظ الكل",
+  saveTooltip = "حفظ جميع الصفوف الصالحة",
+  successMessage = null,
+  toolbarExtraControls = null,
+  stackKey = null,
   concurrency = 6,
   initialRowCount = 8,
 } = {}) {
-  if (!Array.isArray(fields) || fields.length === 0 || typeof onCreateRow !== "function") {
+  if (!Array.isArray(fields) || fields.length === 0 || (typeof onCreateRow !== "function" && typeof onBatchSave !== "function")) {
     return () => {};
   }
 
@@ -54,11 +64,24 @@ export function openQuickEntryGridModal({
   let lastValidation = [];
   let activeRowIdx = 0;
   const revealedRows = new Set();
+  const unmatchedRawByRow = new WeakMap(); // rowObj -> Map<fieldKey, rawText>
+  const sessionAliasMap = new Map();
+  let lastMissingScan = { entries: [], summary: { total: 0 } };
   let selAnchor = null;
   let selFocus = null;
   let isDraggingSelection = false;
   let dragMode = "cell"; // "cell" | "row" | "col"
 
+  const missingBannerEl = el("div", { className: "mew-notice-bar", hidden: true });
+  const missingBannerTextEl = el("div", { className: "mew-notice-bar__text" });
+  const missingWizardBtnLabel = el("span");
+  const missingWizardBtn = el("button", {
+    type: "button",
+    className: "btn btn-primary btn-sm",
+    onClick: () => openMissingWizard(),
+  }, [createIcon("spark", { size: 14 }), missingWizardBtnLabel]);
+  missingBannerEl.append(missingBannerTextEl, missingWizardBtn);
+  let lastMissingBannerSignature = "";
   const summaryEl = el("div", { className: "qe-grid-summary" });
   const selectionActionsEl = el("div", { className: "qe-selection-actions", hidden: true });
   const progressWrap = el("div", { className: "qe-progress-wrap", hidden: true });
@@ -107,8 +130,8 @@ export function openQuickEntryGridModal({
   const saveAllBtn = el("button", {
     type: "button",
     className: "btn btn-primary",
-  }, [createIcon("check", { size: 15 }), el("span", { text: "حفظ الكل" })]);
-  setTooltip(saveAllBtn, "حفظ جميع الصفوف الصالحة", "Ctrl+Enter");
+  }, [createIcon("check", { size: 15 }), el("span", { text: saveLabel })]);
+  setTooltip(saveAllBtn, saveTooltip, "Ctrl+Enter");
 
   const addRowsBtn = el("button", {
     type: "button",
@@ -359,6 +382,179 @@ export function openQuickEntryGridModal({
 
     saveAllBtn.disabled = saving || validCount === 0;
     syncSelectionUI();
+    syncMissingBanner();
+  }
+
+  function getRowUnmatchedMap(rowObj) {
+    if (!rowObj || typeof rowObj !== "object") return null;
+    return unmatchedRawByRow.get(rowObj) || null;
+  }
+
+  function setRowUnmatchedValue(rowObj, fieldKey, rawValue) {
+    if (!rowObj || !fieldKey) return;
+    let map = unmatchedRawByRow.get(rowObj);
+    if (!map) {
+      map = new Map();
+      unmatchedRawByRow.set(rowObj, map);
+    }
+    const clean = String(rawValue ?? "").trim();
+    if (clean) map.set(fieldKey, clean);
+    else map.delete(fieldKey);
+  }
+
+  function clearRowUnmatchedValue(rowObj, fieldKey) {
+    const map = getRowUnmatchedMap(rowObj);
+    if (map) map.delete(fieldKey);
+  }
+
+  function computeMissingEntitiesScan() {
+    if (!missingEntities || typeof missingEntities.getSources !== "function") {
+      lastMissingScan = { entries: [], summary: { total: 0 } };
+      return lastMissingScan;
+    }
+    const cfgFields = Array.isArray(missingEntities.fields) ? missingEntities.fields : [];
+    const relationPairs = Array.isArray(missingEntities.relationPairs) ? missingEntities.relationPairs : [];
+    if (cfgFields.length === 0 && relationPairs.length === 0) {
+      lastMissingScan = { entries: [], summary: { total: 0 } };
+      return lastMissingScan;
+    }
+
+    const scanRows = [];
+    rows.forEach((rowObj, idx) => {
+      const uMap = getRowUnmatchedMap(rowObj);
+      const hasUnmatched = Boolean(uMap && uMap.size > 0);
+      if (!hasUnmatched && relationPairs.length === 0) return;
+      if (isQuickEntryRowEmpty(rowObj, fields) && !hasUnmatched) return;
+      const rawValues = { ...rowObj };
+      if (uMap) {
+        for (const [k, v] of uMap.entries()) {
+          rawValues[k] = v;
+        }
+      }
+      scanRows.push({
+        rowNumber: idx + 1,
+        values: rowObj,
+        rawValues,
+      });
+    });
+
+    if (scanRows.length === 0) {
+      lastMissingScan = { entries: [], summary: { total: 0 } };
+      return lastMissingScan;
+    }
+
+    lastMissingScan = scanMissingEntities({
+      rows: scanRows,
+      fields: cfgFields,
+      lookupSources: missingEntities.getSources() || {},
+      aliasMap: sessionAliasMap,
+      fuzzyOptions: missingEntities.fuzzyOptions || {},
+      relationPairs,
+    });
+    return lastMissingScan;
+  }
+
+  function rebindRowsAfterWizard() {
+    const sources = missingEntities?.getSources?.() || {};
+    const cfgFields = Array.isArray(missingEntities?.fields) ? missingEntities.fields : [];
+    const entityByFieldKey = new Map(cfgFields.map((f) => [f.key, f.entity]));
+
+    rows.forEach((rowObj, rIdx) => {
+      const uMap = getRowUnmatchedMap(rowObj);
+      if (!uMap || uMap.size === 0) return;
+      for (const field of fields) {
+        if (!uMap.has(field.key)) continue;
+        const rawText = uMap.get(field.key);
+        const entity = entityByFieldKey.get(field.key);
+        let resolvedId = "";
+        if (entity) {
+          const found = resolveExistingRecord(entity, rawText, sources, sessionAliasMap);
+          if (found?.id) {
+            if (field.valueType === "name") {
+              resolvedId = found.name || "";
+            } else {
+              resolvedId = found.id;
+            }
+          }
+        }
+        if (!resolvedId && field.type === "enum") {
+          const optMatch = resolveQuickEntryEnumOption(field, rawText, rowObj);
+          if (optMatch.matched && optMatch.value) resolvedId = optMatch.value;
+        }
+        if (resolvedId) {
+          rowObj[field.key] = resolvedId;
+          clearRowUnmatchedValue(rowObj, field.key);
+          if (typeof onFieldChange === "function") {
+            onFieldChange(rowObj, field.key, rows, rIdx);
+          }
+        }
+      }
+    });
+
+    fields.forEach((_, cIdx) => refreshColumnOptions(cIdx));
+  }
+
+  function syncMissingBanner() {
+    const scan = computeMissingEntitiesScan();
+    const total = scan?.entries?.length || 0;
+    if (total === 0) {
+      if (lastMissingBannerSignature !== "") {
+        lastMissingBannerSignature = "";
+        missingBannerEl.hidden = true;
+      }
+      return;
+    }
+
+    const rowCount = scan.summary?.affectedRows || 0;
+    const autoLinked = scan.summary?.autoLinked || 0;
+    const signature = `${total}|${rowCount}|${autoLinked}|${scan.entries.map((e) => e.key).join(",")}`;
+    // Preserve persistent button DOM node so tbody focusout during mousedown never cancels click!
+    if (signature === lastMissingBannerSignature && !missingBannerEl.hidden) {
+      return;
+    }
+    lastMissingBannerSignature = signature;
+
+    clearChildren(missingBannerTextEl);
+    missingBannerTextEl.append(
+      createIcon("alert", { size: 16 }),
+      el("span", {}, [
+        el("strong", { text: `رُصد ${formatNumber(total, 0)} نواقص علائقية ` }),
+        el("span", {
+          text: `في ${formatNumber(rowCount, 0)} صفوف${autoLinked > 0 ? ` (منها ${formatNumber(autoLinked, 0)} لها تطابق ذكي جاهز للربط)` : ""}.`,
+        }),
+      ])
+    );
+    missingWizardBtnLabel.textContent = `معالج النواقص الذكي (${formatNumber(total, 0)})`;
+    missingBannerEl.hidden = false;
+  }
+
+  function openMissingWizard() {
+    if (!missingEntities || typeof missingEntities.getSources !== "function") return;
+    const scan = computeMissingEntitiesScan();
+    if (!scan.entries.length) {
+      showToast("لا توجد نواقص علائقية حالياً.", "info", 2000);
+      return;
+    }
+    openMissingEntitiesWizardModal({
+      title: `معالج النواقص الذكي — ${title}`,
+      entries: scan.entries,
+      lookupSources: missingEntities.getSources() || {},
+      services: missingEntities.services || null,
+      initialRestoreFocus: missingWizardBtn,
+      onEntitiesResolved: async (resolved) => {
+        if (resolved?.aliasMap) {
+          for (const [k, v] of resolved.aliasMap.entries()) {
+            sessionAliasMap.set(k, v);
+          }
+        }
+        if (typeof missingEntities.onEntitiesResolved === "function") {
+          await missingEntities.onEntitiesResolved(resolved);
+        }
+        rebindRowsAfterWizard();
+        lastMissingBannerSignature = "";
+        renderBody({ forceRevealAll: true });
+      },
+    });
   }
 
   function appendRows(count = 1) {
@@ -408,6 +604,14 @@ export function openQuickEntryGridModal({
       onFieldChange,
     });
 
+    // Save raw unmatched texts per row object so moving/deleting rows never loses them
+    for (const u of unmatched) {
+      const targetRow = rows[u.rowIndex !== undefined ? u.rowIndex : u.rowNumber - 1];
+      if (targetRow && u.rawValue) {
+        setRowUnmatchedValue(targetRow, u.fieldKey, u.rawValue);
+      }
+    }
+
     // Always keep 1 spare empty row at the bottom
     if (!isQuickEntryRowEmpty(rows[rows.length - 1], fields)) {
       rows.push(buildQuickEntryDefaults(fields));
@@ -418,7 +622,14 @@ export function openQuickEntryGridModal({
     }
     renderBody({ forceRevealAll: true });
 
-    if (unmatched.length > 0) {
+    const missingCount = lastMissingScan?.entries?.length || 0;
+    if (unmatched.length > 0 && missingEntities && missingCount > 0) {
+      showToast(
+        `رُصد ${formatNumber(missingCount, 0)} نواقص علائقية في اللصق — اضغط "معالج النواقص الذكي" لربطها أو إنشائها دفعة واحدة.`,
+        "warning",
+        5500
+      );
+    } else if (unmatched.length > 0) {
       const preview = unmatched
         .slice(0, 3)
         .map((u) => `"${u.rawValue}" في ${u.fieldLabel} (صف ${formatNumber(u.rowNumber, 0)})`)
@@ -948,6 +1159,7 @@ export function openQuickEntryGridModal({
             inlineCreate: wrappedInlineCreate,
             onChange: (nextVal) => {
               rowData[field.key] = nextVal;
+              if (nextVal) clearRowUnmatchedValue(rowData, field.key);
               if (typeof onFieldChange === "function") {
                 onFieldChange(rowData, field.key, rows, rowIdx);
                 syncRowCellsInDom(rowIdx, colIdx);
@@ -1168,9 +1380,11 @@ export function openQuickEntryGridModal({
         });
 
         const tdContent = cellControlNode || inputEl;
+        const unmatchedRaw = getRowUnmatchedMap(rowData)?.get(field.key) || "";
         const cellTd = el("td", {
-          className: "qe-cell-td",
+          className: `qe-cell-td ${unmatchedRaw ? "is-unmatched" : ""}`.trim(),
           dataset: { row: String(rowIdx), col: String(colIdx) },
+          title: unmatchedRaw ? `قيمة ملصقة غير مطابقة: "${unmatchedRaw}" — افتح معالج النواقص الذكي` : undefined,
         }, [tdContent]);
 
         cellTd.addEventListener("mousedown", (e) => {
@@ -1236,6 +1450,9 @@ export function openQuickEntryGridModal({
     if (!prevTr) return;
     const nextTarget = e.relatedTarget;
     if (nextTarget && tbody.contains(nextTarget)) return;
+    // Defer row-error reveal when focus moves into the missing-entities banner button
+    // so the click completes cleanly without shifting layout mid-press.
+    if (nextTarget && missingBannerEl.contains(nextTarget)) return;
     const leftIdx = Number(prevTr.dataset.rowIdx);
     activeRowIdx = -1;
     if (Number.isInteger(leftIdx) && leftIdx >= 0 && leftIdx < rows.length && !isQuickEntryRowEmpty(rows[leftIdx], fields)) {
@@ -1269,14 +1486,33 @@ export function openQuickEntryGridModal({
     progressFill.style.width = "0%";
     progressText.textContent = `جاري حفظ 0 من ${formatNumber(validItems.length, 0)}...`;
 
-    const result = await runConcurrentBatchSave(validItems, onCreateRow, {
-      concurrency: Math.max(1, Number(concurrency) || 6),
-      onProgress: ({ completed, total }) => {
-        const pct = Math.round((completed / total) * 100);
-        progressFill.style.width = `${pct}%`;
-        progressText.textContent = `جاري حفظ ${formatNumber(completed, 0)} من ${formatNumber(total, 0)}...`;
-      },
-    });
+    let result;
+    if (typeof onBatchSave === "function") {
+      try {
+        result = await onBatchSave(validItems, {
+          onProgress: ({ completed, total }) => {
+            const pct = total > 0 ? Math.round((completed / total) * 100) : 100;
+            progressFill.style.width = `${pct}%`;
+            progressText.textContent = `جاري حفظ ${formatNumber(completed, 0)} من ${formatNumber(total, 0)}...`;
+          },
+        });
+      } catch (err) {
+        result = {
+          created: 0,
+          failed: validItems.length,
+          errors: validItems.map((it) => ({ index: it.index, message: err?.message || "تعذر حفظ الدفعة." })),
+        };
+      }
+    } else {
+      result = await runConcurrentBatchSave(validItems, onCreateRow, {
+        concurrency: Math.max(1, Number(concurrency) || 6),
+        onProgress: ({ completed, total }) => {
+          const pct = Math.round((completed / total) * 100);
+          progressFill.style.width = `${pct}%`;
+          progressText.textContent = `جاري حفظ ${formatNumber(completed, 0)} من ${formatNumber(total, 0)}...`;
+        },
+      });
+    }
 
     saving = false;
     addRowsBtn.disabled = false;
@@ -1287,7 +1523,10 @@ export function openQuickEntryGridModal({
     }
 
     if (result.failed === 0 && invalidItems.length === 0) {
-      showToast(`تمت إضافة ${formatNumber(result.created, 0)} سجل بنجاح وبسرعة فائقة.`, "success", 3500);
+      const msg = typeof successMessage === "function"
+        ? successMessage(result)
+        : `تمت إضافة ${formatNumber(result.created, 0)} سجل بنجاح وبسرعة فائقة.`;
+      showToast(msg, "success", 3500);
       close();
       return;
     }
@@ -1419,9 +1658,13 @@ export function openQuickEntryGridModal({
     ]),
   ]);
 
+  const extraToolbarNodes = Array.isArray(toolbarExtraControls)
+    ? toolbarExtraControls.filter(Boolean)
+    : [];
   const toolbarRow = el("div", { className: "qe-grid-toolbar" }, [
     summaryEl,
     el("div", { className: "qe-grid-toolbar-actions" }, [
+      ...extraToolbarNodes,
       selectionActionsEl,
       clearEmptyBtn,
       addRowsBtn,
@@ -1432,12 +1675,14 @@ export function openQuickEntryGridModal({
     title,
     wide: true,
     variant: "utility",
+    ...(stackKey ? { stackKey } : {}),
     onClose: () => {
       closeActiveLinesPopover({ restoreFocus: false, appendPendingRow: false });
       cleanupCellControls();
     },
     body: [
       tipBanner,
+      missingBannerEl,
       toolbarRow,
       progressWrap,
       el("div", { className: "qe-grid-scroll" }, [table]),

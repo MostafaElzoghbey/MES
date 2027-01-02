@@ -245,8 +245,27 @@ export function applyQuickEntryPasteMatrix(rows, fields, matrix, startRow = 0, s
       const colIdx = startCol + c;
       if (colIdx >= fields.length) break;
       const field = fields[colIdx];
-      if (isQuickEntryFieldReadOnly(field, targetRow)) continue;
       const rawCell = cells[c];
+      if (isQuickEntryFieldReadOnly(field, targetRow)) {
+        // Capture pasted non-empty values for dependent enum fields (e.g. `unit` locked
+        // only because `item` in the previous column didn't match yet) so the
+        // Missing Entities Wizard can still discover and re-bind them in one pass.
+        if (field.type === "enum" && !field.isCalculated) {
+          const cleanRaw = normalizeText(rawCell);
+          if (cleanRaw) {
+            unmatched.push({
+              rowIndex: startRow + r,
+              rowNumber: startRow + r + 1,
+              colIndex: colIdx,
+              fieldKey: field.key,
+              fieldLabel: field.label,
+              rawValue: cleanRaw,
+              skippedReadOnly: true,
+            });
+          }
+        }
+        continue;
+      }
 
       if (field.type === "enum") {
         const resolved = resolveQuickEntryEnumOption(field, rawCell, targetRow);

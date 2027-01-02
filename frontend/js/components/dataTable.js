@@ -1583,13 +1583,16 @@ export function createDataTable(config) {
       title: excel.importTitle || `استيراد ${title || "البيانات"} من Excel`,
       filePrefix: excel.filePrefix || id,
       schemaColumns: getExcelExportColumns(),
+      getSchemaColumns: () => getExcelExportColumns(),
       existingRows: state.rows,
+      getExistingRows: () => state.rows,
       templateRows: excel.templateRows || [],
       findExisting: excel.findExisting,
       validateRecord: excel.validateRecord,
       onCreateRow: excel.onCreateRow,
       onUpdateRow: excel.onUpdateRow,
       onComplete: excel.onImportComplete,
+      missingEntities: excel.missingEntities || null,
     });
   }
 
@@ -2011,7 +2014,9 @@ export function createDataTable(config) {
       validateRecord: quickEntry.validate || null,
       onFieldChange: quickEntry.onFieldChange || null,
       onCreateRow: quickEntry.onCreateRow,
+      onBatchSave: quickEntry.onBatchSave || null,
       onComplete: quickEntry.onComplete || onRefresh || null,
+      missingEntities: quickEntry.missingEntities || null,
       concurrency: quickEntry.concurrency || 6,
     });
   }

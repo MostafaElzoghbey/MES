@@ -35,6 +35,8 @@ import { showToast } from "../components/toast.js";
 import { createDataTable } from "../components/dataTable.js";
 import { renderKpiGrid } from "../components/kpiGrid.js";
 import { createInlineCreateConfig, onEntityCreated } from "../services/inlineCreateRegistry.js";
+import { getAllowedAccountSetIdsForTransaction } from "../services/dailyTransactionsService.js";
+import { resolveExistingRecord } from "../utils/missingEntitiesEngine.js";
 
 const TONE_LABELS = OPERATION_TONE_LABELS;
 const TONE_OPTIONS = OPERATION_TONES.map((t) => ({ value: t.value, label: t.label }));
@@ -790,6 +792,25 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — وصفات التصنيع",
+      missingEntities: {
+        getSources: () => ({
+          operationTypes: state.operationTypes,
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+        }),
+        fields: [
+          { key: "input_operation_type", label: "نوع حركة المدخلات", entity: "operationType" },
+          { key: "output_operation_type", label: "نوع حركة المخرجات", entity: "operationType" },
+          { key: "packaging_operation_type", label: "نوع حركة التعبئة", entity: "operationType" },
+        ],
+        onEntitiesResolved: () => {},
+      },
       fields: [
         {
           key: "name",
@@ -1205,6 +1226,127 @@ export function createProductionDetailsPage(container, { onNavigateToProduction 
         return productionDetailsService.update(id, body);
       },
       onImportComplete: () => loadData(),
+      missingEntities: (() => {
+        const buildLineExtractor = (role, sectionLabel, opFieldKey) => (rawVal, ctx) => {
+          const sources = ctx?.lookupSources || {};
+          const opId = resolveOperationTypeIdInput(ctx?.rowValues?.[opFieldKey], role);
+          const roleInfo = resolveProductionOperationRoles(
+            sources.operationTypes || state.operationTypes,
+            opId ? { [`${role}_operation_type`]: opId } : null
+          )[role];
+          const opName = roleInfo?.name || "";
+          const fromAllowed = opName
+            ? getAllowedAccountSetIdsForTransaction(opName, "from", {
+                operationTypes: sources.operationTypes || state.operationTypes,
+              })
+            : null;
+          const toAllowed = opName
+            ? getAllowedAccountSetIdsForTransaction(opName, "to", {
+                operationTypes: sources.operationTypes || state.operationTypes,
+              })
+            : null;
+          const parsedLines = parseRecipeLinesFromExcel(rawVal, role, {
+            items: sources.items || state.items,
+            units: sources.units || state.units,
+            accounts: sources.accounts || state.accounts,
+          });
+          const out = [];
+          parsedLines.forEach((line, idx) => {
+            const pairId = `${role}_${idx}`;
+            if (line.item) {
+              out.push({
+                entity: "item",
+                rawValue: line.item,
+                fieldLabel: `${sectionLabel} — صنف`,
+                relationPairId: pairId,
+                relationRole: "item",
+              });
+            }
+            if (line.unit) {
+              out.push({
+                entity: "unit",
+                rawValue: line.unit,
+                fieldLabel: `${sectionLabel} — وحدة`,
+                relationPairId: pairId,
+                relationRole: "unit",
+              });
+            }
+            if (line.from_account) {
+              out.push({
+                entity: "account",
+                rawValue: line.from_account,
+                fieldLabel: `${sectionLabel} — من حساب`,
+                getAllowedSetIds: () => fromAllowed,
+              });
+            }
+            if (line.to_account) {
+              out.push({
+                entity: "account",
+                rawValue: line.to_account,
+                fieldLabel: `${sectionLabel} — إلى حساب`,
+                getAllowedSetIds: () => toAllowed,
+              });
+            }
+          });
+          return out;
+        };
+
+        const rewriteRecipeLinesWithAliases = (rawVal, role, aliasMap, sources) => {
+          const parsedLines = parseRecipeLinesFromExcel(rawVal, role, {
+            items: sources.items || state.items,
+            units: sources.units || state.units,
+            accounts: sources.accounts || state.accounts,
+          });
+          if (parsedLines.length === 0) return rawVal;
+          const resolveToken = (entity, val) => {
+            if (!val) return val;
+            const found = resolveExistingRecord(entity, val, sources, aliasMap);
+            return found?.id || val;
+          };
+          return parsedLines.map((line) => ({
+            ...line,
+            item: resolveToken("item", line.item),
+            unit: resolveToken("unit", line.unit),
+            from_account: resolveToken("account", line.from_account),
+            to_account: resolveToken("account", line.to_account),
+            ...(role === "packaging"
+              ? {
+                  target_output_item: resolveToken("item", line.target_output_item),
+                  target_output_unit: resolveToken("unit", line.target_output_unit),
+                }
+              : {}),
+          }));
+        };
+
+        return {
+          getSources: () => ({
+            operationTypes: state.operationTypes,
+            accounts: state.accounts,
+            accountSets: state.accountSets,
+            items: state.items,
+            itemSets: state.itemSets,
+            itemFamilies: state.itemFamilies,
+            uomGroups: state.uomGroups,
+            units: state.units,
+            itemUnitsRelations: state.itemUnitsRelations,
+          }),
+          fields: [
+            { key: "input_operation_type", label: "نوع حركة المدخلات", entity: "operationType" },
+            { key: "output_operation_type", label: "نوع حركة المخرجات", entity: "operationType" },
+            { key: "packaging_operation_type", label: "نوع حركة التعبئة", entity: "operationType" },
+            { key: "input_items", label: "الأصناف المدخلة", extractEntries: buildLineExtractor("input", "المدخلات", "input_operation_type") },
+            { key: "output_items", label: "الأصناف المخرجة", extractEntries: buildLineExtractor("output", "المخرجات", "output_operation_type") },
+            { key: "packaging_items", label: "التعبئة والتغليف", extractEntries: buildLineExtractor("packaging", "التعبئة", "packaging_operation_type") },
+          ],
+          transformRecordWithAliases: (record, aliasMap, sources) => ({
+            ...record,
+            input_items: rewriteRecipeLinesWithAliases(record.input_items, "input", aliasMap, sources),
+            output_items: rewriteRecipeLinesWithAliases(record.output_items, "output", aliasMap, sources),
+            packaging_items: rewriteRecipeLinesWithAliases(record.packaging_items, "packaging", aliasMap, sources),
+          }),
+          onEntitiesResolved: () => {},
+        };
+      })(),
     },
     primaryAction: {
       label: "إضافة وصفة تصنيع",

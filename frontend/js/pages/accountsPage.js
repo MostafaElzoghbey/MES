@@ -784,9 +784,29 @@ export function createAccountsPage(container) {
       onCreateRow: (record) => accountsService.create(record),
       onUpdateRow: (id, record) => accountsService.update(id, record),
       onImportComplete: () => loadAccounts(),
+      missingEntities: {
+        getSources: () => ({
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+        }),
+        fields: [
+          { key: "account_set", label: "فئة الحساب", entity: "accountSet" },
+        ],
+        onEntitiesResolved: () => syncAccountSetOptions(),
+      },
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — الحسابات",
+      missingEntities: {
+        getSources: () => ({
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+        }),
+        fields: [
+          { key: "account_set", label: "فئة الحساب", entity: "accountSet" },
+        ],
+        onEntitiesResolved: () => syncAccountSetOptions(),
+      },
       fields: [
         { key: "name", label: "اسم الحساب", type: "text", required: true, unique: true, maxLength: 120, placeholder: "مثال: مزارع النيل" },
         {

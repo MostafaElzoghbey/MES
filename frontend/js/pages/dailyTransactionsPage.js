@@ -593,6 +593,7 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
       key: "transaction_type",
       label: "نوع العملية",
       type: "enum",
+      valueType: "name",
       required: true,
       hideByDefault: true,
       aliases: ["نوع العملية", "العملية", "الحركة", "transaction_type", "type"],
@@ -2776,6 +2777,7 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
       key: "transaction_type",
       label: "نوع العملية",
       type: "enum",
+      valueType: "name",
       required: true,
       options: operationTypeSelectOptions,
       defaultValue: () => operationTypeSelectOptions[0]?.value || "شراء",
@@ -3681,11 +3683,103 @@ export function createDailyTransactionsPage(container, { navigate = null } = {})
         return dailyTransactionsService.update(id, effectiveRecord, state.itemUnitsRelations, existing);
       },
       onImportComplete: () => loadData(),
+      missingEntities: {
+        getSources: () => ({
+          operationTypes: state.operationTypes,
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+        }),
+        fields: [
+          { key: "transaction_type", label: "نوع العملية", entity: "operationType", valueType: "name" },
+          {
+            key: "from_account",
+            label: "من حساب",
+            entity: "account",
+            getAllowedSetIds: (rowValues) =>
+              getAllowedAccountSetIdsForTransaction(rowValues?.transaction_type, "from", {
+                operationTypes: state.operationTypes,
+              }),
+          },
+          {
+            key: "to_account",
+            label: "إلى حساب",
+            entity: "account",
+            getAllowedSetIds: (rowValues) =>
+              getAllowedAccountSetIdsForTransaction(rowValues?.transaction_type, "to", {
+                operationTypes: state.operationTypes,
+              }),
+          },
+          { key: "item", label: "الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        relationPairs: [
+          {
+            itemFieldKey: "item",
+            unitFieldKey: "unit",
+            priceFieldKey: "unit_price",
+            priceListKey: "price_list",
+            label: "علاقة الصنف بالوحدة",
+          },
+        ],
+        onEntitiesResolved: () => syncOptions(),
+      },
     },
     quickEntry: {
       gridTitle: "إدخال سريع متعدد — الحركات اليومية",
       fields: quickEntryFields,
       concurrency: 1,
+      missingEntities: {
+        getSources: () => ({
+          operationTypes: state.operationTypes,
+          accounts: state.accounts,
+          accountSets: state.accountSets,
+          items: state.items,
+          itemSets: state.itemSets,
+          itemFamilies: state.itemFamilies,
+          uomGroups: state.uomGroups,
+          units: state.units,
+          itemUnitsRelations: state.itemUnitsRelations,
+        }),
+        fields: [
+          { key: "transaction_type", label: "نوع العملية", entity: "operationType", valueType: "name" },
+          {
+            key: "from_account",
+            label: "من حساب",
+            entity: "account",
+            getAllowedSetIds: (rowValues) =>
+              getAllowedAccountSetIdsForTransaction(rowValues?.transaction_type, "from", {
+                operationTypes: state.operationTypes,
+              }),
+          },
+          {
+            key: "to_account",
+            label: "إلى حساب",
+            entity: "account",
+            getAllowedSetIds: (rowValues) =>
+              getAllowedAccountSetIdsForTransaction(rowValues?.transaction_type, "to", {
+                operationTypes: state.operationTypes,
+              }),
+          },
+          { key: "item", label: "الصنف", entity: "item", unitFieldKey: "unit" },
+          { key: "unit", label: "الوحدة", entity: "unit" },
+        ],
+        relationPairs: [
+          {
+            itemFieldKey: "item",
+            unitFieldKey: "unit",
+            priceFieldKey: "unit_price",
+            priceListKey: "price_list",
+            label: "علاقة الصنف بالوحدة",
+          },
+        ],
+        onEntitiesResolved: () => syncOptions(),
+      },
       onFieldChange: (rowData, changedKey) => {
         syncQuickEntryTransactionRow(rowData, changedKey, state.itemUnitsRelations, {
           accounts: state.accounts,
